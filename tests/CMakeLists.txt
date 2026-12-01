@@ -291,6 +291,38 @@ add_test(NAME shell_fake_auto_record
     "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/shell_auto_record"
     -P "${CMAKE_CURRENT_SOURCE_DIR}/shell/auto_record.cmake")
 
+# The command line (parse_args is in mpt::shell_app, which mpt_unit_tests does not link).
+add_executable(mpt_shell_args_tests unit/main.cpp unit/test_shell_args.cpp)
+target_link_libraries(mpt_shell_args_tests PRIVATE mpt::shell_app doctest::doctest)
+mpt_set_warnings(mpt_shell_args_tests)
+add_test(NAME shell_args COMMAND mpt_shell_args_tests)
+
+# --test-unlock-all (ADR 0008, "Test-only unlock-all sessions"). mpt_shell_fake_unlock
+# registers the whole-party title with a test_unlock_all_runtime factory and, for a windowed
+# run, a scripted launcher that starts the party through requestStart. The script checks that
+# the factory is used and that --title and launcher sessions under the option write no
+# replay, no summary and no save, each against a control run without the option. It also
+# checks that a title without the factory boots normally and records nothing.
+add_executable(mpt_shell_fake_unlock shell/fake_shell_main.cpp)
+target_compile_definitions(mpt_shell_fake_unlock PRIVATE MPT_SHELL_FAKE_UNLOCK)
+target_link_libraries(mpt_shell_fake_unlock PRIVATE mpt::shell_app)
+mpt_set_warnings(mpt_shell_fake_unlock)
+add_test(NAME shell_fake_test_unlock_all
+  COMMAND ${CMAKE_COMMAND}
+    "-DSHELL=$<TARGET_FILE:mpt_shell_fake>"
+    "-DSHELL_UNLOCK=$<TARGET_FILE:mpt_shell_fake_unlock>"
+    "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/shell_unlock_all"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/shell/unlock_all.cmake")
+# Refused with --record (usage error, exit 2). --user-dir and --frames keep a regression
+# that accepted it from writing to the real user dir or running without end.
+add_test(NAME shell_fake_test_unlock_all_with_record
+  COMMAND mpt_shell_fake --headless --title mp4 --test-unlock-all --frames 5
+          --user-dir "${MPT_SHELL_TEST_DIR}/unlock_record_user" --record "${MPT_SHELL_TEST_DIR}/no.mptr")
+set_tests_properties(shell_fake_test_unlock_all_with_record PROPERTIES
+  FIXTURES_REQUIRED shell_fake_dir
+  PASS_REGULAR_EXPRESSION "--test-unlock-all is for testing only and no replay can record it"
+  FAIL_REGULAR_EXPRESSION "recording to |session: mp4")
+
 # The shell must boot, run frames and exit cleanly without a display.
 add_test(NAME shell_headless_smoke COMMAND mpt_shell --headless --frames 120)
 set_tests_properties(shell_headless_smoke PROPERTIES PASS_REGULAR_EXPRESSION "exited after 120 frame")

@@ -82,8 +82,11 @@ typedef enum MptMp4VideoBackend {
 
 /* Gameplay boot flags: Party Board's options, which change the game's trajectory. They are
  * determinism inputs (ADR 0002 rule 2) and part of the state hash. In Phase 1 Mp4Runtime always
- * passes MPT_MP4_PHASE1_GAMEPLAY_FLAGS (none: the console's behaviour); they are never user settings.
- * Later the unlocks become ruleset rules recorded in the replay (ADR 0002 review). */
+ * passes MPT_MP4_PHASE1_GAMEPLAY_FLAGS (none: the console's behaviour); they are never user settings,
+ * except the shell's test-only --test-unlock-all (both unlocks), which is never recorded, refused
+ * with --record/--replay/--verify-replay, keeps no saves and is never reachable from netplay or a
+ * ruleset (ADR 0008, "Test-only unlock-all sessions"). Later the unlocks become ruleset rules
+ * recorded in the replay (ADR 0002 review). */
 #define MPT_MP4_BOOT_SKIP_BOOT_SEQUENCE 0x1u          /* straight to mode select */
 #define MPT_MP4_BOOT_UNLOCK_ALL_MINIGAMES 0x2u
 #define MPT_MP4_BOOT_UNLOCK_BOWSERS_GNARLY_PARTY 0x4u

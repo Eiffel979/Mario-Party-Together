@@ -4,6 +4,7 @@
 // synthetic VerifiedDump so no real dump is ever needed. Used by mpt_shell_fake and by
 // the replay generator for the shell smoke tests.
 
+#include <cstdio>
 #include <memory>
 
 #include "../support/fake_adapter.h"
@@ -68,6 +69,21 @@ inline shell::ShellTitle fake_party_shell_title() {
     const auto* scripted = dynamic_cast<const ScriptedPartyRuntime*>(&runtime);
     if (!scripted) return nullptr;
     return std::make_unique<FakeAdapter>(scripted->inner());
+  };
+  return title;
+}
+
+// ADR 0008, "Test-only unlock-all sessions": the party title with a test_unlock_all_runtime
+// factory, for mpt_shell_fake_unlock. The factory prints a marker, so a test can tell which
+// factory the shell used; the runtime it builds is the same scripted party, which saves at
+// frame 300, so a test can tell whether the shell wrote that save back.
+inline constexpr const char* kFakeUnlockMarker = "fake: test_unlock_all_runtime built";
+
+inline shell::ShellTitle fake_unlock_party_shell_title() {
+  shell::ShellTitle title = fake_party_shell_title();
+  title.test_unlock_all_runtime = []() -> std::unique_ptr<ITitleRuntime> {
+    std::printf("%s\n", kFakeUnlockMarker);
+    return std::make_unique<ScriptedPartyRuntime>();
   };
   return title;
 }
