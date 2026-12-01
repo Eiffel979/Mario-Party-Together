@@ -205,6 +205,16 @@ class Mp4Recipe final : public asset_import::BuildRecipe {
       return Result::failure(std::string(kClangC) + " did not report a Clang version and target.");
     return Result::success();
   }
+  // The same refusals as ConfigureStep's, on a cache miss before asset-import extracts the disc
+  // (issue #116). ConfigureStep keeps its copy for a caller that runs the steps without this.
+  Result check_before_build(const BuildContext& context) const override {
+    if (const std::string loaded = config_.module_in_use ? config_.module_in_use() : std::string(); !loaded.empty())
+      return Result::failure("MP4 game module " + loaded + " is loaded in this process, so MP4 cannot be built "
+                             "again now. Restart Mario Party Together and try again.");
+    if (context.game_version != kGameVersion)
+      return Result::failure("this build supports " + std::string(kGameVersion) + " only, not " + context.game_version);
+    return Result::success();
+  }
   std::vector<std::unique_ptr<BuildStep>> steps() const override {
     std::vector<std::unique_ptr<BuildStep>> out;
     out.push_back(std::make_unique<ConfigureStep>(config_));

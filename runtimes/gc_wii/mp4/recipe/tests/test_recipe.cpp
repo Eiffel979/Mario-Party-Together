@@ -159,6 +159,13 @@ TEST_CASE("other revisions are refused") {
   ctx.report = [](double, std::string_view) {};
   CHECK_FALSE(recipe->steps().front()->run(ctx).ok());
   CHECK(runner.calls.empty());
+  // asset-import asks before it extracts the disc on a cache miss (issue #116).
+  const mpt::Result before = recipe->check_before_build(ctx);
+  CHECK_FALSE(before.ok());
+  CHECK(before.error().find("GMPE01_01") != std::string::npos);
+  CHECK(runner.calls.empty());
+  ctx.game_version = mpt::mp4::kGameVersion;
+  CHECK(recipe->check_before_build(ctx).ok());
 }
 
 TEST_CASE("a build is refused while this process has an MP4 module loaded") {
@@ -182,6 +189,11 @@ TEST_CASE("a build is refused while this process has an MP4 module loaded") {
   CHECK(configure.error().find("Restart") != std::string::npos);
   CHECK(runner.calls.empty());
   CHECK_FALSE(fs::exists(out / "module"));
+  // asset-import's check before extraction refuses it too (issue #116).
+  const mpt::Result before = recipe->check_before_build(ctx);
+  CHECK_FALSE(before.ok());
+  CHECK(before.error().find("Restart") != std::string::npos);
+  CHECK(runner.calls.empty());
   // Another build ID is refused before the cache lookup, in check_toolchain.
   loaded = "mp4-other";
   const mpt::Result other = recipe->check_toolchain(runner, info);
