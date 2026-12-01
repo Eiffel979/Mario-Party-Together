@@ -16,7 +16,9 @@
 //
 // Everything it writes (the user folder with its cache, the corrupted copy) goes into one new
 // folder under MPT_IMPORT_E2E_TMP, else the system temp folder, and that folder is deleted at the
-// end whether the test passed or not. It must lie outside the repository and outside MPT_DUMP_DIR.
+// end whether the test passed or not. It must lie outside the repository and outside MPT_DUMP_DIR,
+// must not exist yet (the test only ever deletes a folder it made), and on Windows its path may be at
+// most kMaxRunDirChars characters, because the build below it must stay under MAX_PATH.
 // MPT_SOURCE_CACHE, as for the dump lane (real_titles.h), names pinned source checkouts to use
 // instead of fetching them.
 
@@ -37,6 +39,7 @@
 #include <vector>
 
 #include "mpt/asset_import/build.h"
+#include "mpt/asset_import/fs_retry.h"
 #include "mpt/asset_import/importer.h"
 #include "mpt/asset_import/known_dumps.h"
 #include "mpt/asset_import/process.h"
@@ -58,6 +61,9 @@ namespace ai = mpt::asset_import;
 using Clock = std::chrono::steady_clock;  // harness timing only; nothing here is game logic
 
 constexpr int kSkip = 77;
+#if defined(_WIN32)
+constexpr std::size_t kMaxRunDirChars = 64;  // leaves room for the module build's deepest paths
+#endif
 
 std::string environment(const char* name) {
 #if defined(_WIN32)
@@ -87,21 +93,30 @@ void check(bool ok, const std::string& what) {
 // test never opens for writing, write times are compared too. For the cache they are not: NTFS may
 // update a file's or folder's write time late, after the handles of a just-finished build close.
 using Snapshot = std::map<std::string, std::pair<std::uintmax_t, fs::file_time_type>>;
-Snapshot snapshot(const fs::path& dir, bool times) {
+// nullopt if any entry cannot be listed or read, so a comparison can never pass on a partial listing.
+std::optional<Snapshot> snapshot(const fs::path& dir, bool times) {
   Snapshot out;
   std::error_code ec;
-  for (auto it = fs::recursive_directory_iterator(dir, fs::directory_options::skip_permission_denied, ec);
-       !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+  auto it = fs::recursive_directory_iterator(dir, ec);
+  for (; !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
     std::error_code e;
     const std::uintmax_t size = it->is_regular_file(e) ? it->file_size(e) : 0;
-    out[mpt::dump_lane::path_text(it->path().lexically_relative(dir))] = {
-        size, times ? it->last_write_time(e) : fs::file_time_type{}};
+    const fs::file_time_type time = (!e && times) ? it->last_write_time(e) : fs::file_time_type{};
+    if (e) return std::nullopt;
+    out[mpt::dump_lane::path_text(it->path().lexically_relative(dir))] = {size, time};
   }
+  if (ec) return std::nullopt;
   return out;
 }
 
 // Whether two snapshots agree; prints up to 10 entries that differ.
-bool same(const Snapshot& before, const Snapshot& after) {
+bool same(const std::optional<Snapshot>& before_listing, const std::optional<Snapshot>& after_listing) {
+  if (!before_listing || !after_listing) {
+    std::puts("     a folder could not be listed");
+    return false;
+  }
+  const Snapshot& before = *before_listing;
+  const Snapshot& after = *after_listing;
   int shown = 0;
   auto note = [&shown](const char* what, const std::string& name) {
     if (shown++ < 10) std::printf("     %s: %s\n", what, name.c_str());
@@ -146,8 +161,8 @@ struct RunDir {
     if (path.empty()) return;
     std::error_code ec;
     for (int attempt = 0; attempt < 10; ++attempt) {  // a scanner may briefly hold a file just written
-      fs::remove_all(path, ec);
-      if (!fs::exists(path)) break;
+      ai::remove_all_long_paths(path, ec);  // the build may leave paths past MAX_PATH
+      if (!ec && !fs::exists(path)) break;
       std::this_thread::sleep_for(std::chrono::milliseconds(200));
     }
     std::printf("import e2e: removed the run folder%s\n", fs::exists(path) ? " (FAILED, remove it by hand)" : "");
@@ -231,7 +246,20 @@ int run() {
   const fs::path tmp_root = tmp_env.empty() ? fs::temp_directory_path(ec) : fs::path(tmp_env);
   std::random_device entropy;  // a unique folder name only
   RunDir run_dir;
-  const fs::path dir = tmp_root / ("mpt-import-e2e-" + std::to_string(entropy()));
+  char name[32];
+  std::snprintf(name, sizeof name, "mpt-e11-%08x", static_cast<unsigned>(entropy()));
+  const fs::path dir = fs::absolute(tmp_root / name, ec);
+#if defined(_WIN32)
+  // The module build nests deep under the run folder (the cache's key folder, the CMake build tree), and
+  // rc.exe and other tools fail past MAX_PATH (260 characters) whatever the process allows.
+  if (dir.native().size() > kMaxRunDirChars) {
+    std::printf("import e2e: the run folder %s is %zu characters long; the build under it would pass Windows' "
+                "260-character path limit. Set MPT_IMPORT_E2E_TMP to a short folder (the run folder may be at "
+                "most %zu characters), for example C:\\mpt-tmp\n",
+                mpt::dump_lane::path_text(dir).c_str(), dir.native().size(), kMaxRunDirChars);
+    return 1;
+  }
+#endif
   const std::array<mpt::dump_lane::GuardedPath, 2> written = {{{"the run folder", dir}, {"MPT_SOURCE_CACHE", source_cache}}};
   if (const std::string refused = mpt::dump_lane::refuse_inside(written, MPT_REPO_ROOT); !refused.empty()) {
     std::printf("import e2e: %s\n", refused.c_str());
@@ -241,9 +269,11 @@ int run() {
     std::puts("import e2e: the run folder is inside MPT_DUMP_DIR, which holds dumps only; set MPT_IMPORT_E2E_TMP");
     return 1;
   }
-  fs::create_directories(dir, ec);
-  if (ec) {
-    std::printf("import e2e: cannot create the run folder: %s\n", ec.message().c_str());
+  fs::create_directories(tmp_root, ec);  // the parent may be new; it is never removed
+  // A new folder only: RunDir removes what it holds, so it must never be a folder this run did not make.
+  if (!fs::create_directory(dir, ec) || ec) {
+    std::printf("import e2e: cannot create the run folder %s: %s\n", mpt::dump_lane::path_text(dir).c_str(),
+                ec ? ec.message().c_str() : "it already exists");
     return 1;
   }
   run_dir.path = dir;
@@ -253,7 +283,12 @@ int run() {
     return 1;
   }
   std::printf("import e2e: run folder %s\n", mpt::dump_lane::path_text(dir).c_str());
-  const Snapshot dump_dir_before = snapshot(dump_dir, true);
+  const std::optional<Snapshot> dump_dir_before = snapshot(dump_dir, true);
+  const std::string dump_name = mpt::dump_lane::path_text(dump_path->filename());
+  if (!dump_dir_before || !dump_dir_before->contains(dump_name)) {
+    std::puts("import e2e: cannot list MPT_DUMP_DIR, so the check that nothing is written there cannot run");
+    return 1;
+  }
 
   const ai::Importer importer(std::move(*known));
   ai::SystemProcessRunner runner;
@@ -355,7 +390,7 @@ int run() {
 
   // 5. A corrupted copy (one byte flipped in the middle) is refused and never reaches the cache.
   std::printf("import e2e: --- corrupted copy\n");
-  const Snapshot cache_before = snapshot(user->cache, false);
+  const std::optional<Snapshot> cache_before = snapshot(user->cache, false);
   const fs::path copy = dir / "corrupted.iso";
   const std::uint64_t dump_size = fs::file_size(*dump_path, ec);
   auto t = Clock::now();

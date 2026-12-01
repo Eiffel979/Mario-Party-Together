@@ -312,9 +312,15 @@ nothing rebuilt, raises the recipe version (a build-key input) and requires a re
 folder that is then reused in turn, and requires a copy with one byte flipped to be refused with a
 clear message without touching the cache. It also checks that `MPT_DUMP_DIR` is unchanged.
 
-Everything it writes goes into one new folder under `MPT_IMPORT_E2E_TMP` (default: the system temp
-folder), deleted at the end whether it passed or not. That folder must be outside the repository
-and outside `MPT_DUMP_DIR`. `MPT_SOURCE_CACHE` is used as for the lane; without it the pinned sources
+Everything it writes goes into one new folder, `mpt-e11-<8 hex digits>`, under `MPT_IMPORT_E2E_TMP`
+(default: the system temp folder). The test creates that folder itself (it stops if the folder already
+exists) and deletes it at the end whether it passed or not, also past the 260-character limit. That
+folder must be outside the repository and outside `MPT_DUMP_DIR`. **On Windows its full path may be at
+most 64 characters:** the module build nests deep below it, and tools such as `rc.exe` fail on paths
+longer than 260 characters (`RC1109`). With a long `%TEMP%`, set `MPT_IMPORT_E2E_TMP` to a short folder
+such as `C:\mpt-tmp`. The test refuses a longer run folder before it builds anything. It also stops if
+it cannot list `MPT_DUMP_DIR` in full, so the check that nothing is written there never passes on a
+partial listing. `MPT_SOURCE_CACHE` is used as for the lane; without it the pinned sources
 are fetched. It runs two full module builds, so expect several minutes; exit 77 (skipped) without
 `MPT_DUMP_DIR`, without an MP4 recipe in the build, or without a supported MP4 dump in the folder.
 
