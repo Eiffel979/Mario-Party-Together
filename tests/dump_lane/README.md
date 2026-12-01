@@ -298,6 +298,26 @@ a dump).
   run, one `e2 row ... PASS|FAIL` line per row and port, and `dump lane: e2: N row-port(s) pass, M fail`.
   Exit 0 only if every row-port passes. The lane writes nothing.
 
+## E11: the end-to-end import (`mpt_import_e2e`, asset-import)
+
+```powershell
+$env:MPT_DUMP_DIR = "D:\path\to\dumps"
+ctest --preset windows-clang-release -L dump -R import_e2e --output-on-failure
+```
+
+The CTest test `dump_lane_import_e2e` (label `dump`) runs `mpt_import_e2e`, which goes through the
+shell's asset-import calls on your MP4 dump: it identifies the dump by hash, builds it into a fresh
+user folder's cache (a full local build), imports it again and requires the cache to be reused with
+nothing rebuilt, raises the recipe version (a build-key input) and requires a rebuild into a new
+folder that is then reused in turn, and requires a copy with one byte flipped to be refused with a
+clear message without touching the cache. It also checks that `MPT_DUMP_DIR` is unchanged.
+
+Everything it writes goes into one new folder under `MPT_IMPORT_E2E_TMP` (default: the system temp
+folder), deleted at the end whether it passed or not. That folder must be outside the repository
+and outside `MPT_DUMP_DIR`. `MPT_SOURCE_CACHE` is used as for the lane; without it the pinned sources
+are fetched. It runs two full module builds, so expect several minutes; exit 77 (skipped) without
+`MPT_DUMP_DIR`, without an MP4 recipe in the build, or without a supported MP4 dump in the folder.
+
 ## Diagnosis: arena watches (`watch.h`, MP4)
 
 ```
