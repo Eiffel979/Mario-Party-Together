@@ -27,6 +27,8 @@ struct AppOptions {
   std::optional<std::filesystem::path> replay;         // --replay FILE: play a replay in the window
   std::optional<std::filesystem::path> verify_replay;  // --verify-replay FILE: headless check, prints the trail
 
+  bool test_unlock_all = false;                        // --test-unlock-all: hand testing only, never recorded
+
   std::optional<std::filesystem::path> user_dir;       // --user-dir: instead of SDL_GetPrefPath (tests)
   bool stats = false;                                  // --stats: print timing at exit
 };

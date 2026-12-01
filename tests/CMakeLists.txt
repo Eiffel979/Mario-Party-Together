@@ -291,6 +291,25 @@ add_test(NAME shell_fake_auto_record
     "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/shell_auto_record"
     -P "${CMAKE_CURRENT_SOURCE_DIR}/shell/auto_record.cmake")
 
+# The command line (parse_args is in mpt::shell_app, which mpt_unit_tests does not link).
+add_executable(mpt_shell_args_tests unit/main.cpp unit/test_shell_args.cpp)
+target_link_libraries(mpt_shell_args_tests PRIVATE mpt::shell_app doctest::doctest)
+mpt_set_warnings(mpt_shell_args_tests)
+add_test(NAME shell_args COMMAND mpt_shell_args_tests)
+
+# --test-unlock-all: a live session runs but records nothing (a replay cannot record the
+# unlock). The fake title has no unlock-all mode, so it also says it boots normally.
+add_test(NAME shell_fake_test_unlock_all_not_recorded
+  COMMAND mpt_shell_fake --headless --title mp4 --seed 7 --frames 60 --test-unlock-all
+          --user-dir "${MPT_SHELL_TEST_DIR}/unlock_all_user")
+set_tests_properties(shell_fake_test_unlock_all_not_recorded PROPERTIES
+  FIXTURES_REQUIRED shell_fake_dir
+  PASS_REGULAR_EXPRESSION "has no unlock-all mode.*this session is not recorded"
+  FAIL_REGULAR_EXPRESSION "recording to|recorded ")
+add_test(NAME shell_fake_test_unlock_all_with_record
+  COMMAND mpt_shell_fake --headless --title mp4 --test-unlock-all --record "${MPT_SHELL_TEST_DIR}/no.mptr")
+set_tests_properties(shell_fake_test_unlock_all_with_record PROPERTIES WILL_FAIL ON)
+
 # The shell must boot, run frames and exit cleanly without a display.
 add_test(NAME shell_headless_smoke COMMAND mpt_shell --headless --frames 120)
 set_tests_properties(shell_headless_smoke PROPERTIES PASS_REGULAR_EXPRESSION "exited after 120 frame")

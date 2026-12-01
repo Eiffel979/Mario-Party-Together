@@ -50,6 +50,10 @@ constexpr std::string_view kUsage =
     "  --embed-save           With --record: put the initial save image in the replay\n"
     "  --replay FILE          Play a replay in the window and check its hash trail\n"
     "  --verify-replay FILE   Check a replay headless and print its hash trail\n"
+    "  --test-unlock-all      Testing only: boot with every minigame and board unlocked\n"
+    "                         (titles that support it). It changes the game, so these\n"
+    "                         sessions are not recorded; not with --record, --replay\n"
+    "                         or --verify-replay\n"
     "  --user-dir PATH        User data folder (default: the platform's preference folder)\n"
     "  --stats                Print frame timing at exit\n"
     "  --headless             Run without a visible window or audio device\n"
@@ -134,10 +138,16 @@ const ShellTitle* find_title(const ShellTitles& titles, TitleId id) {
   return nullptr;
 }
 
-TitleRegistry make_registry(const ShellTitles& titles) {
+// With `test_unlock_all`, a title's test-only unlock-all runtime replaces its normal one.
+TitleRegistry make_registry(const ShellTitles& titles, bool test_unlock_all = false) {
   TitleRegistry registry;
   for (const ShellTitle& t : titles) {
-    if (Result added = registry.add(t.id, t.runtime, t.adapter); !added) {
+    const bool unlocked = test_unlock_all && t.test_unlock_all_runtime;
+    if (test_unlock_all && !unlocked) {
+      std::fprintf(stderr, "--test-unlock-all: %s has no unlock-all mode; it boots normally\n",
+                   std::string(to_string(t.id)).c_str());
+    }
+    if (Result added = registry.add(t.id, unlocked ? t.test_unlock_all_runtime : t.runtime, t.adapter); !added) {
       std::fprintf(stderr, "title registration: %s\n", added.error().c_str());
     }
   }
@@ -279,8 +289,8 @@ int run_verify_replay(const AppOptions& options, const ShellTitles& titles) {
 class Shell final : public IShellCommands {
  public:
   Shell(const AppOptions& options, const ShellTitles& titles, UserDirs dirs, SDL_Renderer* renderer)
-      : options_(options), titles_(titles), dirs_(std::move(dirs)), registry_(make_registry(titles)),
-        presenter_(renderer) {}
+      : options_(options), titles_(titles), dirs_(std::move(dirs)),
+        registry_(make_registry(titles, options.test_unlock_all)), presenter_(renderer) {}
 
   // IShellCommands: queued, applied at the top of the next loop iteration.
   void requestStart(const StartRequest& request) override { pending_start_ = request; }
@@ -403,8 +413,24 @@ class Shell final : public IShellCommands {
     config.runtime.widescreen = options_.widescreen;
     config.runtime.save_media = std::move(initial);
 
-    // Every live session records (ADR 0006 amendment for M4-06). Nothing is written
-    // until the session stops, so a start that fails leaves no file.
+    FrameLoopHooks hooks;
+    hooks.sample = [this](std::uint64_t frame) -> std::optional<InputFrame> { return input_.sample(frame); };
+    if (opened.persist) {
+      hooks.persist = [this](const SaveMedia& media) {
+        if (Result stored = store_save_media(*slot_, media); !stored) {
+          std::fprintf(stderr, "save: %s\n", stored.error().c_str());
+        }
+      };
+    }
+
+    // Every live session records (ADR 0006 amendment for M4-06), except under
+    // --test-unlock-all: a replay cannot record the unlock, so it would never verify.
+    if (options_.test_unlock_all) {
+      if (!start_session(config, std::move(hooks), nullptr)) return false;
+      std::printf("--test-unlock-all: testing only, this session is not recorded\n");
+      return true;
+    }
+    // Nothing is written until the session stops, so a start that fails leaves no file.
     const bool embed = record_path && options_.embed_save;
     {
       std::optional<ReplayHeader> header = take_or_print(make_replay_header(config, embed), "record", &last_error_);
@@ -421,15 +447,6 @@ class Shell final : public IShellCommands {
     summary_.title = dump.title;
     summary_.seed = config.runtime.seed;
     summary_.dump_sha256 = dump.sha256;
-    FrameLoopHooks hooks;
-    hooks.sample = [this](std::uint64_t frame) -> std::optional<InputFrame> { return input_.sample(frame); };
-    if (opened.persist) {
-      hooks.persist = [this](const SaveMedia& media) {
-        if (Result stored = store_save_media(*slot_, media); !stored) {
-          std::fprintf(stderr, "save: %s\n", stored.error().c_str());
-        }
-      };
-    }
     if (!start_session(config, std::move(hooks), &*recorder_)) {
       reset_recording();
       return false;
@@ -780,6 +797,8 @@ std::optional<AppOptions> parse_args(int argc, char** argv, std::string& message
       options.replay = std::filesystem::path(argv[++i]);
     } else if (arg == "--verify-replay" && has_value) {
       options.verify_replay = std::filesystem::path(argv[++i]);
+    } else if (arg == "--test-unlock-all") {
+      options.test_unlock_all = true;
     } else if (arg == "--user-dir" && has_value) {
       options.user_dir = std::filesystem::path(argv[++i]);
     } else if (arg == "--identify" && has_value) {
@@ -792,6 +811,10 @@ std::optional<AppOptions> parse_args(int argc, char** argv, std::string& message
   if (modes > 1) return usage_error("--title, --replay and --verify-replay are mutually exclusive");
   if (options.record && !options.title) return usage_error("--record needs --title");
   if (options.embed_save && !options.record) return usage_error("--embed-save needs --record");
+  if (options.test_unlock_all && (options.record || options.replay || options.verify_replay)) {
+    return usage_error("--test-unlock-all is for testing only and no replay can record it: "
+                       "not with --record, --replay or --verify-replay");
+  }
   return options;
 }
 
