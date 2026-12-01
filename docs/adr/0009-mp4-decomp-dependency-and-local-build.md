@@ -96,7 +96,7 @@ The earlier draft had interim rules I1–I4 because no licensed source existed. 
 - `VerifiedDump::build_dir` holds the extracted disc data and the game module. Netplay join checks (Phase 2) compare the dump hash **and** the build manifest (game version, all pins, recipe, toolchain). An `unpinned` build never joins.
 - Audio, THP movies and save media are our work, budgeted in P1-13 (ADR 0007) and P1-16 (ADR 0004).
 - Supporting `GMPE01_01` later costs a known-dumps entry, an address-table variant and its own replay fixtures. Party Board already supports it. PAL/JP wait for upstream.
-- **Residual provenance risk:** Party Board's game sources descend from `marioparty4`, which has no license yet. Party Board's CC0 grant comes from the same organisation, and the decomp's CC0 PR signals the same intent, so the risk is low. It is tracked in the Phase 1 plan as R11, and it closes when PR #663 merges.
+- **Residual provenance risk:** Party Board's game sources descend from `marioparty4`, which has no license yet. Party Board's CC0 grant comes from the same organisation, and the decomp's CC0 PR signals the same intent, so the risk is low. It is tracked in the Phase 1 plan as R11, and it closes when PR #663 merges. *(Closed 2026-12-01: see the amendment "R11 closed".)*
 
 ## Review (architect, 2026-10-08)
 **Verdict: Accepted.** The earlier draft stayed Proposed for two reasons, and both are now resolved for the sources we actually build:
@@ -210,3 +210,10 @@ It does not hash our own module code (`mp4/src`, `sdk`, `gx/src`, `musyx/src`), 
 6. **Consequences:**
    - Any change to module code invalidates save states, cached builds and recorded trails for that build. That is the intent.
    - A comment-only edit invalidates them too. That is the accepted cost of a conservative rule.
+
+## Amendment: R11 closed, `marioparty4` is CC0 (architect, 2026-12-01)
+- **Fact.** `mariopartyrd/marioparty4` PR #663 ("Add CC0 1.0 Universal license") merged on 2026-10-15. The merge commit is `5b01c79b4910525e3fc5aa312eddd6d014e7f337`, and the repository's license is CC0-1.0 from that commit on. Checked on GitHub on 2026-12-01.
+- **R11 is closed** (`docs/phases/phase-1.md` §9). The game sources Party Board descends from are now licensed by the same organisation under the same terms.
+- **Nothing in the build changes.** Party Board stays the game source (D2). `marioparty4` is still not fetched, compiled or patched, and nothing from it is committed.
+- **The fallback is now viable.** If Party Board stops being viable, the fallback in this ADR pins `marioparty4` at `5b01c79b4910525e3fc5aa312eddd6d014e7f337` or a later commit, by full hash, through an amendment to this ADR. The costs listed under "Fallback" are unchanged.
+- **D2 and A1.** The user's D2 condition ("license confirmed with upstream before any distribution beyond developers") named `marioparty4`. With #663 merged, that upstream confirmation exists. Lifting I4 still needs the end-user delivery decision (D1, toolchain), and the project license is now GPL-3.0 (ADR 0012), with which CC0 is compatible. The user is asked to confirm that A1 is answered (`docs/phases/phase-3.md` reports it).
