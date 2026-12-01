@@ -3,7 +3,7 @@
 **Status:** Draft, awaiting the user's approval (U-0, §10). Gate G3a (S-N1 may start) is met; gate G3b (N64 runtime code) follows ADR 0013's acceptance (§6).
 **Author:** architect, 2026-12-01. Adopts runtime-n64's research: `docs/phases/phase-3-feasibility.md` and `docs/titles/mp1.md`, `mp2.md`, `mp3.md` (merged in PR #118).
 **Baseline:** `main` at `98162bb`.
-**Parallel track (SR-1):** Phase 3 runs alongside the close of Phase 1 and alongside Phase 2. Everything up to milestone N64-M5 depends only on Phase 1's contracts and on our own work. Only the online exit criteria (X1, and the recovery half of X4) wait for Phase 2 (§2, §6).
+**Parallel track (SR-1):** Phase 3 runs alongside the close of Phase 1 and alongside Phase 2. Everything up to milestone N64-M5 depends only on Phase 1's contracts and on our own work. Only these wait for Phase 2 (§2, §4, §6): online play (X1), desync recovery (the recovery half of X4), the Phase 2 save-state ADR (X10's last sentence), and the ruleset schema (X7, P3-17).
 
 ## 1. Goal and scope
 
@@ -36,7 +36,7 @@ From `docs/PLAN.md` §7:
 - **Research done.** runtime-n64's feasibility note and three title notes are merged (PR #118). **Architect accepts them as the Phase 3 gate** (`docs/PLAN.md` §7) with the rulings in this plan. No N64 code exists.
 - **Dumps.** The user owns MP1, MP2 and MP3 (USA) `.z64` dumps. Their location is known to the coordinator and is never written into committed files (Phase 1 plan §10, "Local dump locations": tools use `MPT_DUMP_DIR`). runtime-n64 never reads the dumps itself; the dump lane and asset-import do.
 - **License.** The project is GPL-3.0 (ADR 0012). `N64ModernRuntime` and the `n64hub` ports may be adapted, within ADR 0013's determinism rules.
-- **Decomps.** The three `mariopartyrd` N64 decomps have no license. The user is sending them a license request. Until they answer, **option (c)** applies to everything committed: our own symbol map, written by us, with the decomps as a read-only reference (feasibility note §4). This also covers symbol files copied from `n64hub`, because their names come from the decomps (ADR 0012 §3).
+- **Decomps.** The three `mariopartyrd` N64 decomps and the shared Hudson-engine code (`mariopartylib`) have no license. The user is sending a license request covering all four. Until they answer, **option (c)** applies to everything committed: our own symbol map, written by us, with the decomps as a read-only reference (feasibility note §4). This also covers symbol files copied from `n64hub`, because their names come from the decomps (ADR 0012 §3).
 - **Phase 1** is closing on Windows (E4, E6–E11 open). Its contracts (core v1, ADRs 0003–0011, the conformance suite, the replay format) are what Phase 3 builds on.
 - **Phase 2** has no plan yet. `net/`, `server/` and `rules/` do not exist. The ADR that closes the ADR 0008 §10 save-state exception (Phase 2 entry blocker) is not written.
 
@@ -45,7 +45,7 @@ From `docs/PLAN.md` §7:
 ```
 asset-import (user's machine)                          repo (committed, ours)
   ROM ─▶ normalise to .z64 ─▶ verify hash              runtimes/n64/<title>/recomp.toml, rsp/*.toml,
-        ─▶ N64Recomp + RSPRecomp (pinned)  ◀────────── symbols (option c), hooks, patches (our C), n64.lock
+        ─▶ N64Recomp + RSPRecomp (pinned)  ◀────────── symbols (option c), hooks, patches (our C), <title>/n64.lock
         ─▶ Clang (ADR 0008 §4 flags)
         ─▶ <title> game module + build fingerprint ─▶ user cache (never committed, never distributed)
 
@@ -60,6 +60,7 @@ shell ─▶ Mp1Runtime : ITitleRuntime ─▶ game module (fixed base)
 
 - **No core contract change.** Everything fits `ITitleRuntime`/`ITitleAdapter` v1. If a change turns out to be needed, it goes through an ADR first.
 - **Title-specific logic stays in `runtimes/n64/<title>/` and `adapters/<title>/`.** `ultra` and `hudson` are shared engine layers with a per-title names header; nothing title-specific leaks into `core/`, `net/`, `rules/` or `ui/`.
+- **The N64 recipe follows the MP4 pattern** (ADR 0009 §3, PLAN §6): everything title-specific about the build lives in `runtimes/n64/<title>/` (configs, symbol map, hooks, patches, `n64.lock`) and is owned by runtime-n64. asset-import owns the generic step that verifies the dump, runs that recipe and manages the cache. PLAN §6 has the `runtimes/n64/<title>/` row.
 - **New path:** `runtimes/common/` (shared context switch and clock arithmetic). Owner runtime-gc-wii, runtime-n64 a required reviewer. Added to PLAN §6 when ADR 0013 is accepted.
 
 ## 4. Exit criteria
@@ -70,7 +71,7 @@ Phase 3 is done when all of these hold. "Each title" means MP1, MP2 and MP3.
 |---|---|---|
 | X1 | **Online presets.** For each title, its "Only" preset is played online to the end: the host plus at least one remote peer on a separate PC, 4 seats in total (humans and CPUs), at least 10 turns (or the preset's turn count if it is lower), through to the final results, with no desync and no crash or soft-lock. Exact peer and seat counts per U-3. | Manual sign-off checklist in each `docs/titles/<id>.md`; the host's replay and both peers' hash trails kept locally as evidence; the Director reports `phase == finished`. **Needs Phase 2's lobby, lockstep and ruleset schema.** |
 | X2 | **Replay determinism.** For each title, a recorded full-party replay played back headless gives a hash trail (every 60 frames) identical to the live trail and across 2 runs in separate processes, on Windows. Cross-platform per the Phase 2 rule (before any session with a Linux peer). | Dump lane `mpt_dump_lane` replay mode, per title. |
-| X3 | **Hash coverage.** Changing the seed, or flipping one input bit at frame N, changes the trail at the first checkpoint after N. Every runtime-state item in ADR 0013 rule 11, and RDRAM itself, has a perturbation test. Excluded RDRAM regions are listed in the title notes with their derivation rule. | Synthetic tests for `ultra` state items in public CI; dump-gated `n64_hash_perturbation_*` per title. |
+| X3 | **Hash coverage.** Changing the seed, or flipping one input bit at frame N that the game consumes at frame N (for example a menu confirm on a frame where the menu reads it), changes the trail at the first checkpoint after N. Every runtime-state item in ADR 0013 rule 11, and RDRAM itself, has a perturbation test. Excluded RDRAM regions are listed in the title notes with their derivation rule. | Synthetic tests for `ultra` state items in public CI; dump-gated `n64_hash_perturbation_*` per title. |
 | X4 | **Save states and recovery.** In-process round trip (save, destroy, recreate, load, continue) matches an uninterrupted run, for each title. Desync recovery works the way the Phase 2 save-state ADR specifies, shown by a forced desync in a two-peer session. | Dump-gated round-trip test; netplay simulation run with an injected divergence. **Recovery half needs the Phase 2 ADR.** |
 | X5 | **Presentation independence.** The trail is identical with the null renderer and RT64, and at internal scale 1 and 2. | Dump-gated test matrix per title. |
 | X6 | **Input.** Every party-eligible minigame of each title has a working mapping on keyboard and on a standard controller. Every stick-spin minigame is playable on keyboard through the stick-spin profile, with the rotation rate capped (U-3b). Minigame-specific bugs follow SR-6. | Coverage table in each title note (as `mp4.md` §18), filled from manual or scripted dump-lane runs; synthetic tests of the profile in public CI. |
@@ -81,7 +82,7 @@ Phase 3 is done when all of these hold. "Each title" means MP1, MP2 and MP3.
 | X11 | **Performance.** On the reference machine (Phase 1 D7), with RT64: p99 frame time under one field (16.68 ms) and no audio underruns over a 10-turn party, for each title. | Shell `--stats` from a replay run. |
 | X12 | **Licensing.** Every external we build from is pinned by full commit hash with its SPDX license (N64Recomp, RSPRecomp, RT64 and RT64's submodules). Code adapted from GPL-3.0 projects keeps its notices and is recorded with its source and commit (ADR 0012 §3). | qa review of the locks and notices. |
 
-**Dependence on Phase 2.** X1 needs Phase 2's netplay (lobby, lockstep, room join) and ruleset schema; X4's recovery half and X10's last sentence need the Phase 2 ADR that closes ADR 0008 §10. All other criteria can be met before Phase 2 exits.
+**Dependence on Phase 2.** X1 needs Phase 2's netplay (lobby, lockstep, room join) and ruleset schema; X7 (and P3-17) needs the ruleset schema; X4's recovery half and X10's last sentence need the Phase 2 ADR that closes ADR 0008 §10. All other criteria can be met before Phase 2 exits.
 
 ## 5. Work items
 
@@ -103,7 +104,7 @@ One owner each. "Test" says how the item is accepted.
 | # | Item | Contract | Depends on | Test |
 |---|---|---|---|---|
 | S-N1 | **Spike** (§6.1). Local only; commits configs and notes, nothing ROM-derived. | ADR 0001, 0012 §3, option (c) | G3a | Answers in `mp1.md` and ADR 0013's open list |
-| P3-03 | Pin N64Recomp, RSPRecomp and RT64 (and RT64's submodules) in `runtimes/n64/n64.lock` with SPDX licenses. | ADR 0012 §2 | S-N1 | qa review; X12 |
+| P3-03 | Pin N64Recomp, RSPRecomp and RT64 (and RT64's submodules) in `runtimes/n64/mp1/n64.lock` with SPDX licenses (MP2 and MP3 carry the same pins in their own locks). | ADR 0012 §2 | S-N1 | qa review; X12 |
 | P3-04 | `runtimes/n64/ultra/` minimum: threads as coroutines, message queues, VI per `stepFrame`, PI DMA, virtual time (ADR 0013 rules 3–6), SI with a released pad, EEPROM on a host image, SP task dispatch with a null renderer, fixed hardware answers. | ADR 0013 rules 1–7 | G3b | Synthetic public-CI tests: priority scheduling, `R_n` exactness over 10^6 frames, quantum, timer ordering, PI/SI/EEPROM completion |
 | P3-05 | `runtimes/n64/hudson/`: `HuPrc*` on coroutines, names header per title, jmp_buf register seeding. | ADR 0013 rule 1 | P3-04 | Synthetic tests of process create/sleep/wait/end ordering |
 | P3-06 | `Mp1Runtime` reaches the title screen headless (N64-M1). | `ITitleRuntime` v1, ADR 0011 | P3-04, P3-05, P3-14 | §6.2 |
@@ -118,7 +119,7 @@ One owner each. "Test" says how the item is accepted.
 | # | Item | Contract | Depends on | Test |
 |---|---|---|---|---|
 | P3-13 | N64 ROM verification: detect byte order from the header and normalise `.v64`/`.n64` to `.z64` in memory; hash the normalised image; `known_dumps.json` entries for the three USA ROMs from public No-Intro records (hashes only); distinct messages for PAL, JP, unknown, truncated and wrong-title images. | ADR 0001; `VerifiedDump` | none (can start now) | Synthetic images (generated headers and padding, no game bytes) in public CI; X8 |
-| P3-14 | N64 recomp recipe: run the pinned N64Recomp and RSPRecomp with the committed per-title configs and symbol map, compile with Clang under ADR 0008 §4 flags into the game module in the user cache; build fingerprint covers the dump hash, pins, configs, toolchain and ADR 0013 constants; rebuild only when one changes. | ADR 0009 §3 pattern; P3-21 | S-N1, P3-03 | Dump lane build; rebuild-trigger tests on synthetic inputs |
+| P3-14 | Generic N64 build step: after verification, run the per-title recipe from `runtimes/n64/<title>/` (pinned N64Recomp and RSPRecomp, committed configs and symbol map; runtime-n64 owns that content) and compile with Clang under ADR 0008 §4 flags into the game module in the user cache; build fingerprint covers the dump hash, pins, configs, toolchain and ADR 0013 constants; rebuild only when one changes. | ADR 0009 §3 pattern; P3-21 | S-N1, P3-03 | Dump lane build; rebuild-trigger tests on synthetic inputs |
 
 ### input-mapping (`input/`, `input/profiles/mp1..mp3/`)
 | # | Item | Contract | Depends on | Test |
@@ -178,7 +179,7 @@ Developer-only build, USA ROM only, Windows first. Accepted when all of these ho
 1. asset-import builds the MP1 game module from the user's ROM with the pinned tools and committed configs (P3-14); a second import with unchanged inputs does not rebuild.
 2. `Mp1Runtime` passes the conformance suite (ADR 0011 status included).
 3. Headless with the null renderer, it reaches the title screen; the frame at which it does is recorded in `mp1.md`.
-4. Two headless runs in separate processes with the same seed and an all-released input replay give the same `stateHash()` trail over at least 3,600 fields; a different seed gives a different trail.
+4. Two headless runs in separate processes with the same seed and an all-released input replay give the same `stateHash()` trail over at least 3,600 fields. A different seed changes more than the clock: the RDRAM part of the deep hash differs by the last checkpoint (the game has read `Count` and seeded its RNG). If S-N1 shows MP1 does not consume the seed before the title screen, the check moves to the first frame where it does, recorded in `mp1.md`.
 5. The synthetic `ultra` and `hudson` tests pass in public CI on Windows and Linux (they need no ROM).
 6. RT64 presents the title screen in the shell (P3-07 may land just after M1 if S-N3 needs more time; the null-renderer trail must equal the RT64 trail when it does).
 
@@ -219,7 +220,7 @@ Later milestones: **N64-M2** (MP1 local party, audio, in-process save states), *
 ### Recorded (user, 2026-12-01)
 - **SR-7: project license GPL-3.0** (`docs/PLAN.md` §10, ADR 0012).
 - **SR-8: the user owns MP1, MP2 and MP3 (USA) `.z64` dumps.** The location is known to the coordinator and is never written into committed files.
-- **SR-9: the user is sending a license request to the `mariopartyrd` N64 decomps.** Until they answer, option (c) (our own symbol map) is the working assumption for everything committed.
+- **SR-9: the user is sending a license request to the `mariopartyrd` N64 decomps and `mariopartylib`.** Until they answer, option (c) (our own symbol map) is the working assumption for everything committed.
 
 ### Rulings (architect, 2026-12-01)
 - The feasibility notes are accepted as the Phase 3 gate. Title order MP1, MP2, MP3.
