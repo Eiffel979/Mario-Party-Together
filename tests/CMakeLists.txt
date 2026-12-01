@@ -305,7 +305,7 @@ add_test(NAME shell_fake_test_unlock_all_not_recorded
 set_tests_properties(shell_fake_test_unlock_all_not_recorded PROPERTIES
   FIXTURES_REQUIRED shell_fake_dir
   PASS_REGULAR_EXPRESSION "has no unlock-all mode.*this session is not recorded"
-  FAIL_REGULAR_EXPRESSION "recording to|recorded ")
+  FAIL_REGULAR_EXPRESSION "recording to |[\r\n]recorded ")
 add_test(NAME shell_fake_test_unlock_all_with_record
   COMMAND mpt_shell_fake --headless --title mp4 --test-unlock-all --record "${MPT_SHELL_TEST_DIR}/no.mptr")
 set_tests_properties(shell_fake_test_unlock_all_with_record PROPERTIES WILL_FAIL ON)
