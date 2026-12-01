@@ -1,6 +1,6 @@
 # Phase 3 plan: the N64 trilogy (MP1, MP2, MP3)
 
-**Status:** Draft, awaiting the user's approval (U-0, §10). Gate G3a (S-N1 may start) is met; gate G3b (N64 runtime code) follows ADR 0013's acceptance (§6).
+**Status:** Approved by the user, 2026-12-01 (U-0, §10). Gate G3a (S-N1 may start) is met; gate G3b (N64 runtime code) follows ADR 0013's acceptance (§6).
 **Author:** architect, 2026-12-01. Adopts runtime-n64's research: `docs/phases/phase-3-feasibility.md` and `docs/titles/mp1.md`, `mp2.md`, `mp3.md` (merged in PR #118).
 **Baseline:** `main` at `98162bb`.
 **Parallel track (SR-1):** Phase 3 runs alongside the close of Phase 1 and alongside Phase 2. Everything up to milestone N64-M5 depends only on Phase 1's contracts and on our own work. Only these wait for Phase 2 (§2, §4, §6): online play (X1), desync recovery (the recovery half of X4), the Phase 2 save-state ADR (X10's last sentence), and the ruleset schema (X7, P3-17).
@@ -26,9 +26,9 @@ From `docs/PLAN.md` §7:
 - PAL and Japanese versions (no decomp targets them).
 - Widescreen, frame interpolation, higher internal frame rates and any other patch that changes game memory (ADR 0013 rule 14). Native 4:3 only.
 - `launchMinigame` and cross-title parties (Phase 5). The N64 approach is recorded (`mp1.md` §6) and the adapters keep the hooks it needs in mind, but nothing is built.
-- MP3 Duel mode as a preset (Battle Royale only; Duel boards stay in the catalog). Decided by architect, confirm U-6.
+- MP3 Duel mode as a preset (Battle Royale only; Duel boards stay in the catalog). Decided by the user (U-6, 2026-12-01).
 - Controller Pak data management, Rumble Pak output (rumble may be added later; it never feeds game state).
-- Linux as an exit requirement, unless the user decides otherwise (U-4). Linux follows the Phase 2 rule: no session with a Linux peer until its replay trails match Windows.
+- Linux as an exit requirement (user, U-4, 2026-12-01). Linux follows the Phase 2 rule: no session with a Linux peer until its replay trails match Windows.
 - More than 4 seats.
 
 ## 2. Starting point (2026-12-01)
@@ -69,12 +69,12 @@ Phase 3 is done when all of these hold. "Each title" means MP1, MP2 and MP3.
 
 | # | Criterion | How it is verified |
 |---|---|---|
-| X1 | **Online presets.** For each title, its "Only" preset is played online to the end: the host plus at least one remote peer on a separate PC, 4 seats in total (humans and CPUs), at least 10 turns (or the preset's turn count if it is lower), through to the final results, with no desync and no crash or soft-lock. Exact peer and seat counts per U-3. | Manual sign-off checklist in each `docs/titles/<id>.md`; the host's replay and both peers' hash trails kept locally as evidence; the Director reports `phase == finished`. **Needs Phase 2's lobby, lockstep and ruleset schema.** |
+| X1 | **Online presets.** For each title, its "Only" preset is played online to the end: the host plus one remote peer on a separate PC, 2 human seats and 2 CPU seats, at least 10 turns, through to the final results, with no desync and no crash or soft-lock (user, U-3, 2026-12-01). | Manual sign-off checklist in each `docs/titles/<id>.md`; the host's replay and both peers' hash trails kept locally as evidence; the Director reports `phase == finished`. **Needs Phase 2's lobby, lockstep and ruleset schema.** |
 | X2 | **Replay determinism.** For each title, a recorded full-party replay played back headless gives a hash trail (every 60 frames) identical to the live trail and across 2 runs in separate processes, on Windows. Cross-platform per the Phase 2 rule (before any session with a Linux peer). | Dump lane `mpt_dump_lane` replay mode, per title. |
 | X3 | **Hash coverage.** Changing the seed, or flipping one input bit at frame N that the game consumes at frame N (for example a menu confirm on a frame where the menu reads it), changes the trail at the first checkpoint after N. Every runtime-state item in ADR 0013 rule 11, and RDRAM itself, has a perturbation test. Excluded RDRAM regions are listed in the title notes with their derivation rule. | Synthetic tests for `ultra` state items in public CI; dump-gated `n64_hash_perturbation_*` per title. |
 | X4 | **Save states and recovery.** In-process round trip (save, destroy, recreate, load, continue) matches an uninterrupted run, for each title. Desync recovery works the way the Phase 2 save-state ADR specifies, shown by a forced desync in a two-peer session. | Dump-gated round-trip test; netplay simulation run with an injected divergence. **Recovery half needs the Phase 2 ADR.** |
 | X5 | **Presentation independence.** The trail is identical with the null renderer and RT64, and at internal scale 1 and 2. | Dump-gated test matrix per title. |
-| X6 | **Input.** Every party-eligible minigame of each title has a working mapping on keyboard and on a standard controller. Every stick-spin minigame is playable on keyboard through the stick-spin profile, with the rotation rate capped (U-3b). Minigame-specific bugs follow SR-6. | Coverage table in each title note (as `mp4.md` §18), filled from manual or scripted dump-lane runs; synthetic tests of the profile in public CI. |
+| X6 | **Input.** Every party-eligible minigame of each title has a working mapping on keyboard and on a standard controller. Every stick-spin minigame is playable on keyboard through the stick-spin profile, with the rotation rate capped to match a strong human on a pad (U-3b). Minigame-specific bugs follow SR-6. | Coverage table in each title note (as `mp4.md` §18), filled from manual or scripted dump-lane runs; synthetic tests of the profile in public CI. |
 | X7 | **Rulesets.** The three "Only" presets validate against the Phase 2 schema. Starting coins, star cost, turn count and minigame pool are applied through adapter hooks and confirmed by `readParty` during a party. Any option a title cannot support is reported as unsupported by validation, not silently ignored. | rules-engine validation tests; dump-gated hook tests per title; hook rows in each title note §8. |
 | X8 | **Import.** `.z64`, `.v64` and `.n64` dumps of each USA ROM are normalised and verified; unknown, truncated, wrong-title, PAL and JP dumps are rejected with their own message. A verified ROM builds once into the cache and is rebuilt only when its inputs change (dump hash, pins, committed configs, toolchain). | asset-import tests on synthetic images; dump lane for the real build. |
 | X9 | **Compliance.** CI's scanner passes on every Phase 3 commit. No ROM, N64Recomp output, generated symbol file, game module or decomp-derived file is tracked. No wall-clock, unseeded RNG or thread-timing reads in `runtimes/n64/`, `runtimes/common/` or `adapters/mp1..mp3/`. | CI compliance job with the P3-18 rules; qa review. |
@@ -164,7 +164,7 @@ P3-13, P3-18 start now                                                    Phase 
 
 ### 6.1 Spike S-N1 (runtime-n64; local; MP1 first)
 Questions it must answer, each recorded in `mp1.md` or ADR 0013:
-1. **Symbols under option (c):** can our own map (addresses as facts, names ours) carry N64Recomp for the whole ROM? Does a splat-only pass (Python, no IDO compile) give enough section and relocation data, so users need no Linux toolchain? If option (b) is approved by the user (U-1), it may be tried locally only.
+1. **Symbols under option (c):** can our own map (addresses as facts, names ours) carry N64Recomp for the whole ROM? Does a splat-only pass (Python, no IDO compile) give enough section and relocation data, so users need no Linux toolchain? Option (b) is not allowed, not even locally (user, U-1, 2026-12-01).
 2. The generated code compiles with Clang under ADR 0008 §4 flags into one module; required stubs and renames (`mp1.md` §3).
 3. **FCSR:** case (a) or (b) of ADR 0013 rule 10.
 4. Whether generated code or RT64 assumes instructions above SSE2.
@@ -207,7 +207,7 @@ Later milestones: **N64-M2** (MP1 local party, audio, in-process save states), *
 | R3-1 | Hudson processes on coroutines: replacing the game's `setjmp`/`longjmp` switch. | Med / High | Prior art in two ports; shared, audited switch (P3-02); synthetic ordering tests (P3-05). |
 | R3-2 | CPU reads of framebuffer memory make logic depend on the renderer. | Unknown / High | S-N1 audit; RT64 never writes RDRAM; a deterministic CPU-side path where a title really reads (ADR 0013 rule 8). |
 | R3-3 | Phase 2 is late or its save-state ADR picks something the N64 runtime cannot meet in time. | Med / High | Everything but X1/X4-recovery runs ahead; S-N2 gives the Phase 2 ADR an N64 option that avoids host stacks. |
-| R3-4 | Option (c) symbol map costs more than expected, or splat-only data is insufficient and users would need a Linux toolchain. | Med / Med | S-N1 measures it on MP1 first; MP3 as the fallback first title; the user's license request would allow (a); WSL2 per U-2. |
+| R3-4 | Option (c) symbol map costs more than expected, or splat-only data is insufficient and users would need a Linux toolchain. | Med / Med | S-N1 measures it on MP1 first; MP3 as the fallback first title; the user's license request would allow (a); WSL2 or Docker only if S-N1 shows it is needed (U-2). |
 | R3-5 | The decomp authors decline a license, or do not answer. | Med / Low | (c) is already the working assumption; nothing committed depends on their answer. |
 | R3-6 | RT64 and Dawn in one process; RT64 wanting its own swap chain. | Med / Med | Offscreen render or CPU readback first (S-N3 in P3-07). |
 | R3-7 | Provenance of adapted GPL code: `n64hub` describes itself as AI-written, and its names come from unlicensed decomps. | Med / Low | Adapt only code we review line by line; keep notices and pins; never copy its symbol files (ADR 0012 §3). |
@@ -229,15 +229,17 @@ Later milestones: **N64-M2** (MP1 local party, audio, in-process save states), *
 - MP3 Duel mode is not in the Phase 3 presets.
 - `launchMinigame` for N64 is noted (title notes §6), not designed, until Phase 5.
 
-### Needed from the user
-| # | Question | Architect's recommendation |
+### Decided by the user (2026-12-01)
+The user accepted every recommendation on 2026-12-01.
+
+| # | Question | Decision (user, 2026-12-01) |
 |---|---|---|
-| U-0 | Approve this plan. | Approve. |
-| U-L1 | SPDX form of the license: `GPL-3.0-only` or `GPL-3.0-or-later`? | Either works with all current dependencies and with `N64ModernRuntime`. `-only` is the literal reading of the decision and the current default. |
-| U-1 | May an unlicensed decomp be used as a **local, developer-only** build input in S-N1 (option b), while the license request is open? | No unless S-N1 shows option (c) is impractical; then decide with the numbers. |
-| U-2 | If symbols need the decomp's Linux toolchain: install WSL2 (or Docker) on the development PC? | Defer until S-N1 says it is needed. |
-| U-3 | Online exit shape for X1: how many PCs and human seats, and how many turns? | Host plus 1 remote PC, 2 humans + 2 CPUs, 10 turns per title (matching what the development setup can staff). |
-| U-3b | Stick-spin rate cap: match a strong human on a pad (input-mapping proposes a number in P3-16)? | Yes. |
-| U-4 | Is Linux part of Phase 3 exit, or does it follow Phase 2's Linux rule only? | Follow Phase 2's rule; Windows-only exit, as SR-2. |
-| U-6 | Confirm MP3 Duel mode stays out of Phase 3. | Confirm. |
-| U-7 | Phase 1 A1 / D2: `marioparty4` PR #663 merged (CC0, 2026-10-15), so R11 is closed. Is your D2 condition (upstream license confirmed before distribution beyond developers) answered? | Yes; distribution beyond developers still waits on D1 (toolchain) and the rename (PLAN §2.4). |
+| U-0 | Approve this plan. | **Approved.** |
+| U-L1 | SPDX form of the license. | **`GPL-3.0-only`** (ADR 0012, PLAN §2.5). |
+| U-1 | May an unlicensed decomp be a local, developer-only build input (option b)? | **No.** Option (c) only: our own symbol map, decomps as a read-only reference. Nothing from an unlicensed decomp is a build input, not even locally in S-N1. |
+| U-2 | Install WSL2 or Docker for a Linux toolchain? | **Only if S-N1 shows it is needed.** |
+| U-3 | Online exit shape for X1. | **Host plus 1 remote PC, 2 humans + 2 CPUs, 10 turns per title.** |
+| U-3b | Stick-spin rate cap. | **Match a strong human on a pad**; input-mapping proposes the number in P3-16. |
+| U-4 | Linux in Phase 3 exit? | **No. Windows-only exit**; Linux follows Phase 2's rule (no session with a Linux peer until its trails match Windows). |
+| U-6 | MP3 Duel mode. | **Out of Phase 3.** |
+| U-7 | Does PR #663 (CC0) answer Phase 1 D2/A1? | **Yes.** |
