@@ -42,6 +42,12 @@ void mpt_register_mp4(mpt::shell::ShellTitles& titles) {
   mpt::shell::ShellTitle title;
   title.id = mpt::TitleId::mp4;
   title.runtime = [] { return std::make_unique<mpt::mp4::Mp4Runtime>(); };
+  // --test-unlock-all (hand testing only, never recorded): every minigame and Bowser's Gnarly Party.
+  title.test_unlock_all_runtime = []() -> std::unique_ptr<mpt::ITitleRuntime> {
+    auto runtime = std::make_unique<mpt::mp4::Mp4Runtime>();
+    runtime->setTestGameplayFlags(MPT_MP4_BOOT_UNLOCK_ALL_MINIGAMES | MPT_MP4_BOOT_UNLOCK_BOWSERS_GNARLY_PARTY);
+    return runtime;
+  };
   title.adapter = [](mpt::ITitleRuntime& runtime) -> std::unique_ptr<mpt::ITitleAdapter> {
     auto* mp4 = dynamic_cast<mpt::mp4::Mp4Runtime*>(&runtime);
     if (mp4 == nullptr) return nullptr;
