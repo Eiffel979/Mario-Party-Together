@@ -5,7 +5,7 @@
 **Status:** feasibility draft, 2026-11-30. Not reviewed by architect. No code.
 **Recommendation:** **first N64 title** (feasibility note §5).
 
-This note was written from public repositories through read-only queries. Nothing from the decomp and nothing from a ROM is copied here. Identifiers appear only where a decision depends on them.
+This note was written from public repositories through read-only queries between 2026-11-30 and 2026-12-01 (UTC). Nothing from the decomp and nothing from a ROM is copied here. Identifiers appear only where a decision depends on them.
 
 ---
 
@@ -29,7 +29,7 @@ The decomp replaced an older one (`gamemasterplc/mpsource`, no longer on GitHub)
 
 - **Code layout:** per n64hub's config, the code is stored raw in the ROM: the main segment after the boot code and **131 overlays** (boards, minigames, menus), placed as the decomp's split config says. Nothing has to be decompressed before recompiling. Overlays are relocatable sections; N64Recomp emits relocation macros and a function lookup for `jalr`, and our `ultra` layer tracks which overlay is loaded at which address (hooked on the game's overlay DMA).
 - **What we commit:** `runtimes/n64/mp1/recomp.toml` (N64Recomp config: entry point, stubs, renames, hooks), the RSPRecomp config for the audio microcode, a short list of hook names and addresses, and our patches in our own C. Not committed: `RecompiledFuncs/`, the symbols TOML generated from the decomp, anything read from the ROM.
-- **Symbols:** generated on the user's machine at import time from a pinned decomp checkout (feasibility note §4, option b). Needs the decomp's Linux toolchain or a splat-only pass; spike S-N1 decides.
+- **Symbols:** our own symbol map, with the decomp as a read-only reference (feasibility note §4, option c, which matches the MP4 precedent in ADR 0009). Generating symbols from a pinned decomp checkout at import time (option b) would make an unlicensed decomp a build input, which needs its own decision first. If (b) is allowed, it needs the decomp's Linux toolchain or a splat-only pass; spike S-N1 checks both.
 - **Known config needs from prior art:** a 64DD boot routine linked into the game (`__LeoBootGame2`) that N64Recomp cannot analyse and is unreachable without a 64DD, so it is stubbed; one game function shares a Windows API name and must be renamed.
 - **Microcode:** graphics through RT64's F3D-family HLE. Audio through the RSPRecomp'd `aspMain`, run synchronously on the game thread.
 
@@ -65,7 +65,7 @@ MP1-specific points to confirm in S-N1:
 
 ## 7. Catalog (draft)
 
-Characters: `mp1.character.mario`, `luigi`, `peach`, `yoshi`, `wario`, `donkey_kong`.
+Characters: `mp1.character.mario`, `mp1.character.luigi`, `mp1.character.peach`, `mp1.character.yoshi`, `mp1.character.wario`, `mp1.character.donkey_kong`.
 
 Boards:
 

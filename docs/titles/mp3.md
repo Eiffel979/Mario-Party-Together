@@ -5,7 +5,7 @@
 **Status:** feasibility draft, 2026-11-30. Not reviewed by architect. No code.
 **Recommendation:** third N64 title, and the fallback first title if MP1's symbol pass is weak (feasibility note §5).
 
-Written from public repositories through read-only queries. Nothing from the decomp and nothing from a ROM is copied here.
+Written from public repositories through read-only queries between 2026-11-30 and 2026-12-01 (UTC). Nothing from the decomp and nothing from a ROM is copied here.
 
 ---
 
@@ -15,7 +15,7 @@ Written from public repositories through read-only queries. Nothing from the dec
 |---|---|---|---|
 | [mariopartyrd/marioparty3](https://github.com/mariopartyrd/marioparty3) | US decomp: symbols, structs, overlays. Most active of the three. | `00e1059e2e14403dc5815887250e6deace7fd975` (2026-10-23) | **None** at the root (only its `tools/` has MIT/Apache files) |
 | [n64hub/mario-party-3-recomp](https://github.com/n64hub/mario-party-3-recomp) | Working recomp of the US ROM (menus, six boards, minigames) | `b996e057c6a91d3a000882ff1eeae483436cefe7` (2026-12-01), release v0.2.41 | GPL-3.0, read-only for us |
-| [Rainchus/MarioParty3-Recomp](https://github.com/Rainchus/MarioParty3-Recomp) | A second MP3 recomp by a decomp contributor (README still its template's). Probably the one that runs processes as minicoro coroutines, which is our approach. | 2026-10-22 | GPL-3.0, read-only for us |
+| [Rainchus/MarioParty3-Recomp](https://github.com/Rainchus/MarioParty3-Recomp) | A second MP3 recomp by a decomp contributor (README still its template's). n64hub's docs say another MP3 recomp runs processes as minicoro coroutines, our approach; **whether that is this repo is unverified** (a code search of it for "minicoro" found nothing). | default `main` `538f3fc` (2025-03-17); `dev` `c879790` (2025-10-05); `process` `a8cb928` (2026-02-06) | GPL-3.0, read-only for us |
 | [n64hub/mario-party-engine](https://github.com/n64hub/mario-party-engine) | Shared Hudson-engine code | `33bfd041a9fcaecc64b34c69543d9f63c9c52e9e` | GPL-3.0, read-only for us |
 
 Decomp size on 2026-11-30: 582 `.c` files, 240 of them overlay files. Its build is documented for Ubuntu 22.04 under WSL2 or native Debian/Arch, with the user's US ROM.
@@ -52,7 +52,7 @@ Same shape as MP1 (`mp1.md` §6). MP3 adds items and Game Guy/Bowser events to b
 
 ## 7. Catalog (draft)
 
-Characters: `mp3.character.mario`, `luigi`, `peach`, `yoshi`, `wario`, `donkey_kong`, `daisy`, `waluigi`.
+Characters: `mp3.character.mario`, `mp3.character.luigi`, `mp3.character.peach`, `mp3.character.yoshi`, `mp3.character.wario`, `mp3.character.donkey_kong`, `mp3.character.daisy`, `mp3.character.waluigi`.
 
 Battle Royale boards:
 
@@ -65,7 +65,7 @@ Battle Royale boards:
 | `mp3.board.creepy_cavern` | Creepy Cavern |
 | `mp3.board.waluigis_island` | Waluigi's Island |
 
-Duel boards (catalogued, not in the first preset): `mp3.board.gate_guy`, `arrowhead`, `pipesqueak`, `blowhard`, `mr_mover`, `backtrack`.
+Duel boards (catalogued, not in the first preset): `mp3.board.gate_guy`, `mp3.board.arrowhead`, `mp3.board.pipesqueak`, `mp3.board.blowhard`, `mp3.board.mr_mover`, `mp3.board.backtrack`.
 
 Minigames: about 70. Full table in the adapter work.
 

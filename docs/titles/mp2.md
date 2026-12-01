@@ -5,7 +5,7 @@
 **Status:** feasibility draft, 2026-11-30. Not reviewed by architect. No code.
 **Recommendation:** second N64 title, after MP1 (feasibility note §5).
 
-Written from public repositories through read-only queries. Nothing from the decomp and nothing from a ROM is copied here.
+Written from public repositories through read-only queries between 2026-11-30 and 2026-12-01 (UTC). Nothing from the decomp and nothing from a ROM is copied here.
 
 ---
 
@@ -27,7 +27,7 @@ The MP2 decomp is the least active of the three (last commit April 2026, 422 `.c
 
 ## 3. Recompilation
 
-Same pipeline as MP1 (`mp1.md` §3): locally generated symbols from a pinned decomp checkout, our committed N64Recomp and RSPRecomp configs, hooks in our own C. Overlay count, compression of code segments and required stubs: confirm in the MP2 spike (MP1's code is uncompressed; MP2 is expected to be the same engine generation).
+Same pipeline as MP1 (`mp1.md` §3): our own symbol map with the decomp as a read-only reference (or locally generated symbols if feasibility note §4 option b is approved), our committed N64Recomp and RSPRecomp configs, hooks in our own C. Overlay count, compression of code segments and required stubs: confirm in the MP2 spike (MP1's code is uncompressed; MP2 is expected to be the same engine generation).
 
 The Hudson scheduler names match MP1's (`HuPrcInit`, `HuPrcChildWatch`, `HuPrcEnd`), so the `hudson` layer should apply with a names header only.
 
@@ -52,7 +52,7 @@ Same shape as MP1 (`mp1.md` §6): read the player and system structures from RDR
 
 ## 7. Catalog (draft)
 
-Characters: `mp2.character.mario`, `luigi`, `peach`, `yoshi`, `wario`, `donkey_kong`.
+Characters: `mp2.character.mario`, `mp2.character.luigi`, `mp2.character.peach`, `mp2.character.yoshi`, `mp2.character.wario`, `mp2.character.donkey_kong`.
 
 | ID | Board |
 |---|---|
