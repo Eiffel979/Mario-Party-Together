@@ -1360,3 +1360,31 @@ TEST_CASE("rename_with_retry moves a real folder, atomically and in one piece") 
   }
 #endif
 }
+
+TEST_CASE("remove_all_long_paths deletes a folder holding paths longer than MAX_PATH") {
+  TempDir dir;
+  const fs::path root = dir.path() / "deep";
+  fs::path deep = root;
+  for (int i = 0; i < 12; ++i) deep /= std::string(30, static_cast<char>('a' + i));  // about 400 characters
+  REQUIRE(deep.native().size() > 300);
+  std::error_code ec;
+  // Made through the extended-length form, as a build's tools can (on POSIX it is the path itself).
+  fs::create_directories(extended_length_path(deep), ec);
+  REQUIRE_MESSAGE(!ec, ec.message());
+  std::ofstream(extended_length_path(deep / "file.txt")) << "synthetic";
+  REQUIRE(fs::exists(extended_length_path(deep / "file.txt")));
+
+  remove_all_long_paths(root, ec);
+  CHECK_MESSAGE(!ec, ec.message());
+  CHECK_FALSE(fs::exists(extended_length_path(root)));
+  remove_all_long_paths(root, ec);  // already gone: not an error
+  CHECK_FALSE(ec);
+
+#ifdef _WIN32
+  CHECK(extended_length_path(R"(C:\a\..\b)").native() == LR"(\\?\C:\b)");
+  CHECK(extended_length_path(R"(\\server\share\x)").native() == LR"(\\?\UNC\server\share\x)");
+  CHECK(extended_length_path(R"(\\?\C:\b)").native() == LR"(\\?\C:\b)");
+#else
+  CHECK(extended_length_path("a/b") == fs::path("a/b"));
+#endif
+}

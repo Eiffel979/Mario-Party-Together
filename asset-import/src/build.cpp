@@ -353,7 +353,8 @@ std::optional<BuildOutcome> BuildCache::build(const BuildRecipe& recipe, const B
   // Leftovers of interrupted builds. We hold the recipe lock, so none is in use.
   for (const auto& entry : fs::directory_iterator(recipe_dir, ec)) {
     const std::u8string name = entry.path().filename().u8string();
-    if (name.starts_with(u8".tmp-") || name.starts_with(u8".old-")) fs::remove_all(entry.path(), ec);
+    std::error_code ignored;  // what cannot go now goes on the next build
+    if (name.starts_with(u8".tmp-") || name.starts_with(u8".old-")) remove_all_long_paths(entry.path(), ignored);
   }
   ec.clear();
   const fs::path tmp_dir = recipe_dir / (".tmp-" + key.substr(0, kKeyDirLength));
@@ -361,7 +362,7 @@ std::optional<BuildOutcome> BuildCache::build(const BuildRecipe& recipe, const B
   if (ec) return fail("Could not create " + path_for_message(tmp_dir) + ": " + ec.message());
   auto abandon = [&](std::string message) {
     std::error_code ignored;
-    fs::remove_all(tmp_dir, ignored);
+    remove_all_long_paths(tmp_dir, ignored);  // a build may leave paths past MAX_PATH
     error = std::move(message);
     return std::nullopt;
   };
@@ -418,10 +419,10 @@ std::optional<BuildOutcome> BuildCache::build(const BuildRecipe& recipe, const B
   if (fs::exists(final_dir, ec)) {
     // An older, incomplete or forced-out build with the same key: move it aside first.
     const fs::path old = recipe_dir / (".old-" + key.substr(0, kKeyDirLength));
-    fs::remove_all(old, ec);
+    remove_all_long_paths(old, ec);
     rename_with_retry(final_dir, old, ec);
     if (ec) return abandon("Could not replace the previous build: " + ec.message());
-    fs::remove_all(old, ec);
+    remove_all_long_paths(old, ec);
   }
   // A scanner may still hold a file we just wrote; the retry keeps this a single atomic rename.
   rename_with_retry(tmp_dir, final_dir, ec);
