@@ -139,6 +139,24 @@ if(TARGET mpt_mp4_runtime)
   add_test(NAME dump_lane_mp4_party_events COMMAND mpt_dump_lane --boot mp4 --party-events)
   set_tests_properties(dump_lane_mp4_party_events PROPERTIES LABELS dump SKIP_RETURN_CODE 77 TIMEOUT 14400)
 endif()
+# E4, hash coverage (docs/titles/mp4.md section 20, "E4 evidence"; tests/dump_lane/README.md). Skipped
+# without MPT_DUMP_DIR.
+#  - coverage: every manifest area, with the deep hash as the oracle (--perturb): 9 fixed targets and 64
+#    sampled bytes at each of 10 checkpoints.
+#  - seed: seed 1 against seed 2 differ from the first checkpoint on.
+#  - input: one button bit held for one frame at frame N leaves the trail equal up to N and changes it
+#    at the first checkpoint after N (N = 150, 997, 2400).
+if(TARGET mpt_mp4_runtime)
+  add_test(NAME mp4_hash_perturbation_coverage
+    COMMAND mpt_dump_lane --boot mp4 --frames 10000 --every 1000 --perturb --perturb-samples 64)
+  set_tests_properties(mp4_hash_perturbation_coverage PROPERTIES LABELS dump SKIP_RETURN_CODE 77 TIMEOUT 1800)
+  foreach(_mode seed input)
+    add_test(NAME mp4_hash_perturbation_${_mode}
+      COMMAND ${CMAKE_COMMAND} "-DLANE=$<TARGET_FILE:mpt_dump_lane>" -DMODE=${_mode}
+              -P "${CMAKE_CURRENT_SOURCE_DIR}/dump_lane/hash_perturbation.cmake")
+    set_tests_properties(mp4_hash_perturbation_${_mode} PROPERTIES LABELS dump SKIP_REGULAR_EXPRESSION "SKIPPED:" TIMEOUT 1800)
+  endforeach()
+endif()
 # Crash reports (M4-04, dump_lane/supervise.h): --supervise debugs the lane to report /GS fail-fasts
 # (DbgHelp walks the stack); on Linux the lane's own __stack_chk_fail reports, exported so the game
 # module binds to it. The self-test crashes a synthetic stub module (mp4_loader/overrun_stub.cpp) and

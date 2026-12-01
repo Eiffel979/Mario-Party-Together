@@ -113,6 +113,10 @@ struct BootOptions {
   std::uint64_t every = 60;
   std::uint64_t seed = 1;
   bool perturb = false;
+  // Presentation options (E6): --scale N and --widescreen. They must not change any state hash, so
+  // --verify-replay with them still checks every checkpoint against the replay's recorded trail.
+  std::uint32_t internal_scale = 1;
+  bool widescreen = false;
   std::uint32_t perturb_samples = 32;  // sampled bytes per checkpoint with --perturb
   std::filesystem::path hash_items;    // --hash-items FILE: state_hash's parts at the last checkpoint
   bool note_module_hits = false;       // --note-module-hits: with --hash-items, a note per module hit
@@ -256,6 +260,7 @@ int perturb_checks(mpt::mp4::Mp4Runtime& mp4, std::uint64_t frame, std::uint64_t
       {MPT_MP4_PERTURB_ARAM, "aram in use", true},      {MPT_MP4_PERTURB_GLOBAL, "registered global", true},
       {MPT_MP4_PERTURB_FREE_HEAP, "free heap", false},  {MPT_MP4_PERTURB_STACK, "process stack", false},
       {MPT_MP4_PERTURB_ARMEM, "armem block", true},     {MPT_MP4_PERTURB_FREE_ARAM, "free aram", false},
+      {MPT_MP4_PERTURB_GX_READBACK, "gx readback", true},
   };
   int failed = 0;
   const Hashes original = hashes(mp4);
@@ -954,6 +959,8 @@ int party_run(const BootOptions& options, const mpt::VerifiedDump& dump, mpt::Ti
   mpt::SessionConfig config;
   config.dump = dump;
   config.runtime.seed = options.seed;
+  config.runtime.internal_scale = options.internal_scale;
+  config.runtime.widescreen = options.widescreen;
   const std::uint32_t interval = options.every != 0 ? static_cast<std::uint32_t>(options.every) : 60;
   auto header = mpt::make_replay_header(config, /*embed_save_media=*/false, interval);
   if (mpt::Result* failure = std::get_if<mpt::Result>(&header)) {
@@ -1265,6 +1272,10 @@ int verify_replay_file(const BootOptions& options, const mpt::VerifiedDump& dump
   }
   const mpt::Replay& replay = std::get<mpt::Replay>(decoded);
   auto config = mpt::session_config_for(replay.header, dump);
+  if (auto* c = std::get_if<mpt::SessionConfig>(&config)) {
+    c->runtime.internal_scale = options.internal_scale;
+    c->runtime.widescreen = options.widescreen;
+  }
   if (mpt::Result* failure = std::get_if<mpt::Result>(&config)) {
     std::printf("dump lane: replay: %s\n", failure->error().c_str());
     return 1;
@@ -1883,6 +1894,8 @@ int boot(const BootOptions& options, const std::filesystem::path& dump_dir, cons
 #endif
   mpt::RuntimeConfig config;
   config.seed = options.seed;
+  config.internal_scale = options.internal_scale;
+  config.widescreen = options.widescreen;
   if (mpt::Result r = runtime->boot(std::get<mpt::VerifiedDump>(dump), config); !r) {
     std::printf("dump lane: boot failed: %s\n", r.error().c_str());
     return 1;
@@ -2083,6 +2096,15 @@ static int lane_main(int argc, char** argv) {
       boot_options.frame_log = argv[++i];
     } else if (arg == "--note-module-hits") {
       boot_options.note_module_hits = true;
+    } else if (arg == "--scale" && has_value) {
+      const unsigned long scale = std::strtoul(argv[++i], nullptr, 10);
+      if (scale < 1 || scale > 8) {
+        std::puts("dump lane: --scale expects 1 to 8");
+        return 2;
+      }
+      boot_options.internal_scale = static_cast<std::uint32_t>(scale);
+    } else if (arg == "--widescreen") {
+      boot_options.widescreen = true;
     } else if (arg == "--perturb-samples" && has_value) {
       boot_options.perturb_samples = static_cast<std::uint32_t>(std::strtoul(argv[++i], nullptr, 10));
     } else if (arg == "--press" && has_value) {
@@ -2178,7 +2200,7 @@ static int lane_main(int argc, char** argv) {
     } else if (arg == "--capture-to" && has_value) {
       boot_options.capture_to = std::strtoull(argv[++i], nullptr, 10);
     } else {
-      std::printf("usage: mpt_dump_lane [--boot <title> [--frames N] [--every N] [--seed S] [--perturb [--perturb-samples N]]\n"
+      std::printf("usage: mpt_dump_lane [--boot <title> [--frames N] [--every N] [--seed S] [--scale N] [--widescreen] [--perturb [--perturb-samples N]]\n"
                   "                     [--hash-items FILE [--note-module-hits]] [--conformance] [--save-load-diff N]\n"
                   "                     [--e5-round-trip N [--e5-reload-module]] [--reboot-trail] [--reboot-dirty [--reboot-dirty-party N]]\n"
                   "                     [--press button@frame[+frames][,...]]... [--capture DIR [--capture-every N]]\n"
