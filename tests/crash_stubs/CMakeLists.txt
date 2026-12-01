@@ -18,6 +18,11 @@ set_target_properties(mpt_overrun_stub PROPERTIES PREFIX "" MSVC_RUNTIME_CHECKS 
 mpt_set_warnings(mpt_overrun_stub)
 if(WIN32)
   target_compile_options(mpt_overrun_stub PRIVATE /GS)
+  # The report names the culprit (overrun_stub_smash, not an export) only from a PDB, so the stub has one
+  # in every configuration: a plain Release build has none, and DbgHelp then falls back to the nearest
+  # export. CMP0141 is NEW (cmake_minimum_required 3.25), so the format is a target property.
+  set_target_properties(mpt_overrun_stub PROPERTIES MSVC_DEBUG_INFORMATION_FORMAT ProgramDatabase)
+  target_link_options(mpt_overrun_stub PRIVATE /DEBUG)
 else()
   target_compile_options(mpt_overrun_stub PRIVATE -fstack-protector-all)
 endif()
