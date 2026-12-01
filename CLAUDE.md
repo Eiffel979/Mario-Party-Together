@@ -20,7 +20,7 @@ A single PC host application that plays every mainline Mario Party title nativel
 ## Conventions
 
 - Content IDs: `<title>.<kind>.<snake_name>`, e.g. `mp3.minigame.hand_line_and_sinker`.
-- Title IDs: `mp1`–`mp10`, `smp` (Super Mario Party), `mpss` (Superstars).
+- Title IDs: `mp1`–`mp10`. The Switch titles are not part of the project.
 - One `docs/titles/<id>.md` per title, kept current by its runtime owner.
 - Commits: small and scoped to one owner area, in imperative mood.
 
@@ -31,7 +31,7 @@ A single PC host application that plays every mainline Mario Party title nativel
 | `architect` | Interfaces, ADRs, Party Director, cross-area design, resolving conflicts between agents |
 | `runtime-n64` | MP1–3: recompilation, RT64 integration, N64 adapters |
 | `runtime-gc-wii` | MP4–8: decomp ports, GX/SDK replacement layer, adapters |
-| `runtime-modern` | MP9, MP10, SMP, MPSS: feasibility research, go/no-go ADRs, later integration |
+| `runtime-modern` | MP9, MP10: feasibility research, go/no-go ADRs, later integration |
 | `rules-engine` | Ruleset schema, presets, validation, mapping rules onto adapter hooks |
 | `netplay` | Lobby, lockstep sync, desync recovery, NAT traversal, room-listing server |
 | `input-mapping` | Unified input, rebinding, per-title profiles, motion and GamePad remaps |

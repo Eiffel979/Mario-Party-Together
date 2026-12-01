@@ -9,7 +9,7 @@ One PC application that plays every mainline Mario Party title from MP1 to MP10 
 - **One host "engine".** Each game keeps its original graphics. All of them run inside one shell that owns the window, audio, input, networking, rules and UI.
 - **Unified controls.** Every title plays on keyboard/mouse or a standard controller. Titles built around motion or special hardware (MP8/MP9 Wii Remote, MP10 GamePad) get remapped control schemes.
 
-The Switch titles, Super Mario Party and Mario Party Superstars, are out of scope (user decision SR-5, 2026-11-30, §10). Bringing them back needs a new user decision. Their title IDs `smp` and `mpss` stay reserved.
+The Switch titles, Super Mario Party and Mario Party Superstars, are out of scope (user decision SR-5, 2026-11-30, §10). They are dropped entirely, including their title IDs (user, 2026-12-01).
 
 ## 2. Ground rules (non-negotiable)
 
@@ -40,7 +40,7 @@ Every title, whatever its strategy, sits behind the same two interfaces (§5). T
 | MP8 | Wii | Decomp port + motion remap | Med–High |
 | MP9 | Wii | Decomp if one exists, otherwise embedded core | High |
 | MP10 | Wii U | Embedded core | High |
-| Super Mario Party, Superstars | Switch | **Cut** (SR-5, 2026-11-30) | Out of scope. No decomps, and Nintendo has taken legal action against Switch emulation (Yuzu, 2024). A future go needs a new user decision. |
+| Super Mario Party, Superstars | Switch | **Dropped** (SR-5, 2026-11-30 and 2026-12-01) | No decomps, and Nintendo has taken legal action against Switch emulation (Yuzu, 2024). |
 
 ## 4. Architecture
 
@@ -115,7 +115,7 @@ The sketch above is simplified. The real headers are in `core/include/mpt/core/`
 | `asset-import/` | Dump hashing/verification, local build and extraction | `asset-import` |
 | `runtimes/n64/`, `adapters/mp1..mp3/` | N64 titles | `runtime-n64` |
 | `runtimes/gc_wii/`, `adapters/mp4..mp8/` | GameCube/Wii titles | `runtime-gc-wii` |
-| `runtimes/modern/`, `adapters/mp9, mp10/` | Feasibility research and runtimes (`smp` and `mpss` are cut, SR-5) | `runtime-modern` |
+| `runtimes/modern/`, `adapters/mp9, mp10/` | Feasibility research and runtimes (Switch titles dropped, SR-5) | `runtime-modern` |
 | `runtimes/gc_wii/<title>/` | Per-title game-module glue: build recipe, shims, patches against pinned CC0/MIT/ISC sources, `decomp.lock` (ADR 0009). Game source itself (decomp or upstream port) is never in the repo. | `runtime-gc-wii` |
 | `input/profiles/<title>/` | Per-title input profiles | `input-mapping` |
 | `tests/`, `.github/`, `.githooks/`, `.gitignore` | Test harnesses, CI, determinism checks, compliance config | `qa-reviewer` |
@@ -140,7 +140,7 @@ Phases are ordered by dependency, not run strictly one after another (SR-1, §10
 | **4. GameCube/Wii rest** | MP5, 6, 7 (decomp-gated), MP8 with motion remap | Each title playable as its own preset. **Entry requirement:** RVZ input in asset-import before MP8 (and before MP9 in Phase 6), per Phase 1 plan §12. |
 | **5. Cross-game parties** | Party Director suspend/launch/resume; mixed minigame pools and "Greatest Hits" presets | Mixed-pool ruleset across ≥3 titles playable online. |
 | **6. Wii/Wii U** | MP9 and MP10 feasibility study, then integration | Go/no-go ADR, then playable if go. |
-| ~~7. Switch titles~~ | **Cut** (SR-5, 2026-11-30). Super Mario Party and Superstars are out of scope. | A future go needs a new user decision. |
+| ~~7. Switch titles~~ | **Dropped** (SR-5). Super Mario Party and Superstars are not part of the project. | — |
 
 ## 8. Working agreement for agents
 
@@ -169,5 +169,5 @@ Each phase gets a plan in `docs/phases/phase-<N>.md`, written by `architect` bef
 | SR-2 | 2026-11-30 | **Linux deferred.** Phase 1 closes on Windows. Its Linux parts move to Phase 2 entry/exit: E1 on Linux, E3c, committing the `replay_mp4_full_party` fixture (M4-F), and the M4-13 follow-up that wires `check_full_party` into the committed-fixture runner. WSL2 is not installed yet. |
 | SR-3 | 2026-11-30 | **Review tiers.** One qa round for docs-only and test-only changes. Full, multi-round review for game logic, determinism, save states, netplay and `core/`. All other code changes keep the normal review (§8). |
 | SR-4 | 2026-11-30 | **Batched PRs.** Related changes in one owner area are batched into fewer, larger PRs. Still one owner area per PR, and no stacked PRs (§8). |
-| SR-5 | 2026-11-30 | **Switch titles cut.** Super Mario Party and Mario Party Superstars are out of scope (§1, §3, §7). A future go needs a new user decision. The IDs `smp` and `mpss` stay reserved. |
+| SR-5 | 2026-11-30 | **Switch titles cut.** Super Mario Party and Mario Party Superstars are out of scope (§1, §3, §7). On 2026-12-01 the user dropped them entirely, including the title IDs `smp` and `mpss`. |
 | SR-6 | 2026-11-30 | **Bug policy.** Minigame-specific or cosmetic bugs are tracked as GitHub issues and do not gate a phase, unless they break the game, ruin a run (crash, soft-lock, wrong result) or can cause a desync or determinism difference (§8). The unproven controls of the 7 MP4 rows accepted under M4-E Option C are no longer Phase 2 entry work: they are retested later, manual play is acceptable, and they are tracked as issue #110 (Phase 1 plan §10, M4-E). |
