@@ -5,6 +5,7 @@
 #include "mpt/mp4/game_abi.h"
 
 #include <algorithm>
+#include <array>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -133,7 +134,8 @@ bool loadSymbols(std::string& error) {
 }
 
 constexpr std::uint32_t kStateMagic = 0x4D503453;  // "MP4S": the module's trailer after the SDK state
-constexpr std::uint32_t kStateFormat = 3;          // the blob's layout version (SaveState::format_version)
+constexpr std::uint32_t kStateFormat = 4;          // the blob's layout version (SaveState::format_version)
+                                                   // 4: the GX readback (projection, viewport) in the trailer
 
 void setError(MptMp4Error* error, const std::string& message) {
   if (error == nullptr || error->struct_size < MPT_MP4_ERROR_SIZE_V1_0) return;
@@ -176,15 +178,15 @@ std::vector<std::span<std::byte>> gameStateRegions() {
 //  - the GX layer's object ID counters, which a game advances and the next create would otherwise
 //    start from.
 // The GX front end's game-visible state is cleared at every boot, and the SDK is created anew.
-// Host-side state (aurora, Dawn, the CRT, the renderer) is not reset. One part of it is known to be
-// game-visible and is neither saved nor reset here: aurora's g_gxState, whose projection and viewport
-// the game reads back (GXGetProjectionv and GXGetViewportv, in m427 and m428). A fresh boot is still
-// right, because GXInit resets it, but a loadState into a fresh runtime on the kept module keeps the
-// previous runtime's g_gxState until the game sets it again. docs/titles/mp4.md section 20 tracks
-// g_gxState for the save state and the hash manifest.
+// Host-side state (aurora, Dawn, the CRT, the renderer) is not reset, except the one part of it that
+// the game reads back: the projection and viewport in aurora's GX register shadow (mpt::gx::gx_readback;
+// GXGetProjectionv and GXGetViewportv). boot() sets it to the load-time image, loadState to the state's,
+// and state_hash covers it (docs/titles/mp4.md section 20, "GX readback"). Before this, a runtime on the
+// kept module started from the previous runtime's values until the game's GXInit ran.
 struct LoadImage {
   bool taken = false;
   mpt::gx::ObjectIdCounters object_ids{};
+  std::array<std::byte, mpt::gx::kGxReadbackSize> gx_readback{};
 };
 LoadImage g_load_image;
 
@@ -194,6 +196,7 @@ bool takeLoadImage() {
   if (!mpt_mp4_rel_init()) return false;
   (void)mpt::gc::MusyxEngine::stateRegions();  // keeps MusyX's image
   g_load_image.object_ids = mpt::gx::object_id_counters();
+  std::ranges::copy(mpt::gx::gx_readback(), g_load_image.gx_readback.begin());
   g_load_image.taken = true;
   return true;
 }
@@ -254,6 +257,8 @@ bool boot(MptMp4Game& game, std::optional<mpt::SaveMedia> card, std::string& err
   sc.state_regions = mpt::gc::MusyxEngine::stateRegions();
   // The GX front end's game-visible state (the draw-sync callback): saved with the state, cleared here.
   mpt::gx::reset_game_visible_state();
+  // The GX readback (projection, viewport) as a freshly loaded module holds it; saved in the trailer.
+  std::ranges::copy(g_load_image.gx_readback, mpt::gx::gx_readback().begin());
   sc.state_regions.push_back(mpt::gx::game_visible_state());
   sc.pointer_id = &modulePointerId;  // stable function and module-data IDs in the SDK's manifest
   // msm's ARAM region takes no DMA in either direction (ADR 0008, "Gate status after the writer fixes",
@@ -576,6 +581,7 @@ std::uint64_t deepHash(const MptMp4Game& game) {
   mpt_mp4_hash_game(&hashBytes, &h);
   hashMemory(game, h);
   hashRange(h, mpt::gx::game_visible_state());  // the GX front end's game-visible state, raw
+  hashRange(h, mpt::gx::gx_readback());          // the projection and viewport the game reads back, raw
   return h.digest();
 }
 
@@ -878,6 +884,20 @@ std::uint64_t hashMemoryXplat(const MptMp4Game& game, const Canon& c, const Item
   return h.digest();
 }
 
+// The GX readback (GXGetProjectionv, GXGetViewportv) as typed values: the projection type, then the six
+// projection and six viewport floats through update_f32 (ADR 0008, NaN rule for typed fields).
+void hashGxReadback(mpt::StateHasher& h) {
+  const std::span<const std::byte, mpt::gx::kGxReadbackSize> r = mpt::gx::gx_readback();
+  std::uint32_t type = 0;
+  std::memcpy(&type, r.data(), sizeof type);
+  h.update_u64(type);
+  for (std::size_t at = 4; at < r.size(); at += 4) {
+    float f = 0;
+    std::memcpy(&f, r.data() + at, sizeof f);
+    h.update_f32(f);
+  }
+}
+
 // state_hash: the digests of its parts, in this order.
 std::uint64_t crossPlatformHash(const MptMp4Game& game, const Items* items) {
   CanonCounts counts;
@@ -908,6 +928,7 @@ std::uint64_t crossPlatformHash(const MptMp4Game& game, const Items* items) {
     CanonSink sink{&p, &c};
     const std::span<std::byte> gx = mpt::gx::game_visible_state();
     canonFields(&sink, gx.data(), gx.size());
+    hashGxReadback(p);
     part("gx", p.digest());
   }
   // GWPlayerCfg, GWPlayer, GWSystem and GWGameStat are not hashed here as raw structs: they hold
@@ -1038,6 +1059,8 @@ std::byte* perturbByte(MptMp4Game& game, std::uint32_t target) {
         return nullptr;
       return aram.data() + aram.size() - 1;
     }
+    case MPT_MP4_PERTURB_GX_READBACK:  // the viewport width's low mantissa byte: never makes a NaN
+      return mpt::gx::gx_readback().data() + 36;
     case MPT_MP4_PERTURB_GLOBAL: {
       std::size_t size = 0;
       return static_cast<std::byte*>(mpt_mp4_registered_global(&size));
@@ -1050,7 +1073,7 @@ std::byte* perturbByte(MptMp4Game& game, std::uint32_t target) {
 std::int32_t debugPerturb(MptMp4Game* game, std::uint32_t target) {
   const std::uint32_t cls = target & 0xFF;
   const bool sample = cls == MPT_MP4_PERTURB_SAMPLE;
-  if (!debugAllowed(game) || (!sample && (target < MPT_MP4_PERTURB_GAME_DATA || target > MPT_MP4_PERTURB_FREE_ARAM)))
+  if (!debugAllowed(game) || (!sample && (target < MPT_MP4_PERTURB_GAME_DATA || target > MPT_MP4_PERTURB_GX_READBACK)))
     return MPT_MP4_ERR_ARGUMENT;
   // A flip of a sampled byte can change the walk that chose it (a heap header), so the second call
   // restores the remembered byte instead of choosing again.
@@ -1091,6 +1114,11 @@ struct Reader {
     left -= 4;
     return x;
   }
+  std::uint8_t u8() {
+    if (left < 1) return ok = false, 0;
+    --left;
+    return *p++;
+  }
   std::uint64_t u64() {
     const std::uint64_t lo = u32();
     return lo | (std::uint64_t{u32()} << 32);
@@ -1124,6 +1152,7 @@ std::vector<std::byte> buildState(const MptMp4Game& game) {
   const mpt::gx::ObjectIdCounters ids = mpt::gx::object_id_counters();
   putU32(state, ids.next_tex_obj_id);
   putU32(state, ids.next_tlut_obj_id);
+  for (std::byte b : mpt::gx::gx_readback()) state.push_back(b);  // format 4
   putU32(state, static_cast<std::uint32_t>(state.size() - start));
   putU32(state, kStateFormat);
   putU32(state, kStateMagic);
@@ -1167,6 +1196,8 @@ MptMp4Status loadState(MptMp4Game* game, const std::uint8_t* data, std::size_t s
   std::string fault_text = r.str();
   const std::uint32_t tex_ids = r.u32();
   const std::uint32_t tlut_ids = r.u32();
+  std::array<std::byte, mpt::gx::kGxReadbackSize> gx_readback{};
+  for (std::byte& b : gx_readback) b = static_cast<std::byte>(r.u8());
   if (!r.ok || status > static_cast<std::uint32_t>(Status::faulted)) {
     setError(error, "load_state: damaged trailer");
     return MPT_MP4_ERR_STATE;
@@ -1192,6 +1223,7 @@ MptMp4Status loadState(MptMp4Game* game, const std::uint8_t* data, std::size_t s
   game->status = static_cast<Status>(status);
   game->fault = std::move(fault_text);
   mpt::gx::set_object_id_counters({tex_ids, tlut_ids});
+  std::ranges::copy(gx_readback, mpt::gx::gx_readback().begin());
   game->renderer->reset_for_load_state();
   if (game->copy_trap) mpt::mp4::copy_trap_forget();
   game->image = mpt::gx::FrameImage{};

@@ -11,6 +11,9 @@
 #include <dolphin/gx.h>
 #include <dolphin/vi.h>
 
+#include <cstddef>
+
+#include "dolphin/gx/__gx.h"
 #include "gx/gx.hpp"
 #include "mpt/gx/renderer.h"
 
@@ -121,5 +124,14 @@ void set_copy_tex_observer(CopyTexObserver observer) { aurora::gx::g_copyTexObse
 
 std::span<std::byte> game_visible_state() { return {reinterpret_cast<std::byte*>(&s_visible), sizeof s_visible}; }
 void reset_game_visible_state() { s_visible = GameVisible{}; }
+
+// The readback fields sit side by side in __GXData_struct, all 4 bytes wide, so there is no padding.
+static_assert(offsetof(__GXData_struct, projMtx) == offsetof(__GXData_struct, projType) + 4);
+static_assert(offsetof(__GXData_struct, vpLeft) == offsetof(__GXData_struct, projMtx) + 24);
+static_assert(offsetof(__GXData_struct, vpFarz) + sizeof(f32) ==
+              offsetof(__GXData_struct, projType) + kGxReadbackSize);
+std::span<std::byte, kGxReadbackSize> gx_readback() {
+  return std::span<std::byte, kGxReadbackSize>{reinterpret_cast<std::byte*>(&__gx->projType), kGxReadbackSize};
+}
 
 }  // namespace mpt::gx
