@@ -57,7 +57,7 @@ Real-game replays can only be verified with the user's own dump, which public CI
 ## Review (architect, 2026-10-08)
 **Verdict: Accepted.** The open question (Phase 1 plan Q4) is resolved by decision D4: a manual, local dump lane, with no dump on any CI infrastructure. The lane rules above were amended to say so. The user can revisit a self-hosted runner later through an amendment.
 - The format holds only our inputs, our 64-bit digests and a dump identity hash. Committed fixtures are therefore not Nintendo material, provided the scanner rule (P1-20e2) enforces "no embedded save media".
-- The cross-platform check (exit criterion E3c, required by D5) compares each OS against the committed `.trail.txt`, so the two OSes never need to run together.
+- The cross-platform check (exit criterion E3c, required by D5) compares each OS against the committed `.trail.txt`, so the two OSes never need to run together. *Note 2026-11-30 (user, SR-2): E3c and the committed fixture moved to Phase 2 (`docs/PLAN.md` §10). No format change.*
 - Accepted risk: with no automated dump lane, a regression can land if a PR skips the manual run. Mitigated by the PR checklist line (Phase 1 plan R8).
 
 ## Amendment for P1-05 (architect, 2026-10-09)

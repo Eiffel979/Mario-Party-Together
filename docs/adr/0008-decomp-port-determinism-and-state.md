@@ -27,7 +27,7 @@ A decomp port runs the original C code natively on a 64-bit little-endian host. 
    - **Fixed hardware answers.** Settings and hardware getters (sound mode, progressive scan, console type, memory size, language, reset code) return fixed values (ADR 0007 §4). They are never read from the host.
 
 ### Numerics and types
-Cross-platform identity is a **Phase 1 exit requirement** (D5): the same replay must give the same hash trail on Windows and Linux. Rules 4–6 exist to make that hold.
+Cross-platform identity is a **Phase 1 exit requirement** (D5): the same replay must give the same hash trail on Windows and Linux. Rules 4–6 exist to make that hold. *Note 2026-11-30 (user, SR-2): E3c moved to Phase 2; Phase 1 closes on Windows (`docs/PLAN.md` §10). No contract change.*
 
 4. **One compiler for game code.** The game module and the SDK layer are built with **Clang on every platform** (clang-cl on Windows). Strict IEEE: `-ffp-contract=off`, no fast-math, SSE2 on x86-64, no x87, and the same flags on ARM64.
 5. **Our math library, not the platform's.** Game code calls the MSL math from the pinned game source (ADR 0009), or a pinned portable libm, compiled with the flags above, never the host CRT or glibc. This matters for MP4's roughly 3,300 double-precision trig calls. `sqrt` and `fmod` are exactly specified by IEEE, so host versions are allowed. Paired-single matrix and vector functions are plain C (ADR 0007 §4). The console's fast float-to-int casts (`OSf32tos16` and similar) are C functions with the console's **saturating** semantics. Golden tests pin outputs (P1-13, P1-21).
@@ -73,7 +73,7 @@ MP4's heap setup (`mp4.md` §11), thread and process inventory (§6), RNGs and t
 ## Alternatives
 - **Hash raw memory (arena + globals).** Rejected: pointers, function pointers and stack padding make it differ across platforms and even runs. It violates ADR 0002 rule 4.
 - **Use the host compiler for game code (MSVC on Windows, GCC on Linux).** Rejected: two optimizers and two libms make FP equality across platforms a matter of luck.
-- **Accept platform-specific hashes, or let cross-platform equality slip to Phase 2.** Rejected by the user's decision D5 in the Phase 1 plan: Windows and Linux must produce identical hash trails at Phase 1 exit (E3c). Platform-specific hashes would rule out cross-platform netplay, and FP divergence is cheaper to find now than after netplay is built on top.
+- **Accept platform-specific hashes, or let cross-platform equality slip to Phase 2.** Rejected by the user's decision D5 in the Phase 1 plan: Windows and Linux must produce identical hash trails at Phase 1 exit (E3c). Platform-specific hashes would rule out cross-platform netplay, and FP divergence is cheaper to find now than after netplay is built on top. *Note 2026-11-30 (user, SR-2): E3c moved to Phase 2; Phase 1 closes on Windows (`docs/PLAN.md` §10). No contract change.*
 
 ## Consequences
 - runtime-gc-wii owns the manifest and its perturbation tests. qa-reviewer audits manifest coverage at every exit review.
@@ -81,7 +81,7 @@ MP4's heap setup (`mp4.md` §11), thread and process inventory (§6), RNGs and t
 - The exception in §10 is listed as a Phase 2 entry blocker in `docs/PLAN.md` and `docs/phases/phase-1.md` §11.
 
 ## Review (architect, 2026-10-08)
-**Verdict: Accepted.** The open question (Phase 1 plan Q5) is resolved by decision D5: identical Windows and Linux hash trails are required at Phase 1 exit. That confirms the strictest option this ADR was written for, so the decision text needs no change beyond recording it.
+**Verdict: Accepted.** The open question (Phase 1 plan Q5) is resolved by decision D5: identical Windows and Linux hash trails are required at Phase 1 exit. That confirms the strictest option this ADR was written for, so the decision text needs no change beyond recording it. *Note 2026-11-30 (user, SR-2): E3c moved to Phase 2; Phase 1 closes on Windows (`docs/PLAN.md` §10). No contract change.*
 - The only deviation from ADR 0002 is the time-boxed `SaveState` exception in §10. It expires at Phase 2 entry and is listed as a Phase 2 entry blocker in `docs/PLAN.md` §7.
 - The items listed under "Answered by P1-01" size the hash manifest and the arena. They do not change the decisions here, so acceptance does not wait for them.
 - Golden trails are recorded only from builds made from the pinned game source (ADR 0009), because the build manifest is part of what makes two builds comparable.
@@ -279,7 +279,7 @@ A raw-memory hash is only valid for **one build on one platform**:
 - **Floats.** NaN payloads in memory are not canonicalized (amendment after P1-14), because raw words have no types.
 - **Padding.** Struct copies from stack temporaries can carry garbage padding that depends on code generation.
 
-That conflicts with the user's decision D5 and exit criterion E3c: identical Windows and Linux trails at Phase 1 exit. §8 already says the hash is "a reviewed, typed list... by value, never as raw struct bytes", and §9 already keeps raw memory as a debug-only "deep hash". The P1-16 hash is a deviation from §8, not a new option.
+That conflicts with the user's decision D5 and exit criterion E3c: identical Windows and Linux trails at Phase 1 exit. §8 already says the hash is "a reviewed, typed list... by value, never as raw struct bytes", and §9 already keeps raw memory as a debug-only "deep hash". The P1-16 hash is a deviation from §8, not a new option. *Note 2026-11-30 (user, SR-2): E3c moved to Phase 2; Phase 1 closes on Windows (`docs/PLAN.md` §10). No contract change.*
 
 ### Decision: (a), as §8 already says, with the raw hash kept as the deep hash
 1. **`stateHash()` is cross-platform.** It is the hash that trails, replays, the conformance suite, E3 and netplay use. It is computed from the **hash manifest** (§8):
@@ -306,7 +306,7 @@ That conflicts with the user's decision D5 and exit criterion E3c: identical Win
    - While the cross-platform manifest is incomplete, `Mp4Runtime` may use the canonicalized memory hash, or temporarily the raw one, for same-platform work: E3a and E3b, E4, E5 and M1.
    - **No MP4 golden trail is committed** until `state_hash` gives identical trails on Windows and Linux for the full-party replay (E3c). A `.trail.txt` is a cross-platform golden by definition (ADR 0006).
    - The first P1-16 step after this ADR is to run the same replay on Linux and diff the trails. The first differing checkpoint, with the deep-hash region diff, says which areas need typed entries.
-4. **Option (b), same-platform trails, is not mine to take.** D5 is the user's decision. If E3c cannot be met by milestone **M4**, architect escalates to the user with the measured differences, to amend D5 and E3 or to extend the schedule. Until then E3 stays as written.
+4. **Option (b), same-platform trails, is not mine to take.** D5 is the user's decision. If E3c cannot be met by milestone **M4**, architect escalates to the user with the measured differences, to amend D5 and E3 or to extend the schedule. Until then E3 stays as written. *Note 2026-11-30 (user, SR-2): E3c moved to Phase 2; Phase 1 closes on Windows (`docs/PLAN.md` §10). No contract change.*
 5. **Option (c), identical module layout on both platforms, is rejected as infeasible and insufficient.**
    - lld-link has no linker scripts, and `/ORDER` arranges functions, not data.
    - COFF and ELF differ in relocation, TLS, import and CRT-initializer layout, and in which C++ runtime statics land inside the module.

@@ -135,7 +135,7 @@ Phases are ordered by dependency, not run strictly one after another (SR-1, §10
 |---|---|---|
 | **0. Foundations** | CMake/vcpkg, SDL3 shell, CI, interfaces, asset-import skeleton, compliance checks | Empty shell boots on Windows/Linux. CI blocks commits containing binaries or dumps. |
 | **1. Vertical slice: MP4** ([plan](phases/phase-1.md)) | MP4 decomp running behind `ITitleRuntime` with a PC GX layer | Full local 4-player party on keyboard/controller. Deterministic replay test passes. Detailed, testable criteria E1–E11 in the phase plan. Closes on Windows: the Linux parts move to Phase 2 (SR-2). |
-| **2. Online + rulesets (single-title)** | Lobby, lockstep netplay, room browser, ruleset schema + MP4 presets and custom options | 4 players on separate PCs finish a 20-turn MP4 party with a custom ruleset and no desync. **Entry blocker:** an ADR closing the ADR 0008 save-state portability exception. **Linux items from Phase 1 (SR-2):** E1 on Linux, E3c (the Windows and Linux replay trails match), committing the `replay_mp4_full_party` fixture under ruling M4-F, and wiring `check_full_party` into the committed-fixture runner (M4-13 follow-up). They are entry work where Linux peers are needed and exit work otherwise; netplay between Windows and Linux needs E3c first. |
+| **2. Online + rulesets (single-title)** | Lobby, lockstep netplay, room browser, ruleset schema + MP4 presets and custom options | 4 players on separate PCs finish a 20-turn MP4 party with a custom ruleset and no desync. **Entry blocker:** an ADR closing the ADR 0008 save-state portability exception. **Linux items from Phase 1 (SR-2):** E1 on Linux, E3c (the Windows and Linux replay trails match), committing the `replay_mp4_full_party` fixture under ruling M4-F, and wiring `check_full_party` into the committed-fixture runner (M4-13 follow-up). E3c is required before any netplay session with a Linux peer, and by Phase 2 exit at the latest. The other items are due by Phase 2 exit. |
 | **3. N64 trilogy** | MP1–3 via recomp. Adapters and presets. Fix MP1's analog-stick-spin minigames for keyboard. | MP1/2/3 Only presets playable online. |
 | **4. GameCube/Wii rest** | MP5, 6, 7 (decomp-gated), MP8 with motion remap | Each title playable as its own preset. **Entry requirement:** RVZ input in asset-import before MP8 (and before MP9 in Phase 6), per Phase 1 plan §12. |
 | **5. Cross-game parties** | Party Director suspend/launch/resume; mixed minigame pools and "Greatest Hits" presets | Mixed-pool ruleset across ≥3 titles playable online. |
@@ -148,7 +148,7 @@ Phases are ordered by dependency, not run strictly one after another (SR-1, §10
 - Interface changes require an ADR in `docs/adr/NNNN-title.md`.
 - Each title keeps a living `docs/titles/<id>.md` (strategy, decomp status, hooks found, known issues).
 - `qa-reviewer` reviews before merge. Determinism and compliance checks must pass.
-- **Review tiers (SR-3).** Docs-only and test-only changes get one qa review round. Changes to game logic, determinism, save states, netplay or `core/` interfaces keep the full review, with as many rounds as it takes.
+- **Review tiers (SR-3).** Docs-only and test-only changes get one qa review round. Changes to game logic, determinism, save states, netplay or `core/` keep the full review, with as many rounds as it takes. All other code changes keep the normal review. A change that fits both tiers gets the full review. Changes to determinism or conformance checks (`tests/conformance/`, `tests/dump_lane/`, golden trails) count as determinism. In every tier, blocking findings are fixed and re-checked before merge.
 - **Batched PRs (SR-4).** Related changes in one owner area go into fewer, larger PRs. Each PR still stays in one owner area, and PRs are never stacked.
 - **Parallel tracks (SR-1).** Independent work runs at the same time (§7). An agent may start work for a later phase when it depends on nothing unfinished and its gate is met.
 - **Bug policy (SR-6).** Minigame-specific and cosmetic bugs are GitHub issues and do not gate a phase. A bug still gates its phase if it breaks the game, ruins a run (crash, soft-lock, wrong result) or can cause a desync or a determinism difference.
@@ -159,7 +159,7 @@ Each phase gets a plan in `docs/phases/phase-<N>.md`, written by `architect` bef
 
 | Phase | Plan | Status |
 |---|---|---|
-| 1 | [phase-1.md](phases/phase-1.md) | In progress. Gate G1 signed off 2026-10-08. ADRs 0003–0010 Accepted (ADR 0007 §6 settled by spike S1). Closes on Windows (SR-2). Exit status 2026-11-30 (phase plan §4.1): E1, E3 and E5 met on Windows, E2 met; E4 and E6–E11 still open. |
+| 1 | [phase-1.md](phases/phase-1.md) | In progress. Gate G1 signed off 2026-10-08. ADRs 0003–0011 Accepted (ADR 0007 §6 settled by spike S1; ADR 0011 is additive). Closes on Windows (SR-2). Exit status 2026-11-30 (phase plan §4.1): E1, E3 and E5 met on Windows, E2 met; E4 and E6–E11 still open. |
 
 ## 10. Project-wide user decisions
 
@@ -167,7 +167,7 @@ Each phase gets a plan in `docs/phases/phase-<N>.md`, written by `architect` bef
 |---|---|---|
 | SR-1 | 2026-11-30 | **Parallel tracks.** Independent work runs at the same time instead of strictly in phase order (§7, §8). First tracks: runtime-n64 starts the MP1–3 feasibility notes now, and netplay and Phase 2 planning start before Phase 1's Linux items close. |
 | SR-2 | 2026-11-30 | **Linux deferred.** Phase 1 closes on Windows. Its Linux parts move to Phase 2 entry/exit: E1 on Linux, E3c, committing the `replay_mp4_full_party` fixture (M4-F), and the M4-13 follow-up that wires `check_full_party` into the committed-fixture runner. WSL2 is not installed yet. |
-| SR-3 | 2026-11-30 | **Review tiers.** One qa round for docs-only and test-only changes. Full, multi-round review for game logic, determinism, save states, netplay and `core/` interfaces (§8). |
+| SR-3 | 2026-11-30 | **Review tiers.** One qa round for docs-only and test-only changes. Full, multi-round review for game logic, determinism, save states, netplay and `core/`. All other code changes keep the normal review (§8). |
 | SR-4 | 2026-11-30 | **Batched PRs.** Related changes in one owner area are batched into fewer, larger PRs. Still one owner area per PR, and no stacked PRs (§8). |
 | SR-5 | 2026-11-30 | **Switch titles cut.** Super Mario Party and Mario Party Superstars are out of scope (§1, §3, §7). A future go needs a new user decision. The IDs `smp` and `mpss` stay reserved. |
 | SR-6 | 2026-11-30 | **Bug policy.** Minigame-specific or cosmetic bugs are tracked as GitHub issues and do not gate a phase, unless they break the game, ruin a run (crash, soft-lock, wrong result) or can cause a desync or determinism difference (§8). The unproven controls of the 7 MP4 rows accepted under M4-E Option C are no longer Phase 2 entry work: they are retested later, manual play is acceptable, and they are tracked as issue #110 (Phase 1 plan §10, M4-E). |
