@@ -24,7 +24,9 @@ struct ShellTitle {
   // Test only (--test-unlock-all): builds a runtime that boots with every minigame, board and
   // mode the title can lock behind save progress already unlocked, for hand testing. Such a
   // runtime changes the game's trajectory and no replay records it, so the shell never
-  // records a session that uses it. Null = the title has no such mode.
+  // records a session that uses it and never writes its save media back (ADR 0008 amendment
+  // "Test-only unlock-all sessions"). Never reachable from netplay or a ruleset. Null = the
+  // title has no such mode.
   TitleRegistry::RuntimeFactory test_unlock_all_runtime{};
   // Builds the title from a verified dump (ADR 0009 §3). Null = this build cannot make
   // one, so --dump fails with a clear message.

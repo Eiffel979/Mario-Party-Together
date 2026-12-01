@@ -53,7 +53,8 @@ constexpr std::string_view kUsage =
     "  --test-unlock-all      Testing only: boot with every minigame and board unlocked\n"
     "                         (titles that support it). It changes the game, so these\n"
     "                         sessions are not recorded; not with --record, --replay\n"
-    "                         or --verify-replay\n"
+    "                         or --verify-replay. Saves are not kept: the save slot\n"
+    "                         stays as it was\n"
     "  --user-dir PATH        User data folder (default: the platform's preference folder)\n"
     "  --stats                Print frame timing at exit\n"
     "  --headless             Run without a visible window or audio device\n"
@@ -415,7 +416,9 @@ class Shell final : public IShellCommands {
 
     FrameLoopHooks hooks;
     hooks.sample = [this](std::uint64_t frame) -> std::optional<InputFrame> { return input_.sample(frame); };
-    if (opened.persist) {
+    // A --test-unlock-all session is ephemeral (ADR 0004 rule 6): a test-only switch never
+    // changes the user's real save progress.
+    if (opened.persist && !options_.test_unlock_all) {
       hooks.persist = [this](const SaveMedia& media) {
         if (Result stored = store_save_media(*slot_, media); !stored) {
           std::fprintf(stderr, "save: %s\n", stored.error().c_str());
@@ -424,10 +427,11 @@ class Shell final : public IShellCommands {
     }
 
     // Every live session records (ADR 0006 amendment for M4-06), except under
-    // --test-unlock-all: a replay cannot record the unlock, so it would never verify.
+    // --test-unlock-all: a replay cannot record the unlock, so it would never verify
+    // (ADR 0008 amendment "Test-only unlock-all sessions").
     if (options_.test_unlock_all) {
       if (!start_session(config, std::move(hooks), nullptr)) return false;
-      std::printf("--test-unlock-all: testing only, this session is not recorded\n");
+      std::printf("--test-unlock-all: testing only, this session is not recorded and its saves are not kept\n");
       return true;
     }
     // Nothing is written until the session stops, so a start that fails leaves no file.

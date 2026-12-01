@@ -189,7 +189,7 @@ It covers everything `Mp4Runtime` needs for `ITitleRuntime`: boot, step, frame n
    - Query functions never invalidate anything.
 2. **`audio()` returns the samples of the last step and is idempotent.** Today it calls `takeAudio()`, so a second call returns nothing, while `ITitleRuntime::audio()` is "output of the last stepFrame()". The module collects each step's samples during `step`.
 3. **Boot flags are determinism inputs.** `SKIP_BOOT_SEQUENCE` and the two unlock flags change the game's trajectory. Under ADR 0002 rule 2 they would be inputs that no replay or peer records.
-   - **Phase 1:** `Mp4Runtime` always passes one fixed constant set of gameplay flags, documented in `docs/titles/mp4.md`. Gameplay flags are never user-settable.
+   - **Phase 1:** `Mp4Runtime` always passes one fixed constant set of gameplay flags, documented in `docs/titles/mp4.md`. Gameplay flags are never user-settable, with one test-only exception: the shell's `--test-unlock-all`, under the conditions of the amendment "Test-only unlock-all sessions" below (never recorded, refused with `--record`, `--replay` and `--verify-replay`, save media never written back, never reachable from netplay or a ruleset).
    - **Later:** the unlock options become title-specific rules, through the ruleset follow-up ADR (ADR 0002 review), and are recorded in the replay's ruleset field.
    - The module **includes the gameplay flags in `state_hash`**, so a mismatch shows on the first checkpoint.
    - `DEBUG_COPY_TRAP`, `video_backend`, `internal_scale`, `audio_output`, `cache_dir` and `arena_base` must not affect `state_hash` (rule 2, E6).
@@ -823,3 +823,30 @@ M4-16 ran the check of "Stack guard values in save states", decision point 2, on
   - **Exit:** after an MP4 run, the shell and the lane exit with code 0 and no hang, and the module is no longer loaded after `shutdown_titles`.
   - `docs/titles/mp4.md` §11 records the ruling and the runs. `--e5-keep-module` becomes `--e5-reload-module`, a diagnosis mode expected to fail fast.
 - **qa-reviewer:** reviews all of the above. The conformance suite and CI stay green.
+
+## Test-only unlock-all sessions (architect, 2026-12-01)
+### Context
+Issue #110 asks the user to hand-test MP4 minigame controls in Mini-game mode, but a save that has not progressed far locks most minigames. §3's Phase 1 rule says gameplay flags are never user-settable, because they change the trajectory and no replay records them. The dump lane already uses `Mp4Runtime::setTestGameplayFlags` with `--party-unlock-bowser` for diagnosis only, and refuses it with a replay. Nothing lets the shell do the same for a hand test.
+
+### Decision
+1. **One narrow exception to §3.** The shell's `--test-unlock-all` may boot a title with test-only gameplay flags. For MP4 these are `MPT_MP4_BOOT_UNLOCK_ALL_MINIGAMES | MPT_MP4_BOOT_UNLOCK_BOWSERS_GNARLY_PARTY`, through `setTestGameplayFlags`. The exception holds only while all of the following hold:
+   - **Never recorded.** A session started under the option has no replay recorder, and no replay or summary is written. This is the one exception to ADR 0006's "Every live session records" (amendment for M4-06, point 1).
+   - **Refused with replay options.** `parse_args` rejects the option together with `--record`, `--replay` or `--verify-replay` with a usage error (exit code 2).
+   - **Ephemeral.** The session gets no persist hook, as for ADR 0004 rule 6. It reads the save slot as usual but never writes save media back, so a test-only switch never changes the user's real save progress.
+   - **Command line only.** The option is reachable only from the shell's command line. Netplay, rulesets and the launcher's own settings must never set it. When the ruleset follow-up ADR turns the unlocks into real rules (§3, "Later"), those rules are recorded in the replay and do not use this path.
+   - The usage text says that the option is for testing only, that its sessions are not recorded and that saves are not kept.
+2. **Registration field.** `core/shell/titles.h`: `ShellTitle` gains an optional `test_unlock_all_runtime` (a `TitleRegistry::RuntimeFactory`). Under the option, the shell's registry uses it instead of `runtime` for every session, including sessions the launcher starts. A title without one boots normally, and the shell says so on stderr. Core never names a title, and the title decides which of its flags count as "unlock all".
+   - This is an additive change to the shell's registration struct, like `shutdown` ("Game module kept loaded for the process", point 4) and `recipe` (ADR 0009 §3). It does not touch `ITitleRuntime`, `ITitleAdapter` or the Party Director types, so `kCoreContractVersion` is unchanged.
+3. **No hash moves without the option.** The normal `runtime` factory and the Phase 1 flag set are unchanged. M1 seed 1 stays `2523e333cd8cc6cc` at frame 10,000.
+
+### Alternatives
+- **A generic test-flags field in `RuntimeConfig`.** Rejected. That is a core contract change for a test aid, and every runtime would have to say what the flags mean.
+- **Record the flags in the replay header.** Rejected for Phase 1. It changes the replay format for something the ruleset follow-up ADR will cover properly.
+- **Record anyway, so the session leaves evidence.** Rejected. A replay that cannot verify is worse than no replay.
+- **Keep the save writes.** Rejected (coordinator's call on qa's A5). Progress made while everything is unlocked would leak into the user's real save.
+
+### Consequences
+- **architect:** `core/shell/app.cpp`, `app.h`, `titles.h`; `tests/unit/test_shell_args.cpp`; ADR 0006's M4-06 amendment points 1 and 6 name the exception.
+- **runtime-gc-wii:** MP4's `test_unlock_all_runtime` in `runtimes/gc_wii/mp4/host/src/register.cpp`; the comment in `game_abi.h`; a note in `docs/titles/mp4.md`.
+- **qa-reviewer:** tests that the option records nothing and writes no save, through a fake title with an unlock factory and through a session the launcher starts.
+- **Evidence:** a session under the option is never E1 evidence, because it has no replay.

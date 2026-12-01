@@ -3,6 +3,7 @@
 
 #include <doctest/doctest.h>
 
+#include <cstddef>
 #include <initializer_list>
 #include <optional>
 #include <string>
@@ -58,7 +59,7 @@ TEST_CASE("--test-unlock-all is refused with the replay options") {
   }
 }
 
-TEST_CASE("--help says --test-unlock-all is for testing and not recorded") {
+TEST_CASE("--help says --test-unlock-all is for testing, not recorded and keeps no saves") {
   const Parsed p = parse({"--help"});
   CHECK_FALSE(p.options);
   CHECK(p.exit_code == 0);
@@ -66,4 +67,5 @@ TEST_CASE("--help says --test-unlock-all is for testing and not recorded") {
   REQUIRE(at != std::string::npos);
   CHECK(p.message.find("Testing only", at) != std::string::npos);
   CHECK(p.message.find("not recorded", at) != std::string::npos);
+  CHECK(p.message.find("Saves are not kept", at) != std::string::npos);
 }
