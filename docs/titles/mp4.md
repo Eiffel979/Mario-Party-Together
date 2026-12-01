@@ -33,7 +33,7 @@ The decomp also has branches `port` (now a stub whose README points to the Party
 
 ## 2. License status
 
-- `marioparty4` `main`: **no license file anywhere** (verified in the local copy and on GitHub, where `license: null`). By default that means all rights are reserved by the contributors. Reading it is fine. Building and distributing anything derived from it is not covered until a license lands.
+- `marioparty4` at `147b165` (seen 2026-10-08): **no license file anywhere** (verified then in the local copy and on GitHub, where `license` was `null`). At that commit all rights were reserved by the contributors, so reading it was fine but building and distributing anything derived from it was not covered. The CC0 license landed later (PR #663, next bullet).
 - Upstream adopted CC0: PR #663, opened 2026-09-24, merged 2026-10-15 (`5b01c79b4910525e3fc5aa312eddd6d014e7f337`). `marioparty4` is still a read-only reference, not a build input (ADR 0009 D2); it is now a licensed fallback.
 - `partyboard` is CC0 1.0 today. It contains the same game sources (adapted for PC), so it is the only MP4 game-source tree with a clear license right now.
 - musyx is CC0 at our pin `86851a3` (MIT before `8cb588d`, including Party Board's `2a0e01a`). aurora is MIT. All are compatible with this project.
