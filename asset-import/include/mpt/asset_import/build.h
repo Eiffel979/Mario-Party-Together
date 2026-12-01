@@ -109,6 +109,16 @@ class BuildRecipe {
   // build, including cache hits, because the toolchain is part of the build key. A
   // recipe that compiles nothing leaves `info` empty.
   virtual Result check_toolchain(ProcessRunner& runner, ToolchainInfo& info) const = 0;
+  // Refusals that need nothing built, such as a game version the recipe cannot build or a module of
+  // this recipe in use by the process. Called on a cache miss only, after the toolchain check and
+  // before the disc is extracted or any build folder is created (issue #116), so a refusal costs
+  // no extraction and leaves nothing behind. `context` has the sources, dump SHA-256, game version,
+  // unpinned flag and runner; its output_dir and disc_dir are empty, and report and cancelled are
+  // unset. A cache hit never calls it. The default refuses nothing.
+  virtual Result check_before_build(const BuildContext& context) const {
+    (void)context;
+    return Result::success();
+  }
   virtual std::vector<std::unique_ptr<BuildStep>> steps() const = 0;
 };
 

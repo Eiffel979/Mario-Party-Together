@@ -340,6 +340,16 @@ std::optional<BuildOutcome> BuildCache::build(const BuildRecipe& recipe, const B
     }
   }
 
+  BuildContext context;
+  context.sources = resolved;
+  context.dump_sha256 = request.dump.sha256;
+  context.game_version = request.dump.game_version;
+  context.unpinned = unpinned;
+  context.runner = &runner_;
+
+  // --- The recipe's own refusals, before anything is extracted or written (issue #116) --
+  if (Result r = recipe.check_before_build(context); !r) return fail(r.error());
+
   // Leftovers of interrupted builds. We hold the recipe lock, so none is in use.
   for (const auto& entry : fs::directory_iterator(recipe_dir, ec)) {
     const std::u8string name = entry.path().filename().u8string();
@@ -356,13 +366,7 @@ std::optional<BuildOutcome> BuildCache::build(const BuildRecipe& recipe, const B
     return std::nullopt;
   };
 
-  BuildContext context;
   context.output_dir = tmp_dir;
-  context.sources = resolved;
-  context.dump_sha256 = request.dump.sha256;
-  context.game_version = request.dump.game_version;
-  context.unpinned = unpinned;
-  context.runner = &runner_;
   context.cancelled = cancelled;
 
   // --- Disc ----------------------------------------------------------------
