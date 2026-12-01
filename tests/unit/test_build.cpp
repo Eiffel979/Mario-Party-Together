@@ -192,6 +192,7 @@ class FakeGit final : public ProcessRunner {
 struct RecipeLog {
   int toolchain_checks = 0;
   int step_runs = 0;
+  int before_build_checks = 0;
   std::vector<BuildContext> contexts;  // copies of what the first step saw
 };
 
@@ -228,6 +229,10 @@ class FakeRecipe final : public BuildRecipe {
     info = toolchain;
     return Result::success();
   }
+  Result check_before_build(const BuildContext& context) const override {
+    ++log_.before_build_checks;
+    return before_build ? before_build(context) : Result::success();
+  }
   std::vector<std::unique_ptr<BuildStep>> steps() const override {
     std::vector<std::unique_ptr<BuildStep>> out;
     out.push_back(std::make_unique<FakeStep>(1, log_, first_hook));
@@ -243,6 +248,7 @@ class FakeRecipe final : public BuildRecipe {
   ToolchainInfo toolchain{"fakecc", "1.0.0", "x86_64-synthetic-none"};
   std::function<Result(BuildContext&)> first_hook;
   std::function<Result(BuildContext&)> second_hook;
+  std::function<Result(const BuildContext&)> before_build;
 
  private:
   RecipeLog& log_;
@@ -1006,6 +1012,46 @@ TEST_CASE("a failed, cancelled or interrupted build leaves nothing behind") {
   CHECK(f.build_ok().build_dir.parent_path() == f.tmp.path() / "cache" / "builds" / "fake");
 }
 
+TEST_CASE("a recipe's refusal on a cache miss comes before the disc is extracted (issue #116)") {
+  BuildFixture f;
+  std::vector<std::string> stages;
+  f.request.progress = [&stages](const BuildProgress& p) {
+    if (stages.empty() || stages.back() != p.stage) stages.push_back(p.stage);
+  };
+  std::vector<BuildContext> seen;
+  f.recipe.before_build = [&seen](const BuildContext& context) {
+    seen.push_back(context);
+    return Result::failure("this build supports GMPE01_00 only, not GMPE01_01");
+  };
+
+  std::string error;
+  CHECK_FALSE(f.build(error).has_value());
+  CHECK(error == "this build supports GMPE01_00 only, not GMPE01_01");  // the recipe's words, unchanged
+  CHECK(f.log.before_build_checks == 1);
+  CHECK(f.log.step_runs == 0);
+  CHECK(stages == std::vector<std::string>{"Checking sources"});  // never "Extracting disc"
+  CHECK(f.recipe_dir_entries() == std::vector<std::string>{".lock"});  // no .tmp- folder was made
+
+  // What the check saw: the dump and sources, but no build folders yet.
+  REQUIRE(seen.size() == 1);
+  CHECK(seen[0].output_dir.empty());
+  CHECK(seen[0].disc_dir.empty());
+  CHECK(seen[0].dump_sha256 == f.request.dump.sha256);
+  CHECK(seen[0].game_version == "GMPE01_00");
+  CHECK(seen[0].sources.at("gamesrc").dir == f.archive);
+  CHECK(seen[0].runner != nullptr);
+
+  // Once it passes, the build runs; a cache hit does not ask again.
+  f.recipe.before_build = nullptr;
+  stages.clear();
+  CHECK_FALSE(f.build_ok().reused);
+  CHECK(f.log.before_build_checks == 2);
+  CHECK(std::find(stages.begin(), stages.end(), "Extracting disc") != stages.end());
+  f.recipe.before_build = [](const BuildContext&) { return Result::failure("must not be asked on a cache hit"); };
+  CHECK(f.build_ok().reused);
+  CHECK(f.log.before_build_checks == 2);
+}
+
 TEST_CASE("build errors are clear") {
   BuildFixture f;
   std::string error;
@@ -1312,5 +1358,33 @@ TEST_CASE("rename_with_retry moves a real folder, atomically and in one piece") 
     CHECK_FALSE(ec);
     CHECK(fs::exists(moved / "fresh.bin"));
   }
+#endif
+}
+
+TEST_CASE("remove_all_long_paths deletes a folder holding paths longer than MAX_PATH") {
+  TempDir dir;
+  const fs::path root = dir.path() / "deep";
+  fs::path deep = root;
+  for (int i = 0; i < 12; ++i) deep /= std::string(30, static_cast<char>('a' + i));  // about 400 characters
+  REQUIRE(deep.native().size() > 300);
+  std::error_code ec;
+  // Made through the extended-length form, as a build's tools can (on POSIX it is the path itself).
+  fs::create_directories(extended_length_path(deep), ec);
+  REQUIRE_MESSAGE(!ec, ec.message());
+  std::ofstream(extended_length_path(deep / "file.txt")) << "synthetic";
+  REQUIRE(fs::exists(extended_length_path(deep / "file.txt")));
+
+  remove_all_long_paths(root, ec);
+  CHECK_MESSAGE(!ec, ec.message());
+  CHECK_FALSE(fs::exists(extended_length_path(root)));
+  remove_all_long_paths(root, ec);  // already gone: not an error
+  CHECK_FALSE(ec);
+
+#ifdef _WIN32
+  CHECK(extended_length_path(R"(C:\a\..\b)").native() == LR"(\\?\C:\b)");
+  CHECK(extended_length_path(R"(\\server\share\x)").native() == LR"(\\?\UNC\server\share\x)");
+  CHECK(extended_length_path(R"(\\?\C:\b)").native() == LR"(\\?\C:\b)");
+#else
+  CHECK(extended_length_path("a/b") == fs::path("a/b"));
 #endif
 }
