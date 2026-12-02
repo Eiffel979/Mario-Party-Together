@@ -19,7 +19,11 @@
  * such a cache separate and delete it after the run. Symbolize the logged stack addresses with
  *   llvm-symbolizer --obj=<cache>\builds\mp4\<key>\module\mp4_game.dll 0x<address>
  * Self-test: clang-cl /MD -fsanitize=float-cast-overflow,array-bounds -DMPT_UBSAN_SELFTEST ubsan_handlers.c
- * must log one site of each kind.
+ * must log one float-cast site and two out-of-bounds sites (index 5, and index -1 from a signed 16-bit
+ * index), each with frame 0 in main.
+ *
+ * Single-threaded only: the state below is unsynchronized, which fits the game module (all game code runs on
+ * the one stepping thread). Do not link it into multithreaded host code.
  *
  * Handler ABI: compiler-rt ubsan_handlers.h (FloatCastOverflowData with a location, OutOfBoundsData). */
 #include <stdint.h>
@@ -29,6 +33,10 @@
 #ifdef _WIN32
 #include <windows.h>
 #endif
+
+#define MPT_UBSAN_NOINLINE __attribute__((noinline))
+/* Keeps each __ubsan_handle_* entry point a real frame (no jmp into the helper), for the frame count. */
+#define MPT_UBSAN_NO_TAIL_CALL() __asm__ __volatile__("" ::: "memory")
 
 typedef struct { const char* file; uint32_t line, column; } SrcLoc;
 typedef struct { uint16_t kind, info; char name[1]; } TypeDesc;
@@ -52,14 +60,17 @@ static FILE* log_file(void) {
   return g_log;
 }
 
-/* The first frames above the check (frame 0 is the function that holds it). Returns a key, or 0 if the
+/* The function that holds the check (frame 0) and its callers. The helpers between it and the capture
+ * (new_site, float_cast or out_of_bounds, and the __ubsan_handle_* entry point) are all noinline, even
+ * when the checked code is in this file, and the entry points make no tail call, so skipping exactly
+ * three frames lands on it. Returns a key, or 0 if the
  * site and stack were seen before. */
-static uintptr_t new_site(const SrcLoc* loc) {
+MPT_UBSAN_NOINLINE static uintptr_t new_site(const SrcLoc* loc) {
   memset(g_frames, 0, sizeof g_frames);
 #ifdef _WIN32
-  RtlCaptureStackBackTrace(2, kFrames, g_frames, NULL);
+  RtlCaptureStackBackTrace(3, kFrames, g_frames, NULL);
 #else
-  g_frames[0] = __builtin_return_address(1);
+  g_frames[0] = __builtin_return_address(2);
 #endif
   uintptr_t key = 0;
   for (int i = 0; i < kFrames; ++i) key = key * 31u + (uintptr_t)g_frames[i];
@@ -90,7 +101,7 @@ static void emit(void) {
   fflush(log_file());
 }
 
-static void float_cast(const FloatCastData* d, uintptr_t from) {
+MPT_UBSAN_NOINLINE static void float_cast(const FloatCastData* d, uintptr_t from) {
   if (!new_site(&d->loc)) return;
   snprintf(g_line, sizeof g_line, "UBSAN float-cast-overflow %s:%u:%u value %.17g (%s) out of range for %s stack %p %p %p %p\n",
            d->loc.file ? d->loc.file : "?", d->loc.line, d->loc.column, float_value(d->from, from), d->from->name,
@@ -98,22 +109,32 @@ static void float_cast(const FloatCastData* d, uintptr_t from) {
   emit();
 }
 
-static void out_of_bounds(const OutOfBoundsData* d, uintptr_t index) {
+MPT_UBSAN_NOINLINE static void out_of_bounds(const OutOfBoundsData* d, uintptr_t index) {
   if (!new_site(&d->loc)) return;
-  const long long i = (d->index->info & 1) ? (long long)(intptr_t)index : (long long)index;
+  /* Integer type info: log2(bit width) << 1 | signed. The handle holds the value's own bits, so a signed
+   * index narrower than 64 bits is sign-extended here (as compiler-rt's getSIntValue does). */
+  const unsigned width = 1u << (d->index->info >> 1);
+  long long i = (long long)index;
+  if ((d->index->info & 1) && width < 64) i = (long long)((uint64_t)index << (64 - width)) >> (64 - width);
   snprintf(g_line, sizeof g_line, "UBSAN out-of-bounds %s:%u:%u index %lld out of bounds for %s stack %p %p %p %p\n",
            d->loc.file ? d->loc.file : "?", d->loc.line, d->loc.column, i, d->array->name, g_frames[0], g_frames[1],
            g_frames[2], g_frames[3]);
   emit();
 }
 
-void __ubsan_handle_float_cast_overflow(void* data, uintptr_t from) { float_cast((const FloatCastData*)data, from); }
-void __ubsan_handle_float_cast_overflow_abort(void* data, uintptr_t from) {
+MPT_UBSAN_NOINLINE void __ubsan_handle_float_cast_overflow(void* data, uintptr_t from) {
+  float_cast((const FloatCastData*)data, from);
+  MPT_UBSAN_NO_TAIL_CALL();
+}
+MPT_UBSAN_NOINLINE void __ubsan_handle_float_cast_overflow_abort(void* data, uintptr_t from) {
   float_cast((const FloatCastData*)data, from);
   abort();
 }
-void __ubsan_handle_out_of_bounds(void* data, uintptr_t index) { out_of_bounds((const OutOfBoundsData*)data, index); }
-void __ubsan_handle_out_of_bounds_abort(void* data, uintptr_t index) {
+MPT_UBSAN_NOINLINE void __ubsan_handle_out_of_bounds(void* data, uintptr_t index) {
+  out_of_bounds((const OutOfBoundsData*)data, index);
+  MPT_UBSAN_NO_TAIL_CALL();
+}
+MPT_UBSAN_NOINLINE void __ubsan_handle_out_of_bounds_abort(void* data, uintptr_t index) {
   out_of_bounds((const OutOfBoundsData*)data, index);
   abort();
 }
@@ -122,7 +143,7 @@ static void summary(void) {
   FILE* f = log_file();
   fprintf(f, "UBSAN summary: %d distinct sites and stacks, %llu hits\n", g_count, (unsigned long long)g_total);
   for (int i = 0; i < g_count; ++i)
-    fprintf(f, "  %s:%u:%u hits %llu\n", g_sites[i].loc->file, g_sites[i].loc->line, g_sites[i].loc->column,
+    fprintf(f, "  %s:%u:%u hits %llu\n", g_sites[i].loc->file ? g_sites[i].loc->file : "?", g_sites[i].loc->line, g_sites[i].loc->column,
             (unsigned long long)g_sites[i].hits);
   fflush(f);
 }
@@ -139,10 +160,12 @@ __attribute__((destructor)) static void at_unload(void) { summary(); }
 #ifdef MPT_UBSAN_SELFTEST
 volatile double g_big = 1e20;
 volatile int g_index = 5;
+volatile short g_negative = -1;
 int g_array[4];
 int main(void) {
   volatile int x = (int)g_big;
   g_array[g_index & 7] = 1;
+  g_array[(short)g_negative] = 2;  /* logs index -1: a signed 16-bit index, sign-extended */
   return x == 12345;
 }
 #endif
