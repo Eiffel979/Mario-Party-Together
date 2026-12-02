@@ -123,6 +123,19 @@ endif()
 mpt_set_warnings(mpt_dump_lane)
 add_test(NAME dump_lane_replays COMMAND mpt_dump_lane)
 set_tests_properties(dump_lane_replays PROPERTIES LABELS dump SKIP_RETURN_CODE 77)
+# E11's dump-gated end-to-end import (dump_lane/import_e2e.cpp): identify the MP4 dump by hash, build it
+# into a fresh temp user folder, reuse the cache, rebuild after a recipe version change, and refuse a
+# corrupted copy. Everything it writes is in one temp folder it deletes. Two full module builds; skipped
+# (77) without MPT_DUMP_DIR or an MP4 dump.
+add_executable(mpt_import_e2e dump_lane/import_e2e.cpp dump_lane/path_guard.h dump_lane/real_titles.h)
+target_link_libraries(mpt_import_e2e PRIVATE mpt::core mpt::asset_import mpt::shell_core)
+target_compile_definitions(mpt_import_e2e PRIVATE
+  MPT_REPO_ROOT="${PROJECT_SOURCE_DIR}"
+  MPT_KNOWN_DUMPS_JSON="${MPT_KNOWN_DUMPS_JSON}")
+mpt_generate_title_registration(mpt_import_e2e)  # links every registered title, with its recipe
+mpt_set_warnings(mpt_import_e2e)
+add_test(NAME dump_lane_import_e2e COMMAND mpt_import_e2e)
+set_tests_properties(dump_lane_import_e2e PROPERTIES LABELS dump SKIP_RETURN_CODE 77 TIMEOUT 7200)
 # A fresh MP4 runtime on the kept module after runtimes that link many RELs must match the first one
 # from its boot-time hash on (--reboot-dirty, docs/titles/mp4.md section 11). About a minute; skipped
 # (77) without MPT_DUMP_DIR.
