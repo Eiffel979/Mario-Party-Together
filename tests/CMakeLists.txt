@@ -17,6 +17,7 @@ add_executable(mpt_unit_tests
   unit/test_gc_disc.cpp
   unit/test_fake_adapter.cpp
   unit/test_fake_runtime_v1.cpp
+  unit/test_frame_stats.cpp
   unit/test_golden_trail.cpp
   unit/test_replay.cpp
   unit/test_runtime_status.cpp
@@ -297,6 +298,14 @@ add_test(NAME shell_fake_record
 set_tests_properties(shell_fake_record PROPERTIES
   FIXTURES_REQUIRED shell_fake_dir FIXTURES_SETUP shell_fake_live
   PASS_REGULAR_EXPRESSION "recorded .*live\\.mptr")
+# P1-24 (c), qa-lane: --stats prints the unchanged stats: line, then the E7 line. Headless
+# runs have no audio, so the audio counts are n/a.
+add_test(NAME shell_fake_stats_e7
+  COMMAND mpt_shell_fake --headless --title mp4 --seed 7 --frames 120 --stats
+          --user-dir "${MPT_SHELL_USER_DIR}" --record "${MPT_SHELL_TEST_DIR}/stats.mptr")
+set_tests_properties(shell_fake_stats_e7 PROPERTIES
+  FIXTURES_REQUIRED shell_fake_dir
+  PASS_REGULAR_EXPRESSION "stats: 120 steps, avg [0-9.]+ us, max [0-9.]+ us, 0 pacing resets[\r\n]+stats-e7: frames 120, p99 [0-9]+ us, p99\\.9 [0-9]+ us, over-period [0-9]+, underrun-events n/a, audio-drops n/a")
 # The recorded replay plays back in the window and verifies headless.
 add_test(NAME shell_fake_replay
   COMMAND mpt_shell_fake --headless --replay "${MPT_SHELL_TEST_DIR}/live.mptr" --user-dir "${MPT_SHELL_USER_DIR}")
