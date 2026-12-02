@@ -13,7 +13,7 @@ Written from public repositories through read-only queries between 2026-11-30 an
 
 | Repository | Role | Head seen | License |
 |---|---|---|---|
-| [mariopartyrd/marioparty3](https://github.com/mariopartyrd/marioparty3) | US decomp: symbols, structs, overlays. Most active of the three. | `00e1059e2e14403dc5815887250e6deace7fd975` (2026-10-23) | **None** at the root (only its `tools/` has MIT/Apache files) |
+| [mariopartyrd/marioparty3](https://github.com/mariopartyrd/marioparty3) | Reference only (not used: U-1, ADR 0013 rule 18); license request SR-9 | `00e1059e2e14403dc5815887250e6deace7fd975` (2026-10-23) | **None** at the root (only its `tools/` has MIT/Apache files) |
 | [n64hub/mario-party-3-recomp](https://github.com/n64hub/mario-party-3-recomp) | Working recomp of the US ROM (menus, six boards, minigames) | `b996e057c6a91d3a000882ff1eeae483436cefe7` (2026-12-01), release v0.2.41 | GPL-3.0, read-only for us |
 | [Rainchus/MarioParty3-Recomp](https://github.com/Rainchus/MarioParty3-Recomp) | A second MP3 recomp by a decomp contributor (README still its template's). n64hub's docs say another MP3 recomp runs processes as minicoro coroutines, our approach; **whether that is this repo is unverified** (a code search of it for "minicoro" found nothing). | default `main` `538f3fc` (2025-03-17); `dev` `c879790` (2025-10-05); `process` `a8cb928` (2026-02-06) | GPL-3.0, read-only for us |
 | [n64hub/mario-party-engine](https://github.com/n64hub/mario-party-engine) | Shared Hudson-engine code | `33bfd041a9fcaecc64b34c69543d9f63c9c52e9e` | GPL-3.0, read-only for us |
@@ -28,7 +28,7 @@ Decomp size on 2026-11-30: 582 `.c` files, 240 of them overlay files. Its build 
 
 ## 3. Recompilation
 
-Same pipeline as MP1 (`mp1.md` §3). Prior-art notes suggest MP3's Hudson scheduler entry points differ from MP1's (the system init, wait-for-child and process-end entry points changed). The `hudson` layer's per-title header covers that once our own analysis locates them; until then they carry role labels (ADR 0013 rule 18). Overlay layout, compression and stubs: confirm in the MP3 spike.
+Same pipeline as MP1 (`mp1.md` §3). MP3's Hudson scheduler entry points may differ from MP1's; they are to be found by our own analysis in the MP3 spike and go into the `hudson` layer's per-title header, with role labels until then (ADR 0013 rule 18). Overlay layout, compression and stubs: confirm in the MP3 spike.
 
 ## 4. Title-specific blockers and risks
 
@@ -39,7 +39,7 @@ Same pipeline as MP1 (`mp1.md` §3). Prior-art notes suggest MP3's Hudson schedu
 | Overscan-dependent drawing | n64hub had to blacken edge rows in some scenes (for example Picking Panic, Awful Tower) where the game relied on TV overscan. Presentation only; matters if we crop differently from the console. |
 | Framebuffer reads | Unknown; audit. Screen transitions and the star-grid wipe are drawn as geometry per n64hub, which suggests no CPU read there. |
 | Save media | Believed to be 16 Kbit EEPROM; confirm. |
-| Rumble Pak | Supported (to confirm). Output only. |
+| Rumble Pak | Supported (to confirm). Output only. Probe answer per ADR 0013 rule 7: **not inserted** by default, and only ever a per-session constant every peer shares. |
 | Stick-spin minigames | Few or none expected; check in the catalog work. |
 
 ## 5. Determinism and save states

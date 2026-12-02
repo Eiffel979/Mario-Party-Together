@@ -15,7 +15,7 @@ This note was written from public repositories through read-only queries between
 
 | Repository | Role | Head seen | License |
 |---|---|---|---|
-| [mariopartyrd/marioparty](https://github.com/mariopartyrd/marioparty) | US decomp: symbols, struct layouts, overlay table | `26dca4f3cf2dab1839bc1de3579b7227b65b9ee6` (2026-06-28) | **None** |
+| [mariopartyrd/marioparty](https://github.com/mariopartyrd/marioparty) | Reference only (not used: U-1, ADR 0013 rule 18); license request SR-9 | `26dca4f3cf2dab1839bc1de3579b7227b65b9ee6` (2026-06-28) | **None** |
 | [n64hub/mario-party-recomp](https://github.com/n64hub/mario-party-recomp) | Working recomp of the US ROM (proof of feasibility, behaviour reference) | `75dbd86951ae648fda5000cb7369e54092ae5e10` (2026-11-30), release v0.2.40 | GPL-3.0, read-only for us |
 | [n64hub/mario-party-engine](https://github.com/n64hub/mario-party-engine) | Hudson-engine code shared by the three n64hub ports | `33bfd041a9fcaecc64b34c69543d9f63c9c52e9e` (2026-11-30) | GPL-3.0, read-only for us |
 
@@ -33,7 +33,7 @@ The decomp replaced an older one (`gamemasterplc/mpsource`, no longer on GitHub)
 - **What we commit:** `runtimes/n64/mp1/recomp.toml` (N64Recomp config: entry point, stubs, renames, hooks), the RSPRecomp config for the audio microcode, a short list of hook names and addresses, and our patches in our own C. Not committed: `RecompiledFuncs/`, the symbol file generated at import time, anything read from the ROM.
 - **Symbols:** our own symbol map (feasibility note §4, option c; U-1 = no to option b). The symbol file is derived at import time from facts in the user's ROM by our own script (ADR 0013 rule 20, §10.1); no decomp was or is an input.
 - **Config needs (S-N1, §10.1–10.2):** a run-time-decoded 64DD boot island that N64Recomp cannot analyse and that is unreachable with the 64DD answered absent. It is an opaque range, ignored in the recipe, with its decoder stubbed to an ADR 0011 fault (ADR 0013 rule 19). No renames are needed.
-- **Microcode:** graphics through RT64's F3D-family HLE. Audio through the RSPRecomp'd `aspMain`, run synchronously on the game thread.
+- **Microcode:** graphics through RT64's F3D-family HLE. Audio through the game's audio microcode (SDK `aspMain`, the SDK's public microcode name, if our own analysis matches), recompiled by RSPRecomp and run synchronously on the game thread.
 
 ## 4. Title-specific blockers and risks
 
@@ -43,7 +43,7 @@ The decomp replaced an older one (`gamemasterplc/mpsource`, no longer on GitHub)
 | Stick-spin minigames | MP1 has minigames that ask for fast analog-stick rotation (for example Pedal Power, which n64hub measured at about 70 turns in 30 seconds). These are the Phase 3 keyboard item. Plan: an **input profile** from input-mapping, not a game patch: a held key or button emits a stick angle that advances at a fixed, capped rate, so the `InputFrame` carries ordinary stick values and replays stay deterministic. The rate cap should match a strong human on a pad, so it is not an advantage online. Full list of affected minigames: to be built from the catalog in N64-M3. |
 | Save media | 4 Kbit EEPROM (S-N1, §10.6). Host-owned image, synchronous completion (ADR 0004, ADR 0013 rule 7). |
 | Framebuffer reads | One confirmed CPU read, the overlay 002 screen capture (§10.7). Direction: presentation-only substitution, decided by N64-M3 (ADR 0013 rule 8). The audit closes with the dump-lane trap mode in N64-M2/M3. |
-| Controller setup lock | n64hub had to patch the controller setup because a read between two init steps waited for good. With synchronous SI and a single thread this should not arise for us, but S-N1 checks it. |
+| Controller setup lock | n64hub had to patch the controller setup because a read between two init steps waited for good. With synchronous SI and a single thread this should not arise for us; checked in N64-M1 (§10.6). |
 | Rumble Pak / Controller Pak | Code for both is present (§10.6). Fixed answer: **not inserted** (ADR 0013 rule 7). A later rumble feature may change the Rumble Pak answer only as a per-session constant every peer shares. |
 
 ## 5. Determinism and save states
@@ -124,7 +124,7 @@ Each hook gets a row: our name, address, what we do there, and how and where it 
 - **Boot clears:** the entry code clears BSS 0x800CCE50–0x800F65E0, which does not include the word.
 - **Overlay DMA:** the overlay loader DMAs to 0x800F65E0 and up, which does not include the word.
 
-What they do not establish: stores through computed pointers (for example a block copy or clear over a range that covers the word) and PI DMAs with computed destinations, including any re-read of the data segment from ROM between boot and the RNG's first use. S-N1's audit followed absolute addresses only. **Precondition for N64-M1:** close this with a dump-lane write watch on 0x800C2FF4–0x800C2FF7 (trap on any CPU store or PI DMA overlapping it, from the hook to the first RNG call) during the N64-M1 boot run, and record the result here. A hit means the hook moves later or the runtime re-applies it, which is an amendment to ADR 0013 rule 3.
+What they do not establish: stores through computed pointers (for example a block copy or clear over a range that covers the word) and PI DMAs with computed destinations, including any re-read of the data segment from ROM between boot and the RNG's first use. S-N1's audit followed absolute addresses only. **Precondition for N64-M1:** close this with a dump-lane write watch on 0x800C2FF4–0x800C2FF7, recorded here. Mechanism: in a Debug dump-lane build, instrumented `MEM_*` store macros in the generated code check every CPU store against the range, and our PI DMA replacement checks every destination range. The watch is armed from the hook for the whole 3,600-field N64-M1 boot run. A hit before the first RNG call fails the precondition; a hit after it (for example a computed-pointer clear or a data-segment re-read) is logged and recorded here too, since it would overwrite the seeded state. A hit means the hook moves later or the runtime re-applies it, which is an amendment to ADR 0013 rule 3.
 
 **Fixed hardware answers (ADR 0013 rule 7)**, per-build constants: NTSC TV type, cold reset, ROM base words as the console's boot leaves them; RDRAM 4 MiB (no `osMemSize` read; the only size probe is on the 64DD path); EEPROM 4 Kbit; 64DD absent; Controller Pak and Rumble Pak not inserted. `osContInit`'s 500 ms wait is kept.
 
@@ -218,7 +218,7 @@ Run by runtime-n64 on the user's MP1 USA dump (read-only), on Windows, with no L
 - **RNG.** The main RNG (§8) is never seeded from Count or `osGetTime`. Its state word sits in initialised data with a ROM value, and only the RNG function touches it (716 call sites in all). Overlays 002, 006 and 049 have their own copies, reseeded from the main RNG.
   - Overlays 008, 018, 023, 038 and 099 have an initialiser that, when passed 0, mixes `osGetCount` into the seed. **The epoch alone reaches only those five overlays and the pak ID code.**
   - **`osGetTime` seeding: none** (ADR 0013 rule 3).
-  - **Ruled (ADR 0013 rule 3; N64-M1 criterion 4 redefined in `docs/phases/phase-3.md` §6.2):** the mp1 runtime writes a seed-derived value into the main RNG state word at boot, before the entry point runs, so the session seed matters everywhere. The hook and its open precondition are in §8.
+  - **Ruled (ADR 0013 rule 3; N64-M1 criterion 4 redefined in `docs/phases/phase-3.md` §6.2):** the mp1 runtime writes a seed-derived value into the main RNG state word at boot, before the entry point runs, so the session seed matters everywhere once the §8 precondition holds. The hook and its open precondition are in §8.
 - **EEPROM: 4 Kbit.** The probe is called once, by save load, which then reads 512 bytes (64 blocks × 8) from block 0. Fixed probe answer: 4K.
 - **RDRAM: 4 MiB.** No code reads `osMemSize`. The RDRAM size probe and the only references to 0x8040xxxx are in overlay 103's 64DD path. Game code does read the TV type, reset type and ROM base words (fixed answers).
 - **Fixed answer: 64DD absent** (now in ADR 0013 rule 7). Overlay 103 is on the normal boot path (§8, boot scene select) and calls the 64DD presence probe, which touches PI registers directly. Our replacement returns "no drive". No 64DD code path is supported.
@@ -256,9 +256,9 @@ Next, in order:
 1. ~~Architect rules on the ADR 0013 notes (FCSR, Count, 64DD answer, seed hook, α).~~ Done: ADR 0013 (PR #127).
 2. P3-03 pins: N64Recomp and RT64 at the commits above, plus RT64's submodules and DXC DLLs.
 3. P3-21 toolchain ADR: symbol derivation in Python at import time, nothing ROM-derived committed.
-4. Build the full libultra replacement list by shape. That means about 60 to 80 entry points (threads, message queues, VI, PI/EPI, SI/controller, EEPROM, AI, SP/DP tasks, timers, interrupt masks, cache ops), and is the main new effort.
+4. Build the full libultra replacement list by shape. That means about 60 to 80 entry points (threads, message queues, VI, PI/EPI, SI/controller, EEPROM, AI, SP/DP tasks, timers, interrupt masks, cache ops), recorded in §8, and is the main new effort. **A precondition for N64-M1** (`docs/phases/phase-3.md` §6.2).
 5. Locate the fifth Hudson scheduler entry point (process creation). **This is a precondition for N64-M1**, not just a follow-up: the coroutine scheduler cannot start processes without it.
 6. Close the seed hook precondition (§8) with the write watch in the N64-M1 boot run. **Also a precondition for N64-M1.**
 7. P3-14 recipe.
 
-Blocked: nothing.
+Blocked: nothing external; N64-M1 preconditions: G3b, items 5, 6 (and 4).

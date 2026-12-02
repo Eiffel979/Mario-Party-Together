@@ -13,11 +13,11 @@ Written from public repositories through read-only queries between 2026-11-30 an
 
 | Repository | Role | Head seen | License |
 |---|---|---|---|
-| [mariopartyrd/marioparty2](https://github.com/mariopartyrd/marioparty2) | US decomp: symbols, structs, overlays | `020a95ae0021a5d6d4e39cf98628cb86faba129a` (2026-04-26) | **None** |
+| [mariopartyrd/marioparty2](https://github.com/mariopartyrd/marioparty2) | Reference only (not used: U-1, ADR 0013 rule 18); license request SR-9 | `020a95ae0021a5d6d4e39cf98628cb86faba129a` (2026-04-26) | **None** |
 | [n64hub/mario-party-2-recomp](https://github.com/n64hub/mario-party-2-recomp) | Working recomp of the US ROM (menus, six boards, minigames) | `d13889ee676a36a7f81fbe9ee1e236512e7971b7` (2026-11-30), release v0.2.29 | GPL-3.0, read-only for us |
 | [n64hub/mario-party-engine](https://github.com/n64hub/mario-party-engine) | Shared Hudson-engine code | `33bfd041a9fcaecc64b34c69543d9f63c9c52e9e` | GPL-3.0, read-only for us |
 
-The MP2 decomp is the least active of the three (last commit April 2026, 422 `.c` files of which 118 are overlay files). Enough for symbols, since the n64hub port works from it.
+The MP2 decomp is the least active of the three (last commit April 2026, 422 `.c` files of which 118 are overlay files).
 
 ## 2. Dump
 
@@ -35,11 +35,10 @@ Prior-art notes suggest MP2's Hudson scheduler entry points (process creation, r
 
 | Item | Notes |
 |---|---|
-| Decomp activity | Slowest of the three. Gaps in naming would only cost us adapter work (finding party structures), not recompilation. |
 | Items | MP2 adds items and the item shop to board state. More fields in `readParty` and the hash audit, no new runtime risk. |
 | Stick-spin minigames | Fewer than MP1, if any; to list in the catalog work. Same input-profile approach. |
 | Save media | Believed to be 4 Kbit EEPROM; confirm. |
-| Rumble Pak | Supported by the game (to confirm). Output only; pak probe must be a fixed answer. |
+| Rumble Pak | Supported by the game (to confirm). Output only. Probe answer per ADR 0013 rule 7: **not inserted** by default, and only ever a per-session constant every peer shares. |
 | Framebuffer reads | Unknown; audit. |
 
 ## 5. Determinism and save states
