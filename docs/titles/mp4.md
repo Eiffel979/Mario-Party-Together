@@ -1188,7 +1188,7 @@ The `armem.c` loops would never see their callback under the default mode, so MP
   - **Regression set** (all in separate processes, null backend unless noted):
     - `--perturb` (10,000 frames, every 1,000, 64 samples): 0 failed; 9 fixed targets and 64 of 64 samples `ok` at each of the 10 checkpoints, including `gx readback`.
     - `mp4_hash_perturbation_seed`: seed 1 against seed 2 equal up to frame 0, different at frame 1 (`b05dde5005b2a9cc` against `8e5eefc805fa3317`). `mp4_hash_perturbation_input`: A held for one frame at frame 150, 997 and 2400 leaves the trail equal up to that frame and changes it at the next checkpoint, frames 151, 998 and 2401 (checkpoints every frame).
-    - `--conformance`: 0 problems, 72 of 72 coverage targets, at `a404041` (the kept module and the REL restore are both in; patch 0041 changes no conformance path, which stays in the boot window).
+    - `--conformance`: 0 problems, 72 of 72 coverage targets, at `a404041` (the kept module and the REL restore are both in), and again on the module with patch 0041 at `6e48fd2`. The three `mp4_hash_perturbation_*` CTests were rerun there too and pass with the same hashes.
     - M1, 10,000 frames, checkpoints every 100, two processes per seed: identical at all 100 checkpoints; seed 1 against seed 2 differ at all 100. The Dawn build gives the same seed 1 trail at all 100 checkpoints.
   - **Re-recorded** (old to new; cause: the GX readback for all of them, and patch 0041 too for the seed 1 party):
 
