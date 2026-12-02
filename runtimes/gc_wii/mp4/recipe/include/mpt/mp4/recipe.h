@@ -66,6 +66,11 @@ struct RecipeConfig {
   std::function<std::string()> module_in_use;
 };
 
+// The environment every tool the recipe runs gets: `configured` (RecipeConfig::env) with the variables
+// that change compiler or linker flags outside the build ID set to empty (CFLAGS, CXXFLAGS, LDFLAGS,
+// RCFLAGS, CL, _CL_, LINK, _LINK_, CCC_OVERRIDE_OPTIONS; issue #124).
+std::map<std::string, std::string> tool_environment(const std::map<std::string, std::string>& configured);
+
 // Fails if the source tree has no runtimes/gc_wii/mp4/decomp.lock.
 std::unique_ptr<asset_import::BuildRecipe> make_recipe(const RecipeConfig& config, std::string& error);
 

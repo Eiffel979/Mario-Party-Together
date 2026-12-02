@@ -45,6 +45,17 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
   if(MPT_BUILD_TESTS)
     enable_testing()  # the root enables testing after its subdirectories; register ours too
   endif()
+  # Test only (issue #124): the recipe passes MPT_MP4_SANITIZE from the host's MPT_MP4_RECIPE_SANITIZE,
+  # and the checks are part of the module's build ID through the recipe's arguments hash. They cover
+  # everything linked into the module (SDK, GX, MusyX and game code), as the dump lane's sanitizer runs
+  # need. mp4/CMakeLists.txt links the handlers and refuses a build outside the recipe.
+  set(MPT_MP4_SANITIZE "" CACHE STRING "Test only, set by the asset-import recipe: -fsanitize checks for the MP4 module build")
+  if(MPT_MP4_SANITIZE)
+    if(NOT MPT_BUILD_MP4_GAME_MODULE)
+      message(FATAL_ERROR "MPT_MP4_SANITIZE is only for the MP4 game module build (MPT_BUILD_MP4_GAME_MODULE=ON)")
+    endif()
+    add_compile_options("-fsanitize=${MPT_MP4_SANITIZE}")
+  endif()
   add_subdirectory(sdk)
   add_subdirectory(gx)
   add_subdirectory(musyx)

@@ -4,6 +4,7 @@
 
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -16,10 +17,12 @@ namespace {
 
 struct FakeRunner final : ProcessRunner {
   std::vector<std::vector<std::string>> calls;
+  std::vector<std::map<std::string, std::string>> envs;  // each call's environment overrides
   std::string version_output = "clang version 22.1.3\nTarget: x86_64-pc-windows-msvc\nThread model: posix\n";
   std::string module_id = "mp4-test";  // the build ID the fake module build reports
   ProcessResult run(const ProcessRequest& request) override {
     calls.push_back(request.argv);
+    envs.push_back(request.env);
     ProcessResult r;
     r.started = true;
     r.exit_code = 0;
@@ -203,4 +206,32 @@ TEST_CASE("a build is refused while this process has an MP4 module loaded") {
   loaded.clear();
   CHECK(recipe->check_toolchain(runner, info).ok());
   CHECK(recipe->steps().front()->run(ctx).ok());
+}
+
+TEST_CASE("every tool runs with the flag variables outside the build ID cleared") {
+  // Issue #124: ambient CFLAGS/CXXFLAGS/LDFLAGS (and the compiler's and linker's own variables) would
+  // change the module without changing its build ID.
+  const char* cleared[] = {"CFLAGS", "CXXFLAGS", "LDFLAGS", "RCFLAGS", "CL", "_CL_", "LINK", "_LINK_",
+                           "CCC_OVERRIDE_OPTIONS"};
+  std::string error;
+  mpt::mp4::RecipeConfig c = config();
+  c.env = {{"PATH", "synthetic-path"}, {"CFLAGS", "-ffast-math"}};
+  auto recipe = mpt::mp4::make_recipe(c, error);
+  REQUIRE(recipe != nullptr);
+  FakeRunner runner;
+  ToolchainInfo info;
+  REQUIRE(recipe->check_toolchain(runner, info).ok());
+  BuildContext ctx = context_for(fs::path(MPT_RECIPE_TEST_TMP) / "env", runner, true);
+  for (auto& step : recipe->steps()) REQUIRE_MESSAGE(step->run(ctx).ok(), step->name());
+  REQUIRE(runner.envs.size() == 3);  // --version, configure, build
+  for (const auto& env : runner.envs) {
+    for (const char* name : cleared) {
+      const auto it = env.find(name);
+      REQUIRE_MESSAGE(it != env.end(), name);
+      CHECK_MESSAGE(it->second.empty(), name);
+    }
+    // The configured environment is kept otherwise.
+    CHECK(env.at("PATH") == "synthetic-path");
+  }
+  CHECK(mpt::mp4::tool_environment({}).size() == std::size(cleared));
 }

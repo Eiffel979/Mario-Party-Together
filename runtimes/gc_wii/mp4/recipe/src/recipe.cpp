@@ -52,6 +52,25 @@ Result findTools(const RecipeConfig& config, Tools& tools) {
   return Result::success();
 }
 
+// Environment variables that change how the module is compiled or linked without changing its build
+// ID (issue #124): CMake takes CFLAGS, CXXFLAGS, LDFLAGS and RCFLAGS into a new build's flags, clang-cl
+// reads CL and _CL_, lld-link reads LINK and _LINK_, and the clang driver reads CCC_OVERRIDE_OPTIONS.
+// Every tool the recipe runs gets them empty, so the build ID (build_id.cmake) covers every flag. A
+// test-only sanitizer build passes its flags as an argument instead (MPT_MP4_RECIPE_SANITIZE), and the
+// arguments are in the ID.
+constexpr const char* kClearedEnv[] = {"CFLAGS", "CXXFLAGS", "LDFLAGS", "RCFLAGS", "CL",
+                                       "_CL_",   "LINK",     "_LINK_",  "CCC_OVERRIDE_OPTIONS"};
+
+}  // namespace
+
+std::map<std::string, std::string> tool_environment(const std::map<std::string, std::string>& configured) {
+  std::map<std::string, std::string> env = configured;
+  for (const char* name : kClearedEnv) env[name] = "";
+  return env;
+}
+
+namespace {
+
 std::string tail(const std::string& output) {
   constexpr std::size_t kMax = 2000;
   return output.size() <= kMax ? output : "..." + output.substr(output.size() - kMax);
@@ -118,7 +137,7 @@ class ConfigureStep final : public BuildStep {
     for (const std::string& a : config_.cmake_args) argv.push_back(a);
     argv.push_back("-DMPT_MP4_SOURCE_STATES=" + source_states(context));
     context.report(0.0, "cmake");
-    return runTool(context, {argv, {}, config_.env}, "Configuring the game module");
+    return runTool(context, {argv, {}, tool_environment(config_.env)}, "Configuring the game module");
   }
 
  private:
@@ -133,7 +152,7 @@ class CompileStep final : public BuildStep {
     Tools tools;
     if (Result r = findTools(config_, tools); !r) return r;
     context.report(0.0, "mp4_game");
-    return runTool(context, {{tools.cmake, "--build", moduleBuildDir(context).string(), "--target", "mp4_game"}, {}, config_.env},
+    return runTool(context, {{tools.cmake, "--build", moduleBuildDir(context).string(), "--target", "mp4_game"}, {}, tool_environment(config_.env)},
                    "Compiling the game module");
   }
 
@@ -206,7 +225,7 @@ class Mp4Recipe final : public asset_import::BuildRecipe {
                              config_.runtime_build_version + ". Restart Mario Party Together and try again.");
     Tools tools;
     if (Result r = findTools(config_, tools); !r) return r;
-    const ProcessResult r = runner.run({{tools.c, "--version"}, {}, config_.env});
+    const ProcessResult r = runner.run({{tools.c, "--version"}, {}, tool_environment(config_.env)});
     if (!r.ok()) return Result::failure(std::string(kClangC) + " --version failed. Reinstall LLVM and try again.");
     if (!parse_clang_version(r.output, info))
       return Result::failure(std::string(kClangC) + " did not report a Clang version and target.");
