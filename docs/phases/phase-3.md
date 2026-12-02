@@ -52,7 +52,7 @@ asset-import (user's machine)                          repo (committed, ours)
 
 shell ─▶ Mp1Runtime : ITitleRuntime ─▶ game module (fixed base)
                                          ├─ recompiled game code (RDRAM at console addresses)
-                                         ├─ runtimes/n64/hudson   (HuPrc* on coroutines)
+                                         ├─ runtimes/n64/hudson   (Hudson processes on coroutines)
                                          ├─ runtimes/n64/ultra    (threads, messages, VI, timers, PI/SI, EEPROM, SP tasks, virtual time)
                                          └─ runtimes/common/coro  (shared context switch + clock floor, P3-02)
       ─▶ presenter ◀─ RT64 (reads RDRAM display lists, never writes RDRAM) | null renderer
@@ -186,7 +186,7 @@ Accepted when all of these hold:
 1. asset-import builds the MP1 game module from the user's ROM with the pinned tools and committed configs (P3-14); a second import with unchanged inputs does not rebuild.
 2. `Mp1Runtime` passes the conformance suite (ADR 0011 status included).
 3. Headless with the null renderer, it reaches the title screen; the frame at which it does is recorded in `mp1.md`.
-4. Two headless runs in separate processes with the same seed and an all-released input replay give the same `stateHash()` trail over at least 3,600 fields. A different seed changes more than the clock: by the last checkpoint, the RDRAM part of the deep hash differs **in a block other than the one holding the main RNG state word** (the seed boot hook, ADR 0013 rule 3, writes that word at boot, so a difference there alone proves nothing). That shows the game has drawn from the seeded RNG and stored a result. If MP1 draws nothing before the title screen, the check runs at the first frame where it does, recorded in `mp1.md`. *Amended 2026-12-01 (architect, S-N1 ruling):* was "the game has read `Count` and seeded its RNG"; MP1's main RNG is not seeded from `Count`.
+4. Two headless runs in separate processes with the same seed and an all-released input replay give the same `stateHash()` trail over at least 3,600 fields. A different seed changes more than the clock: by the last checkpoint, the RDRAM part of the deep hash differs **in a block other than the one holding the main RNG state word** (the seed boot hook, ADR 0013 rule 3, writes that word at boot, so a difference there alone proves nothing). That shows the game has drawn from the seeded RNG and stored a result. In addition, in both runs the RNG state word at that checkpoint differs from the value the hook wrote, which shows the RNG itself advanced (a store derived only from `Count` would pass the first test alone). If MP1 draws nothing before the title screen, the check runs at the first frame where it does, recorded in `mp1.md`. *Amended 2026-12-01 (architect, S-N1 ruling):* was "the game has read `Count` and seeded its RNG"; MP1's main RNG is not seeded from `Count`.
 5. The synthetic `ultra` and `hudson` tests pass in public CI on Windows and Linux (they need no ROM).
 6. RT64 presents the title screen in the shell (P3-07 may land just after M1 if S-N3 needs more time; the null-renderer trail must equal the RT64 trail when it does).
 
@@ -238,7 +238,8 @@ Later milestones: **N64-M2** (MP1 local party, audio, in-process save states), *
 
 ### Rulings on S-N1 (architect, 2026-12-01)
 On runtime-n64's proposed ADR 0013 amendment; all are now in ADR 0013's body.
-- **Names (rule 18):** replaced libultra functions take the SDK's public API names; which ROM function is which is our own finding by shape, recorded with evidence. Everything else is `f_<vram>`/`o<NNN>_<vram>` with our own labels. Never decomp names (U-1).
+- **Names (rule 18):** replaced libultra functions take the SDK's public API names; which ROM function is which is our own finding by shape, recorded with evidence. Everything else is `f_<vram>`/`o<NNN>_<vram>` with our own labels. Never unlicensed decomp names (U-1).
+  - **Follow-up for runtime-n64:** check each `HuPrc*` name in `mp1.md`, `mp2.md` and `mp3.md` against `marioparty4`'s CC0 names, and relabel any that come only from the N64 decomps (rule 18).
 - **Seed boot hook (rule 3):** MP1's runtime writes a seed-derived value into the main RNG state at boot, before the entry point runs. N64-M1 criterion 4 is redefined around it (§6.2).
 - **Overlay 002 screen capture (rule 8):** presentation-only substitution unless the game reads the pixels; decided by N64-M3 at the latest (P3-09). A dump-lane trap mode finishes each title's framebuffer audit.
 - **Run-time-decoded code (rule 19):** opaque, stubbed to an ADR 0011 fault, never decoded by our tools (hard rule 2).

@@ -63,7 +63,7 @@ The game module is built **on the user's machine** by asset-import, through a `B
 4. Compile Party Board's game sources, MusyX and our shims with Clang (ADR 0008), with every REL statically linked into **one game module** and symbol-isolated (P1-15). Link it into `mp4_game.dll` / `.so` in `build_dir`.
 5. Write a manifest: dump sha256, game version (`GMPE01_00`), every pin (or `unpinned`), recipe version, toolchain version.
 
-*Note 2026-12-01 (architect; PR #121, issue #116):* the refusals of step 1 run in `BuildRecipe::check_before_build`, which asset-import calls on a cache miss only (a forced rebuild counts as one), after the toolchain check and before the disc is extracted or any build folder is created; a cache hit never calls it.
+*Note 2026-12-01 (architect; PR #121, issue #116):* the refusals of step 1 run in `BuildRecipe::check_before_build`, which asset-import calls on a cache miss only (a forced rebuild counts as one), after the toolchain check and before the disc is extracted or the build's temporary folder is created (the cache folder and its `.lock` come earlier); a cache hit never calls it.
 
 **There is no data-extraction step.** Data blobs are read **at runtime** from the extracted DOL/RELs in `build_dir` through a per-revision address table. The table holds offsets and sizes only, never bytes. The game module therefore contains **no dump-derived bytes**.
 
