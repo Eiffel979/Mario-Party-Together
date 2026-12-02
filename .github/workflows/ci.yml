@@ -237,6 +237,11 @@ jobs:
       - name: Test
         run: ctest --preset ${{ matrix.preset }}
 
+      # E10's record (docs/phases/phase-1.md section 4): which test and case covers each synthetic
+      # SDK-layer item on this OS. The Test step above already ran the check; this prints its map.
+      - name: E10 coverage map
+        run: ctest --preset ${{ matrix.preset }} -R '^e10_synthetic_coverage$' -V --no-tests=error
+
   # MP4 game module, compile-only (ADR 0009, Consequences; M4-12). Builds mp4_game from the pins
   # in runtimes/gc_wii/mp4/decomp.lock with no dump: no artifacts are kept or uploaded, and no test
   # that loads or runs the module is executed (mp4_game_abi is excluded below). A separate job, so

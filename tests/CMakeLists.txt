@@ -39,6 +39,24 @@ endif()
 
 add_test(NAME unit COMMAND mpt_unit_tests)
 
+# E10 (docs/phases/phase-1.md section 4): every synthetic SDK-layer test E10 names is registered and
+# still has its doctest case. With a non-Clang root they run in the Clang sub-build (one root test,
+# gc_wii_sdk); with a Clang root they are root tests. support/check_e10_coverage.cmake holds the map.
+# Registered for the E10 configuration only (CI's: GX and MusyX required), so a local build without
+# them is not failed for tests it cannot build.
+if(NOT (MPT_REQUIRE_GX AND MPT_REQUIRE_MUSYX))
+  # no E10 check
+elseif(TARGET mpt_gc_wii_clang)
+  set(_mpt_e10_dir "${PROJECT_BINARY_DIR}/runtimes/gc_wii/clang")
+elseif(TARGET mpt_gc_sdk_tests)
+  set(_mpt_e10_dir "${PROJECT_BINARY_DIR}")
+endif()
+if(DEFINED _mpt_e10_dir)
+  add_test(NAME e10_synthetic_coverage
+    COMMAND ${CMAKE_COMMAND} "-DCTEST=${CMAKE_CTEST_COMMAND}" "-DGC_WII_BIN=${_mpt_e10_dir}"
+            "-DUNIT=$<TARGET_FILE:mpt_unit_tests>" -P "${CMAKE_CURRENT_SOURCE_DIR}/support/check_e10_coverage.cmake")
+endif()
+
 # Runtime conformance suite (P1-20c) against FakeRuntime and FakeAdapter, plus self-tests
 # that every check catches the bug it is meant to catch. Mp4Runtime reuses the same
 # checks on the dump lane (P1-16, P1-20d).
