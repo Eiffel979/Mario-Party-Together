@@ -1,0 +1,31 @@
+Apply order 0041 against mariopartyrd/partyboard 98ac07fd1e8f7ab938bbb6fe75789fad99419010 (CC0-1.0; ADR 0009 section 5).
+board/boo_house.c: pass the coin-steal amount string as a full pointer, on TARGET_PC
+Applied in order by runtimes/gc_wii/mp4/CMakeLists.txt with `git apply`.
+
+E6 (presentation independence). ApplyCoinSteal sprintf's the stolen amount into the module static
+stealAmountStr and hands its address to the board window with BoardWinInsertMesSet, which takes a u32.
+Every other insert of a string pointer in the pin goes through BOARD_WIN_INSERT_MES_SET_PTR, which on
+TARGET_PC is BoardWinInsertMesSetPtr (uintptr_t, isPointer TRUE). This one site was missed, so on PC:
+- the window table (winInsertMesTbl) kept the low 32 bits of the module address with isPointer FALSE;
+- HuWinInsertMesSet saw bit 31 set and, with its console pointer branch compiled out on PC, set nothing,
+  so the Boo house's "N coins" text showed no amount;
+- the state hash saw the truncated address as a plain integer, so it moved with the module's data layout.
+  A null-backend module and a Dawn module lay out the game core's data differently, and their trails split
+  at the first checkpoint inside the window (seed 1 party, Boo house on turn 9, frame 105,720).
+
+On TARGET_PC the call uses BOARD_WIN_INSERT_MES_SET_PTR like every other site: a full pointer, which the
+window shows and the state hash names by symbol.
+
+diff --git a/src/game/board/boo_house.c b/src/game/board/boo_house.c
+index d7f956c..37beaf2 100644
+--- a/src/game/board/boo_house.c
++++ b/src/game/board/boo_house.c
+@@ -695,7 +695,7 @@ void ApplyCoinSteal(s16 arg0, s16 arg1)
+     sprintf(stealAmountStr, "%d", arg0);
+     HuAudFXPlay(0x4B);
+     BoardWinCreate(2, var_r31, 3);
+-    BoardWinInsertMesSet(MAKE_MESSID_PTR(stealAmountStr), 0);
++    BOARD_WIN_INSERT_MES_SET_PTR(MAKE_MESSID_PTR(stealAmountStr), 0);
+     BoardWinWait();
+     BoardWinKill();
+     BoardStatusShowSetForce(currPlayer);

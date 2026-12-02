@@ -3,6 +3,7 @@
 # Always (null renderer, no GPU):
 #   gx_scenes_null              every scene runs through the front end and command processor
 #   gx_scenes_null_repeat       a second process gives the same GX-side trail
+#   gx_null_golden              E10: the null GX-side trail equals golden_null.txt (pinned aurora only)
 # With MPT_GX_BACKEND=dawn (needs a GPU, lavapipe or Dawn's Null adapter):
 #   gx_scenes_dawn, gx_scenes_dawn_again
 #   gx_null_vs_dawn             G-c: identical __gx and FIFO-stream hashes, frame by frame
@@ -36,6 +37,20 @@ add_test(NAME gx_null_repeatable
           "-DCOLUMNS=gx,stream,bytes" -P "${CMAKE_CURRENT_SOURCE_DIR}/compare_results.cmake")
 set_tests_properties(gx_scenes_null gx_scenes_null_repeat PROPERTIES FIXTURES_SETUP gx_null)
 set_tests_properties(gx_null_repeatable PROPERTIES FIXTURES_REQUIRED gx_null)
+# E10 (ruling E10-GX, docs/phases/phase-1.md section 10): the null run's gx, stream and bytes columns against
+# the committed golden_null.txt, one file for every OS. It pins the GX state and command stream of our own
+# synthetic scenes, so a change that moves both runs the same way still fails here. The golden is valid for
+# the pinned aurora with patches/aurora applied only, so an unpinned checkout does not register it.
+# Regenerate it from `mpt_gx_scenes_null --out DIR` (DIR/results.txt without the img column; see the file's
+# header); that is a determinism change (SR-3 full review tier).
+if(MPT_GX_AURORA_PINNED)
+  add_test(NAME gx_null_golden
+    COMMAND "${CMAKE_COMMAND}" "-DA=${CMAKE_CURRENT_SOURCE_DIR}/golden_null.txt" "-DB=${_out}/null/results.txt"
+            "-DCOLUMNS=gx,stream,bytes" -P "${CMAKE_CURRENT_SOURCE_DIR}/compare_results.cmake")
+  set_tests_properties(gx_null_golden PROPERTIES FIXTURES_REQUIRED gx_null)
+else()
+  message(STATUS "runtimes/gc_wii/gx: aurora is not at the pin, so gx_null_golden is not registered")
+endif()
 
 if(MPT_GX_BACKEND STREQUAL "dawn")
   find_package(PNG REQUIRED)

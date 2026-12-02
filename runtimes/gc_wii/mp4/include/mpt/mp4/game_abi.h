@@ -321,7 +321,10 @@ typedef enum MptMp4PerturbTarget {
   /* Later targets (ADR 0008, "Gate status after the implementation", finding 2). A module from before
    * them refuses them with MPT_MP4_ERR_ARGUMENT. */
   MPT_MP4_PERTURB_ARMEM = 8,     /* the first in-use HuARMalloc ARAM block (middle byte) */
-  MPT_MP4_PERTURB_FREE_ARAM = 9  /* ARAM's last byte when no block holds it: must NOT count */
+  MPT_MP4_PERTURB_FREE_ARAM = 9, /* ARAM's last byte when no block holds it: must NOT count */
+  /* E4 (docs/titles/mp4.md section 20, "GX readback"): a byte of the projection and viewport the game
+   * reads back from the GX front end (GXGetProjectionv, GXGetViewportv). Refused by older modules. */
+  MPT_MP4_PERTURB_GX_READBACK = 10
 } MptMp4PerturbTarget;
 
 /* v1.0 sizes (x86-64). A caller's struct_size must be at least these. */

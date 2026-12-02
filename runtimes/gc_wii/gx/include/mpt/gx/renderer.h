@@ -81,6 +81,19 @@ void set_object_id_counters(const ObjectIdCounters& counters);
 std::span<std::byte> game_visible_state();
 void reset_game_visible_state();
 
+// The part of aurora's GX state that the game reads back (E4; docs/titles/mp4.md section 8): the
+// projection and the viewport in the front end's register shadow (__gx), which GXGetProjectionv and
+// GXGetViewportv return (m427's map.c and m428's player.c call them for 2D placement; the game core
+// only lists them in kerent.c's export table). Every other GXGet call MP4 makes is a pure function of
+// its arguments or of game memory, and the GXRead*Metric performance counters that game/main.c and
+// game/perf.c read always return 0 here (sdk_additions.cpp). The bytes are contiguous in
+// the shadow: projection type (u32), projection (6 x f32), viewport (left, top, width, height, near,
+// far: 6 x f32), 52 bytes, no padding. A title saves them with its state, restores them at load, sets
+// them at boot to what a freshly loaded module holds, and hashes them as typed values. The renderer's
+// own copy (g_gxState) is presentation: the game sets it again before it draws.
+inline constexpr std::size_t kGxReadbackSize = 52;
+std::span<std::byte, kGxReadbackSize> gx_readback();
+
 // Debug hook for the copy-destination trap (ADR 0007 section 5): called by GXCopyTex with each
 // destination and its CPU-side size in bytes. nullptr (the default) turns it off.
 using CopyTexObserver = void (*)(void* dest, uint32_t size);

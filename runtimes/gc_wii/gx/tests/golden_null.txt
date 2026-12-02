@@ -1,0 +1,40 @@
+# gx_null_golden (E10, ruling E10-GX, docs/phases/phase-1.md section 10): the null front end's per-scene,
+# per-frame GX-state hash (gx), FIFO-stream hash (stream) and stream size (bytes) for our own synthetic
+# scenes (scenes.cpp). Hashes of our display lists only: no image, no game data. One file for every OS.
+# Produced by `mpt_gx_scenes_null --out DIR` (Windows, clang-cl, Release, aurora at the pin with
+# patches/aurora applied), keeping only the columns gx_null_golden compares. Source: branch p1-exit-gcwii,
+# GX layer as of commit 218fab2 (unchanged since). Regenerating it is a determinism change (SR-3 full
+# review tier): say in the PR which change moved which rows and why.
+clear_and_quads frame=0 gx=5c8267443c92bd54 stream=f1feb17d3302f8a7 bytes=2069
+clear_and_quads frame=1 gx=5c8267443c92bd54 stream=5136de5941608d2a bytes=679
+clear_and_quads frame=2 gx=5c8267443c92bd54 stream=5136de5941608d2a bytes=679
+tev_swap_konst_s10 frame=0 gx=e54bd27598b2917a stream=03a6cf032dc1f0dc bytes=794
+tev_swap_konst_s10 frame=1 gx=e54bd27598b2917a stream=6de09694234a1286 bytes=794
+tev_swap_konst_s10 frame=2 gx=e54bd27598b2917a stream=6de09694234a1286 bytes=794
+fog frame=0 gx=dc19c43c33d9030b stream=86b532cb9317f80f bytes=776
+fog frame=1 gx=dc19c43c33d9030b stream=86b532cb9317f80f bytes=776
+fog frame=2 gx=dc19c43c33d9030b stream=86b532cb9317f80f bytes=776
+lights_spot_specular frame=0 gx=7b17e96c2322ead0 stream=df87bcb2deef32c8 bytes=58417
+lights_spot_specular frame=1 gx=7b17e96c2322ead0 stream=df87bcb2deef32c8 bytes=58417
+lights_spot_specular frame=2 gx=7b17e96c2322ead0 stream=df87bcb2deef32c8 bytes=58417
+ci8_tlut frame=0 gx=00d320832060eb94 stream=d93c9da4afc51780 bytes=723
+ci8_tlut frame=1 gx=00d320832060eb94 stream=6f2bb15eed4f3f88 bytes=723
+ci8_tlut frame=2 gx=00d320832060eb94 stream=84ad5177e7d6161f bytes=723
+display_list frame=0 gx=eefa751d2d61c47d stream=997d47725da0061b bytes=1263
+display_list frame=1 gx=eefa751d2d61c47d stream=22fab09b686c83ef bytes=1263
+display_list frame=2 gx=eefa751d2d61c47d stream=22fab09b686c83ef bytes=1263
+copy_tex_partial frame=0 gx=ac6b5eaff8bc023b stream=be58d1a6d6ae473c bytes=1219
+copy_tex_partial frame=1 gx=ac6b5eaff8bc023b stream=d697fa90405e0c11 bytes=1219
+copy_tex_partial frame=2 gx=ac6b5eaff8bc023b stream=1681455fa711ddc0 bytes=1219
+indirect_warp_tile frame=0 gx=af07294e15cf288b stream=b4c31f84134be9d8 bytes=941
+indirect_warp_tile frame=1 gx=af07294e15cf288b stream=f68ec59f69331885 bytes=936
+indirect_warp_tile frame=2 gx=af07294e15cf288b stream=9a0c69f211037de7 bytes=936
+ztexture frame=0 gx=be19208d156fb731 stream=59358ac6927785c1 bytes=1185
+ztexture frame=1 gx=be19208d156fb731 stream=d013b659cd856f19 bytes=1180
+ztexture frame=2 gx=be19208d156fb731 stream=27ddcfdc79f7050b bytes=1180
+depth_copy_ztexture frame=0 gx=6751c97308672370 stream=9c2f15706311f30d bytes=1740
+depth_copy_ztexture frame=1 gx=6751c97308672370 stream=ea58b4dac13995c5 bytes=1740
+depth_copy_ztexture frame=2 gx=6751c97308672370 stream=d06d9c7f08ee21e7 bytes=1740
+efb_alpha_not_in_picture frame=0 gx=245b5d0c3711d25a stream=3f629ae306a09d0a bytes=545
+efb_alpha_not_in_picture frame=1 gx=245b5d0c3711d25a stream=3f629ae306a09d0a bytes=545
+efb_alpha_not_in_picture frame=2 gx=245b5d0c3711d25a stream=3f629ae306a09d0a bytes=545

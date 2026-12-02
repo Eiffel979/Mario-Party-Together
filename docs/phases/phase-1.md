@@ -329,12 +329,12 @@ The user answered Q1–Q9 on 2026-10-08 ("go with the architect's recommendation
 |---|---|
 | OS and build | Windows 11 Pro, build 10.0.26200 |
 | CPU (model, cores/threads, base/boost clock) | AMD Ryzen 5 3600, 6 cores / 12 threads, 3.6 / 4.2 GHz |
-| GPU (model, driver version) | AMD Radeon RX 5700, 8 GB (driver: _tbd_) |
-| RAM (size, speed) | 16 GB (speed: _tbd_) |
+| GPU (model, driver version) | AMD Radeon RX 5700, 8 GB (driver 32.0.21045.16010, dated 2026-10-15) |
+| RAM (size, speed) | 16 GB, 2 x 8 GB at 2133 MT/s (configured clock) |
 | Storage holding the cache | 1 TB SSD |
-| Display refresh rate | _tbd_ |
-| MPT build (commit), game-source pins, toolchain version | _tbd_ |
-| Date measured, by | _tbd_ |
+| Display refresh rate | 120 Hz |
+| MPT build (commit), game-source pins, toolchain version | Branch `p1-exit-gcwii` at `6e48fd2` (module with Party Board patches 0001–0041), RelWithDebInfo, `MPT_GX_BACKEND=dawn` (D3D12). Party Board `98ac07f`, MusyX `2a0e01a`, aurora `5143394`. clang-cl 22.1.3 with lld-link and Ninja from Visual Studio 18 Community. |
+| Date measured, by | 2026-12-02, runtime-gc-wii (results in `docs/titles/mp4.md` §23, "E7 measurement") |
 
 ### Decisions after P1-01 (architect, 2026-10-08)
 

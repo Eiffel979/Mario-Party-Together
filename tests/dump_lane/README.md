@@ -33,7 +33,13 @@ Run both before changing MP4's hash manifest, `runtimes/gc_wii/mp4/src/abi.cpp`'
 `module_symbols.cpp`, and record the results in the PR (ADR 0008, `docs/titles/mp4.md` section 20):
 
 1. **Coverage, with the deep hash as the oracle.** `mpt_dump_lane --boot mp4 --frames 10000 --every 1000
-   --perturb --perturb-samples 64`. Every check must print `ok`.
+   --perturb --perturb-samples 64` (the CTest `mp4_hash_perturbation_coverage`). Every check must print
+   `ok`. The 9 fixed targets include the GX readback (projection and viewport).
+   - `mp4_hash_perturbation_seed` and `mp4_hash_perturbation_input` (`dump_lane/hash_perturbation.cmake`)
+     are E4's input half: seed 1 against seed 2 must differ at every checkpoint after frame 0, and A held for
+     the single frame N (N = 150, 997 and 2400; `--press a@N+1`, against the same press after the last
+     frame) must leave the trail equal up to frame N and change it at frame N + 1 (checkpoints every
+     frame, 3,000 frames). Each is two or more lane runs in separate processes.
 2. **Layout independence (the layout probe).** Configure a second host build with
    `-DMPT_MP4_RECIPE_LAYOUT_PROBE=ON` (or `rodata`) and
    `-DMPT_DUMP_LANE_LAYOUT_REFERENCE=<the normal build's mpt_dump_lane>`, then run
@@ -93,6 +99,10 @@ mpt_dump_lane --boot <title> [--frames N] [--every N] [--seed S] [--perturb]
   size; the game's OSReport text goes to the output too. Exit 0 if the runtime is still running
   at the end, 1 if it halted or faulted. It also prints the mean time of a `stateHash()` call,
   which the harness measures; the runtime reads no clock.
+- `--scale N` (1 to 8) and `--widescreen` pass the presentation options to the runtime (E6). They work
+  with `--boot`, `--party` and `--verify-replay`, and must never change a state hash: `--verify-replay`
+  with them still checks every checkpoint against the replay's recorded trail. The renderer is fixed by
+  the build (`MPT_GX_BACKEND`), so null against real is two builds verifying the same replay.
 - `--seed S` sets the session seed (default 1). Two runs with the same seed must print the same
   hashes; that is the M1 determinism check.
 - `--perturb` (MP4) boots with the module's test-only debug hooks and checks the hash coverage
