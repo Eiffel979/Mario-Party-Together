@@ -2,7 +2,7 @@
 
 **Owner:** runtime-n64
 **Strategy:** static recompilation (N64Recomp) of the user's ROM, on the shared N64 `ultra` and `hudson` layers, rendered by RT64. Shared design: `docs/phases/phase-3-feasibility.md`.
-**Status:** feasibility draft, 2026-11-30. Not reviewed by architect. No code.
+**Status:** feasibility draft, 2026-11-30; names and per-title list aligned with ADR 0013 on 2026-12-02. No code.
 **Recommendation:** second N64 title, after MP1 (feasibility note §5).
 
 Written from public repositories through read-only queries between 2026-11-30 and 2026-12-01 (UTC). Nothing from the decomp and nothing from a ROM is copied here.
@@ -27,9 +27,9 @@ The MP2 decomp is the least active of the three (last commit April 2026, 422 `.c
 
 ## 3. Recompilation
 
-Same pipeline as MP1 (`mp1.md` §3): our own symbol map with the decomp as a read-only reference (or locally generated symbols if feasibility note §4 option b is approved), our committed N64Recomp and RSPRecomp configs, hooks in our own C. Overlay count, compression of code segments and required stubs: confirm in the MP2 spike (MP1's code is uncompressed; MP2 is expected to be the same engine generation).
+Same pipeline as MP1 (`mp1.md` §3): our own symbol map derived at import time from facts in the user's ROM (ADR 0013 rule 20; option b is ruled out by U-1), our committed N64Recomp and RSPRecomp configs, hooks in our own C. Overlay count, compression of code segments and required stubs: confirm in the MP2 spike (MP1's code is uncompressed; MP2 is expected to be the same engine generation).
 
-The Hudson scheduler names match MP1's (`HuPrcInit`, `HuPrcChildWatch`, `HuPrcEnd`), so the `hudson` layer should apply with a names header only.
+Prior-art notes suggest MP2's Hudson scheduler entry points (process creation, run loop, sleep, wait for child processes, process end) have the same shape as MP1's, so the `hudson` layer should apply with a per-title header of addresses only. To confirm per title by our own analysis; until then they carry role labels (ADR 0013 rule 18).
 
 ## 4. Title-specific blockers and risks
 
@@ -44,7 +44,7 @@ The Hudson scheduler names match MP1's (`HuPrcInit`, `HuPrcChildWatch`, `HuPrcEn
 
 ## 5. Determinism and save states
 
-As the feasibility note §3. Confirm the RNG seeding and time queries in the spike.
+ADR 0013's determinism and state rules apply (`mp1.md` §5 for MP1's answers). Before N64-M4, this note records the per-title facts ADR 0013 lists under "Still per title": the scheduler entry points, the RNG seeding path (and whether a seed boot hook is needed, rule 3), FCSR use (including `cfc1` reads other than at boot), busy-waits against the quantum, RDRAM size and probes, pak and EEPROM answers, the host-locals scan, AI/VI use, framebuffer and depth reads, and run-time-decoded code. A misfit is an ADR 0013 amendment.
 
 ## 6. Adapter plan (`adapters/mp2/`)
 
