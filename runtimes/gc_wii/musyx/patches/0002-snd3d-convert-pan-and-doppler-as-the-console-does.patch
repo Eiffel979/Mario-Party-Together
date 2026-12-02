@@ -1,0 +1,49 @@
+Apply order 0002 against AxioDL/musyx 86851a3a8d51788d166ea42d137b49526f570400 (CC0-1.0; ADR 0009 section 5).
+snd3d SetFXParameters: convert the volume, pans and doppler to integers as the console does
+Purpose: the dump lane's UBSan run (issue #122) found a NaN pan converted to u8 (clip127's parameter)
+and a negative doppler converted to u32 (this version's clip3FFF parameter). Both are undefined in C,
+and x86-64, ARM64 and the console differ.
+Console behaviour restored: MusyX on the console was built by CodeWarrior, which converts to u8 with
+fctiwz and keeps the low byte (NaN gives 0) and to u32 with __cvt_fp2unsigned (negative and NaN give 0).
+mpt_gc/cw_cast.h (runtimes/gc_wii/sdk) implements both. The volume lines get the same conversion; for
+their in-range values it is the plain cast's result.
+Applied in order by runtimes/gc_wii/musyx/CMakeLists.txt with `git apply`.
+
+diff --git a/src/musyx/runtime/snd3d.c b/src/musyx/runtime/snd3d.c
+index 7c6e875..9cd3331 100644
+--- a/src/musyx/runtime/snd3d.c
++++ b/src/musyx/runtime/snd3d.c
+@@ -3,6 +3,7 @@
+ #include "musyx/hardware.h"
+ #include "musyx/sal.h"
+ #include "musyx/synth.h"
++#include "mpt_gc/cw_cast.h" /* the console's float-to-int conversions (issue #122) */
+ 
+ static u8 s3dCallCnt;
+ static SND_EMITTER *s3dEmitterRoot;
+@@ -629,14 +630,21 @@ static void SetFXParameters(SND_EMITTER *const em, f32 vol, f32 xPan, f32 yPan,
+ 
+   vid = em->vid;
+   if ((em->flags & 0x100000) != 0) {
+-    synthFXSetCtrl(vid, 7, clip127((em->fade * vol) * 127.f));
++    synthFXSetCtrl(vid, 7, clip127((u8)mpt_cw_ftoi((em->fade * vol) * 127.f)));
+   } else {
+-    synthFXSetCtrl(vid, 7, clip127(vol * 127.f));
++    synthFXSetCtrl(vid, 7, clip127((u8)mpt_cw_ftoi(vol * 127.f)));
+   }
+ 
+-  synthFXSetCtrl(vid, 10, clip127((1.f + xPan) * 64.f));
+-  synthFXSetCtrl(vid, 131, clip127((1.f - zPan) * 64.f));
++  /* The pans can be NaN and the doppler negative. clip127 takes a u8 and this version's clip3FFF a u32:
++   * the console converts with fctiwz and keeps the low byte (NaN gives 0), and with __cvt_fp2unsigned
++   * (negative gives 0). A plain C conversion of those values is undefined. */
++  synthFXSetCtrl(vid, 10, clip127((u8)mpt_cw_ftoi((1.f + xPan) * 64.f)));
++  synthFXSetCtrl(vid, 131, clip127((u8)mpt_cw_ftoi((1.f - zPan) * 64.f)));
++#if MUSY_VERSION <= MUSY_VERSION_CHECK(2, 0, 1)
++  synthFXSetCtrl14(vid, 132, clip3FFF(mpt_cw_ftou(doppler * 8192.0f)));
++#else
+   synthFXSetCtrl14(vid, 132, clip3FFF(doppler * 8192.0f));
++#endif
+ 
+ #if MUSY_VERSION >= MUSY_VERSION_CHECK(2, 0, 1)
+   if ((em->flags & 0x180) != 0) {

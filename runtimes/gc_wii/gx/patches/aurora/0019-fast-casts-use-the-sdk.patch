@@ -1,0 +1,39 @@
+Apply order 0019 against encounter/aurora 514339438178ef2bed1b14e5149d90ece0c6e0cc: with MPT_PC (the MP4 game
+module's target macro), the float-to-integer fast casts OSf32tos8/u8/s16/u16 and their __OSf32to* helpers call
+the SDK's functions (runtimes/gc_wii/sdk/src/os.cpp), which have the console's saturating semantics, instead of
+a plain C cast, which is undefined out of range (issue #122, ADR 0008 section 5). Contains code from aurora
+(MIT; see LICENSE-aurora in this folder). Applied in order by runtimes/gc_wii/gx/CMakeLists.txt with `git apply`.
+
+diff --git a/include/dolphin/os/OSFastCast.h b/include/dolphin/os/OSFastCast.h
+index 6c57394..e75d3f8 100644
+--- a/include/dolphin/os/OSFastCast.h
++++ b/include/dolphin/os/OSFastCast.h
+@@ -9,6 +9,20 @@ extern "C" {
+ 
+ static inline void OSInitFastCast(void) {}
+ 
++#ifdef MPT_PC
++/* Mario Party Together: the float-to-integer fast casts are the SDK's (runtimes/gc_wii/sdk, os.cpp),
++ * with the console's saturating semantics (the quantized store clamps to the type's range and
++ * truncates toward zero; NaN gives 0, ADR 0008 section 5). A plain C cast here is undefined out of
++ * range and differs between hosts and from the console (issue #122). */
++void OSf32tos16(const f32* in, s16* out);
++void OSf32tou8(const f32* in, u8* out);
++void OSf32tos8(const f32* in, s8* out);
++void OSf32tou16(const f32* in, u16* out);
++static inline s16 __OSf32tos16(f32 inF) { s16 out; OSf32tos16(&inF, &out); return out; }
++static inline u8 __OSf32tou8(f32 inF) { u8 out; OSf32tou8(&inF, &out); return out; }
++static inline s8 __OSf32tos8(f32 inF) { s8 out; OSf32tos8(&inF, &out); return out; }
++static inline u16 __OSf32tou16(f32 inF) { u16 out; OSf32tou16(&inF, &out); return out; }
++#else
+ static inline s16 __OSf32tos16(f32 inF) { return (s16) inF; }
+ static inline void OSf32tos16(f32 *f, s16 *out) { *out = __OSf32tos16(*f); }
+ 
+@@ -20,6 +34,7 @@ static inline void OSf32tos8(f32 *f, s8 *out) { *out = __OSf32tos8(*f); }
+ 
+ static inline u16 __OSf32tou16(f32 inF) { return (u16) inF; }
+ static inline void OSf32tou16(f32 *f, u16 *out) { *out = __OSf32tou16(*f); }
++#endif
+ 
+ static inline f32 __OSs8tof32(const s8* arg) { return (f32)*arg; }
+ static inline void OSs8tof32(const s8* in, f32* out) { *out = __OSs8tof32(in); }

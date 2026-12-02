@@ -10,6 +10,7 @@
 #include "harness.h"
 #include "mpt/core/rng.h"
 #include "mpt/core/state.h"
+#include "mpt_gc/cw_cast.h"
 #include "mpt_gc/gc_math.h"
 #include "mpt_gc/os.h"
 
@@ -198,6 +199,33 @@ TEST_CASE("fast casts saturate, truncate and map NaN to zero") {
   f32 out = 0;
   OSs16tof32(&in, &out);
   CHECK(out == -1234.0f);
+}
+
+TEST_CASE("plain casts follow CodeWarrior's fctiwz and __cvt_fp2unsigned (issue #122)") {
+  // fctiwz: truncate, saturate to s32, NaN gives 0x80000000; a narrower type keeps the low bits.
+  CHECK(mpt_cw_ftoi(1.9) == 1);
+  CHECK(mpt_cw_ftoi(-1.9) == -1);
+  CHECK(mpt_cw_ftoi(2147483647.5) == INT32_MAX);
+  CHECK(mpt_cw_ftoi(3e9) == INT32_MAX);
+  CHECK(mpt_cw_ftoi(-2147483648.9) == INT32_MIN);
+  CHECK(mpt_cw_ftoi(-3e9) == INT32_MIN);
+  CHECK(mpt_cw_ftoi(NAN) == INT32_MIN);
+  CHECK(mpt_cw_ftoi(INFINITY) == INT32_MAX);
+  CHECK(mpt_cw_ftoi(-INFINITY) == INT32_MIN);
+  CHECK(static_cast<u8>(mpt_cw_ftoi(1424.0f)) == 0x90);       // 1424 = 0x590
+  CHECK(static_cast<u8>(mpt_cw_ftoi(-1.33f)) == 0xFF);        // -1
+  CHECK(static_cast<u16>(mpt_cw_ftoi(-8.0f)) == 0xFFF8);      // -8
+  CHECK(static_cast<u16>(mpt_cw_ftoi(5722200.0f)) == 0x5058); // 0x575058
+  CHECK(static_cast<s16>(mpt_cw_ftoi(NAN)) == 0);
+  // __cvt_fp2unsigned: negative and NaN give 0, from 2^32 on 0xFFFFFFFF, else truncation.
+  CHECK(mpt_cw_ftou(-10.0) == 0u);
+  CHECK(mpt_cw_ftou(-0.0) == 0u);
+  CHECK(mpt_cw_ftou(NAN) == 0u);
+  CHECK(mpt_cw_ftou(10.9) == 10u);
+  CHECK(mpt_cw_ftou(2147483648.0) == 0x80000000u);
+  CHECK(mpt_cw_ftou(4294967295.9) == 0xFFFFFFFFu);
+  CHECK(mpt_cw_ftou(4294967296.0) == 0xFFFFFFFFu);
+  CHECK(mpt_cw_ftou(INFINITY) == 0xFFFFFFFFu);
 }
 
 TEST_CASE("trig is accurate to within 2 ulp of the double reference") {
