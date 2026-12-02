@@ -7,7 +7,15 @@
 #         -P check_e10_coverage.cmake
 #
 # A renamed test or case fails this check on purpose: update the map below in the same change, and
-# keep each E10 item covered.
+# keep each E10 item covered. A mapped test that is DISABLED or WILL_FAIL counts as missing.
+#
+# Known gap (2026-12-01, architect ruling pending): E10 names "GX golden images from our own display
+# lists", and ci.yml checks no GX image against a golden. The GX rows below only show that our display
+# lists run through the null front end and give the same GX-side state and FIFO stream in two processes
+# (gx_scenes_null runs without --check-probes, so it compares nothing by itself). The one golden-image
+# test, gx_dawn_probes, runs on the reference machine and, for information only, on Linux lavapipe in
+# gx-linux-gate.yml. Options: accept that workflow's null-vs-dawn check (G-c) plus the local probes,
+# commit null-run GX/stream hashes as a golden, or add a Windows WARP job. Relabel the rows when ruled.
 foreach(_v CTEST GC_WII_BIN UNIT)
   if(NOT DEFINED ${_v} OR "${${_v}}" STREQUAL "")
     message(FATAL_ERROR "check_e10_coverage.cmake: -D${_v} is required")
@@ -17,8 +25,8 @@ endforeach()
 # E10 item | CTest test | doctest case (empty: the CTest test itself is the check).
 # "unit" is the root CTest test (mpt_unit_tests, -DUNIT); every other test is in the Clang sub-build.
 set(_map
-  "GX golden images from our own display lists|gx_scenes_null|"
-  "GX golden images from our own display lists|gx_null_repeatable|"
+  "GX: our display lists through the null front end (golden images not in ci.yml, ruling pending)|gx_scenes_null|"
+  "GX: our display lists, same GX state and FIFO stream in two processes (not a golden)|gx_null_repeatable|"
   "math-library golden values|gc_sdk_unit|golden: trig outputs"
   "math-library golden values|gc_sdk_unit|golden: pow and double trig outputs"
   "math-library golden values|gc_sdk_unit|fmaf: hard rounding cases"
@@ -54,6 +62,20 @@ if(_n GREATER 0)
   foreach(_i RANGE ${_last})
     string(JSON _name GET "${_json}" tests ${_i} name)
     list(APPEND _tests "${_name}")
+    # A test that never runs (DISABLED) or passes when it fails (WILL_FAIL) covers nothing.
+    string(JSON _np ERROR_VARIABLE _noprops LENGTH "${_json}" tests ${_i} properties)
+    if(NOT _noprops AND _np GREATER 0)
+      math(EXPR _plast "${_np} - 1")
+      foreach(_p RANGE ${_plast})
+        string(JSON _pname GET "${_json}" tests ${_i} properties ${_p} name)
+        if(_pname STREQUAL "DISABLED" OR _pname STREQUAL "WILL_FAIL")
+          string(JSON _pvalue GET "${_json}" tests ${_i} properties ${_p} value)
+          if(_pvalue)
+            set(_void_${_name} "${_pname}")
+          endif()
+        endif()
+      endforeach()
+    endif()
     string(JSON _exe ERROR_VARIABLE _noexe GET "${_json}" tests ${_i} command 0)
     if(NOT _noexe)
       set(_exe_${_name} "${_exe}")
@@ -99,6 +121,10 @@ foreach(_row IN LISTS _map)
     list(APPEND _missing "${_item}: CTest test ${_test} is not registered in ${GC_WII_BIN}")
     continue()
   endif()
+  if(DEFINED _void_${_test})
+    list(APPEND _missing "${_item}: CTest test ${_test} is ${_void_${_test}}")
+    continue()
+  endif()
   if(_case STREQUAL "")
     string(APPEND _report "  ${_item}: ${_test}\n")
     continue()
@@ -116,4 +142,4 @@ if(_missing)
   message(FATAL_ERROR "E10 coverage is incomplete (docs/phases/phase-1.md, E10):\n  ${_m}")
 endif()
 list(LENGTH _map _rows)
-message("E10 coverage: ${_rows} of ${_rows} checks present\n${_report}")
+message("E10 coverage: ${_rows} checks present\n${_report}")
