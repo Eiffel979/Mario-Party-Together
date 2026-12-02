@@ -16,6 +16,11 @@
 # test, gx_dawn_probes, runs on the reference machine and, for information only, on Linux lavapipe in
 # gx-linux-gate.yml. Options: accept that workflow's null-vs-dawn check (G-c) plus the local probes,
 # commit null-run GX/stream hashes as a golden, or add a Windows WARP job. Relabel the rows when ruled.
+# Script mode (-P) sets no policy version, so CMake 3.x leaves IN_LIST (CMP0057), empty list elements
+# (CMP0007) and quoted if() arguments (CMP0054) at their OLD behaviour; CMake 4 forces them NEW. Pin the
+# root project's minimum so both behave alike (ubuntu-24.04 CI runs 3.31, windows-2025 runs 4.x).
+cmake_minimum_required(VERSION 3.25)
+
 foreach(_v CTEST GC_WII_BIN UNIT)
   if(NOT DEFINED ${_v} OR "${${_v}}" STREQUAL "")
     message(FATAL_ERROR "check_e10_coverage.cmake: -D${_v} is required")
