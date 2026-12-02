@@ -4,8 +4,18 @@
 // runtime's own format; SDL resamples to the device (ADR 0003 rule 4: the chunk's
 // sample_rate is authoritative, audio is never paced from the frame rate). Output is
 // presentation only and never feeds back into the session.
+//
+// Underrun events (P1-24 b, for shell --stats): a get callback on SDL's audio thread sees
+// each device pull. A pull the stream could not fill (additional_amount > 0) made the
+// device play silence. One underrun event is one transition into such a deficit while
+// armed. The shell arms output with the first put after open or after a disarm, and
+// disarms it whenever a drain is expected (pause, a loop iteration that does not step,
+// the session ending). Host-side diagnostics only: the counters never reach the session.
 
+#include <atomic>
+#include <cstddef>
 #include <cstdint>
+#include <vector>
 
 #include <SDL3/SDL_audio.h>
 
@@ -22,20 +32,46 @@ class AudioOut {
 
   // Queues one frame's samples. Opens the device on first use and follows format
   // changes. If more than kMaxQueuedMs is already queued (the host fell behind or the
-  // device is slow), the chunk is dropped to keep latency bounded.
+  // device is slow), the chunk is dropped to keep latency bounded and counted in drops().
+  // A chunk that is queued arms underrun counting.
   void push(const AudioChunk& chunk);
 
-  // Stops output and drops what is queued (pause, stop).
+  // Stops output and drops what is queued (pause, stop). Disarms underrun counting.
   void pause();
   void resume();
 
+  // A drain is expected from here on (nothing will be put): stop counting underruns
+  // until the next put.
+  void disarm() { armed_.store(false, std::memory_order_relaxed); }
+
+  // False until a device is open (no audio was ever pushed, or no device could be
+  // opened): the counts below mean nothing then.
+  bool available() const { return stream_ != nullptr; }
+  std::uint64_t underrun_events() const { return underruns_.load(std::memory_order_relaxed); }
+  std::uint64_t drops() const { return drops_; }
+
   static constexpr std::uint32_t kMaxQueuedMs = 150;
+  // Silence queued ahead of the first chunk after open, resume or a drain.
+  static constexpr std::uint32_t kPrebufferMs = 50;
 
  private:
+  static void SDLCALL on_get(void* userdata, SDL_AudioStream* stream, int additional_amount, int total_amount);
+  void arm();
+
   SDL_AudioStream* stream_ = nullptr;
   std::uint32_t rate_ = 0;
   std::uint8_t channels_ = 0;
   bool failed_ = false;
+  std::uint64_t drops_ = 0;  // main thread only
+  std::vector<std::byte> silence_;  // the pre-buffer's zeros (S16 silence is 0)
+
+  // Shared with the audio thread.
+  std::atomic<bool> armed_{false};
+  std::atomic<std::uint64_t> arm_epoch_{0};  // bumped by each arm, so the callback sees a re-arm
+  std::atomic<std::uint64_t> underruns_{0};
+  // Audio thread only (the callback's own state, never the session's).
+  std::uint64_t seen_epoch_ = 0;
+  bool in_deficit_ = false;
 };
 
 }  // namespace mpt::shell
