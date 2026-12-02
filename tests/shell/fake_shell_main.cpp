@@ -143,7 +143,8 @@ bool take_test_driver_flags(int& argc, char** argv, TestDriverFlags& flags) {
 
 namespace {
 
-// mpt_shell_fake_unlock's stand-in for the launcher (ADR 0008, "Test-only unlock-all\n// sessions"): it starts the fake party through IShellCommands::requestStart, as the real
+// mpt_shell_fake_unlock's stand-in for the launcher (ADR 0008, "Test-only unlock-all
+// sessions"): it starts the fake party through IShellCommands::requestStart, as the real
 // launcher does, stops it once the party is finished, prints what SessionStatus says and
 // quits. The shell creates it only for a windowed run (not --headless), so --title runs of
 // the same executable never see it. It never takes focus, so the session steps.

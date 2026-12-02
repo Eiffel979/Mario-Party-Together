@@ -81,8 +81,12 @@ TEST_CASE("frame_stats: over one period, exactly at and 1 ns past") {
   CHECK(FrameStats::over_period(16'683'334, kNtsc));
   // Never a rounded 16.68 ms.
   CHECK_FALSE(FrameStats::over_period(16'680'001, kNtsc));
-  // Clamp to 2^40 ns.
+  // Clamp to 2^40 ns. Without it, this ns times 60000 wraps to a value below the period.
   CHECK(FrameStats::over_period(std::numeric_limits<std::uint64_t>::max(), kNtsc));
+  CHECK(FrameStats::over_period(std::numeric_limits<std::uint64_t>::max() / 60000 + 1, kNtsc));
+  // The multiply is used below a 2^24 numerator only: 2^40 * 2^24 would wrap to 0.
+  CHECK(FrameStats::over_period(std::numeric_limits<std::uint64_t>::max(), FrameRate{(1u << 24) - 1, 1000}));
+  CHECK(FrameStats::over_period(std::numeric_limits<std::uint64_t>::max(), FrameRate{1u << 24, 1000}));
   // An invalid rate counts as 60 Hz (as FramePacer).
   CHECK_FALSE(FrameStats::over_period(16'666'666, FrameRate{0, 1}));
   CHECK(FrameStats::over_period(16'666'667, FrameRate{60, 0}));
