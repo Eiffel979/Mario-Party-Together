@@ -39,6 +39,24 @@ endif()
 
 add_test(NAME unit COMMAND mpt_unit_tests)
 
+# E10 (docs/phases/phase-1.md section 4): every synthetic SDK-layer test E10 names is registered and
+# still has its doctest case. With a non-Clang root they run in the Clang sub-build (one root test,
+# gc_wii_sdk); with a Clang root they are root tests. support/check_e10_coverage.cmake holds the map.
+# Registered for the E10 configuration only (CI's: GX and MusyX required), so a local build without
+# them is not failed for tests it cannot build.
+if(NOT (MPT_REQUIRE_GX AND MPT_REQUIRE_MUSYX))
+  # no E10 check
+elseif(TARGET mpt_gc_wii_clang)
+  set(_mpt_e10_dir "${PROJECT_BINARY_DIR}/runtimes/gc_wii/clang")
+elseif(TARGET mpt_gc_sdk_tests)
+  set(_mpt_e10_dir "${PROJECT_BINARY_DIR}")
+endif()
+if(DEFINED _mpt_e10_dir)
+  add_test(NAME e10_synthetic_coverage
+    COMMAND ${CMAKE_COMMAND} "-DCTEST=${CMAKE_CTEST_COMMAND}" "-DGC_WII_BIN=${_mpt_e10_dir}"
+            "-DUNIT=$<TARGET_FILE:mpt_unit_tests>" -P "${CMAKE_CURRENT_SOURCE_DIR}/support/check_e10_coverage.cmake")
+endif()
+
 # Runtime conformance suite (P1-20c) against FakeRuntime and FakeAdapter, plus self-tests
 # that every check catches the bug it is meant to catch. Mp4Runtime reuses the same
 # checks on the dump lane (P1-16, P1-20d).
@@ -123,6 +141,19 @@ endif()
 mpt_set_warnings(mpt_dump_lane)
 add_test(NAME dump_lane_replays COMMAND mpt_dump_lane)
 set_tests_properties(dump_lane_replays PROPERTIES LABELS dump SKIP_RETURN_CODE 77)
+# E11's dump-gated end-to-end import (dump_lane/import_e2e.cpp): identify the MP4 dump by hash, build it
+# into a fresh temp user folder, reuse the cache, rebuild after a recipe version change, and refuse a
+# corrupted copy. Everything it writes is in one temp folder it deletes. Two full module builds; skipped
+# (77) without MPT_DUMP_DIR or an MP4 dump.
+add_executable(mpt_import_e2e dump_lane/import_e2e.cpp dump_lane/path_guard.h dump_lane/real_titles.h)
+target_link_libraries(mpt_import_e2e PRIVATE mpt::core mpt::asset_import mpt::shell_core)
+target_compile_definitions(mpt_import_e2e PRIVATE
+  MPT_REPO_ROOT="${PROJECT_SOURCE_DIR}"
+  MPT_KNOWN_DUMPS_JSON="${MPT_KNOWN_DUMPS_JSON}")
+mpt_generate_title_registration(mpt_import_e2e)  # links every registered title, with its recipe
+mpt_set_warnings(mpt_import_e2e)
+add_test(NAME dump_lane_import_e2e COMMAND mpt_import_e2e)
+set_tests_properties(dump_lane_import_e2e PROPERTIES LABELS dump SKIP_RETURN_CODE 77 TIMEOUT 7200)
 # A fresh MP4 runtime on the kept module after runtimes that link many RELs must match the first one
 # from its boot-time hash on (--reboot-dirty, docs/titles/mp4.md section 11). About a minute; skipped
 # (77) without MPT_DUMP_DIR.

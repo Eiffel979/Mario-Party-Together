@@ -13,7 +13,7 @@ This note was written by reading the community decomp and its PC-port fork in pl
 
 | Repository | Role | Latest commit seen (2026-10-08) | License |
 |---|---|---|---|
-| `https://github.com/mariopartyrd/marioparty4` | Matching decomp (the reference) | `main` = `147b165a83187ac9e6cfdc3bf52f2e73437b1ffd` (2026-06-04, "Backport mp5 macros") | **None on `main`.** A CC0 1.0 license is proposed in open PR #663 (branch `license-change`, `db93f095a90dcc2e5fc27e1a66e313e752a3a06d`, 2026-09-24), not merged. |
+| `https://github.com/mariopartyrd/marioparty4` | Matching decomp (the reference) | `main` = `147b165a83187ac9e6cfdc3bf52f2e73437b1ffd` (2026-06-04, "Backport mp5 macros") | **CC0 1.0** since PR #663 merged on 2026-10-15 (merge commit `5b01c79b4910525e3fc5aa312eddd6d014e7f337`). The `main` commit above predates it and has no license. R11 closed 2026-12-01 (ADR 0009, amendment "R11 closed"). |
 | `https://github.com/mariopartyrd/partyboard` | Upstream's own PC port ("Party Board"). Same organisation, game sources forked from the decomp. | `main` = `98ac07fd1e8f7ab938bbb6fe75789fad99419010` (2026-09-29) | **CC0 1.0** (`LICENSE` at the root) |
 | `https://github.com/AxioDL/musyx` | MusyX sound-library decomp (submodule `extern/musyx` of both repos) | **We pin `86851a3a8d51788d166ea42d137b49526f570400`** (upstream `main`, tree `7177c167f5a5b1e5f63ab927e44d412982f96588`, ADR 0009 amendment after P1-13b). Party Board's gitlink stays `2a0e01aeff0d06a9ee9e12966c435cb75144af9e`; the lock records the override. | CC0 1.0 at our pin (checked in its `LICENSE`). `2a0e01a` is MIT; CC0 starts at `8cb588d`. |
 | `https://github.com/encounter/aurora` | GameCube/Wii source-level compatibility layer used by Party Board. **Adopted after S1: its GX front end, Dawn renderer, MTX and headers, without `aurora_core`** (ADR 0007 §6, ADR 0009 §1). | Party Board pins `514339438178ef2bed1b14e5149d90ece0c6e0cc`. Upstream HEAD on 2026-10-08 is `50e5be30ec12cc72768bc564bc016b55e82be868`, 132 commits later. | MIT |
@@ -33,8 +33,8 @@ The decomp also has branches `port` (now a stub whose README points to the Party
 
 ## 2. License status
 
-- `marioparty4` `main`: **no license file anywhere** (verified in the local copy and on GitHub, where `license: null`). By default that means all rights are reserved by the contributors. Reading it is fine. Building and distributing anything derived from it is not covered until a license lands.
-- Upstream intends to use CC0: a maintainer opened PR #663 on 2026-09-24. It has no review comments yet.
+- `marioparty4` at `147b165` (seen 2026-10-08): **no license file anywhere** (verified then in the local copy and on GitHub, where `license` was `null`). At that commit all rights were reserved by the contributors, so reading it was fine but building and distributing anything derived from it was not covered. The CC0 license landed later (PR #663, next bullet).
+- Upstream adopted CC0: PR #663, opened 2026-09-24, merged 2026-10-15 (`5b01c79b4910525e3fc5aa312eddd6d014e7f337`). `marioparty4` is still a read-only reference, not a build input (ADR 0009 D2); it is now a licensed fallback.
 - `partyboard` is CC0 1.0 today. It contains the same game sources (adapted for PC), so it is the only MP4 game-source tree with a clear license right now.
 - musyx is CC0 at our pin `86851a3` (MIT before `8cb588d`, including Party Board's `2a0e01a`). aurora is MIT. All are compatible with this project.
 - CC0 only covers the contributors' own rights. It does not touch Nintendo's rights in the game itself. That is why ADR 0001/0009 still apply: no game data in the repo, and the build depends on the user's dump.

@@ -39,6 +39,16 @@ bool is_transient_rename_error(const std::error_code& ec);
 // POSIX, a single rename. Leaves ec clear on success, or set to the last error.
 void rename_with_retry(const std::filesystem::path& from, const std::filesystem::path& to, std::error_code& ec);
 
+// On Windows, `path` made absolute with the extended-length prefix (\\?\C:\..., or \\?\UNC\server\...
+// for a share), so Win32 calls accept it past MAX_PATH (260 characters) without the process opting in
+// to long paths. Already-prefixed paths, and every path on POSIX, come back unchanged.
+std::filesystem::path extended_length_path(const std::filesystem::path& path);
+
+// std::filesystem::remove_all, then, on Windows, if that failed, once more on extended_length_path(path):
+// a build can leave paths longer than MAX_PATH that the plain call cannot delete. Leaves ec clear on
+// success, or set to the last error.
+void remove_all_long_paths(const std::filesystem::path& path, std::error_code& ec);
+
 // The retry loop itself, on every platform, with the rename and the sleep injectable so
 // tests can simulate a scanner holding a file without depending on its timing.
 using RenameFunction =

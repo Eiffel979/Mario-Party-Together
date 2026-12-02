@@ -36,6 +36,31 @@ void rename_with_retry(const fs::path& from, const fs::path& to, std::error_code
   }
 }
 
+fs::path extended_length_path(const fs::path& path) {
+#ifdef _WIN32
+  std::error_code ec;
+  const fs::path absolute = fs::absolute(path, ec);
+  if (ec) return path;
+  const std::wstring text = absolute.lexically_normal().make_preferred().native();
+  if (text.starts_with(L"\\\\?\\")) return absolute;
+  if (text.starts_with(L"\\\\")) return fs::path(L"\\\\?\\UNC\\" + text.substr(2));
+  return fs::path(L"\\\\?\\" + text);
+#else
+  return path;
+#endif
+}
+
+void remove_all_long_paths(const fs::path& path, std::error_code& ec) {
+  ec.clear();
+  fs::remove_all(path, ec);
+#ifdef _WIN32
+  if (ec) {
+    ec.clear();
+    fs::remove_all(extended_length_path(path), ec);
+  }
+#endif
+}
+
 void rename_with_retry(const fs::path& from, const fs::path& to, std::error_code& ec) {
 #ifdef _WIN32
   rename_with_retry(

@@ -82,18 +82,25 @@ std::string source_states(const BuildContext& context) {
 
 constexpr const char* kBuildIdFile = "mp4_game_build_id.txt";  // the module build's id manifest
 
+// The refusals that need nothing built: a module of this recipe loaded in this process stays loaded
+// (RecipeConfig::module_in_use), so building it again would replace a file in use under a running
+// process; and only kGameVersion is supported. Asked by Mp4Recipe::check_before_build before asset-import
+// extracts the disc (issue #116), and again by ConfigureStep before anything is written.
+Result refuse_build(const RecipeConfig& config, const std::string& game_version) {
+  if (const std::string loaded = config.module_in_use ? config.module_in_use() : std::string(); !loaded.empty())
+    return Result::failure("MP4 game module " + loaded + " is loaded in this process, so MP4 cannot be built "
+                           "again now. Restart Mario Party Together and try again.");
+  if (game_version != kGameVersion)
+    return Result::failure("this build supports " + std::string(kGameVersion) + " only, not " + game_version);
+  return Result::success();
+}
+
 class ConfigureStep final : public BuildStep {
  public:
   explicit ConfigureStep(RecipeConfig config) : config_(std::move(config)) {}
   std::string name() const override { return "Configuring the game module"; }
   Result run(BuildContext& context) override {
-    // A module of this recipe loaded in this process stays loaded (RecipeConfig::module_in_use): building
-    // it again would replace a file in use under a running process. Refused before anything is written.
-    if (const std::string loaded = config_.module_in_use ? config_.module_in_use() : std::string(); !loaded.empty())
-      return Result::failure("MP4 game module " + loaded + " is loaded in this process, so MP4 cannot be built "
-                             "again now. Restart Mario Party Together and try again.");
-    if (context.game_version != kGameVersion)
-      return Result::failure("this build supports " + std::string(kGameVersion) + " only, not " + context.game_version);
+    if (Result r = refuse_build(config_, context.game_version); !r) return r;  // before anything is written
     Tools tools;
     if (Result r = findTools(config_, tools); !r) return r;
     std::vector<std::string> argv = {
@@ -204,6 +211,10 @@ class Mp4Recipe final : public asset_import::BuildRecipe {
     if (!parse_clang_version(r.output, info))
       return Result::failure(std::string(kClangC) + " did not report a Clang version and target.");
     return Result::success();
+  }
+  // On a cache miss, before asset-import extracts the disc (issue #116).
+  Result check_before_build(const BuildContext& context) const override {
+    return refuse_build(config_, context.game_version);
   }
   std::vector<std::unique_ptr<BuildStep>> steps() const override {
     std::vector<std::unique_ptr<BuildStep>> out;
