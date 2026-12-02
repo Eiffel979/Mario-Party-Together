@@ -113,3 +113,26 @@ ADR 0008 sets the determinism and state model for decomp ports. Most of its reas
 7. The AI buffer-duration formula and the VI current-line formula (rule 7) against each title's audio and VI polling; whether any title polls them in a way the formulas do not cover.
 8. Whether any title seeds its RNG from `osGetTime` rather than `Count` (rule 3).
 9. NaN results in FPRs or RDRAM in practice (rule 11), before any non-x86-64 target.
+
+## Proposed amendment from S-N1 (runtime-n64, 2026-12-01): for architect, not yet accepted
+
+This note does not change the status above. It answers "Open until S-N1" for MP1. MP2 and MP3 are still to do. Evidence is in `docs/titles/mp1.md` §10.
+
+1. **FCSR (rule 10):** N64Recomp's mechanism is case (b): `ctc1` calls `fesetround` with the rounding bits only. MP1 never uses it beyond one boot-time write of round-to-nearest (0x01000800), and its output has no rounding-mode-dependent conversions. Proposed text: "(b) by mechanism. The runtime's `set_cop1_cs` records FCSR in the coroutine's MIPS context and faults (ADR 0011) on any rounding mode other than nearest. The host mode stays at its default." "Not modelled" refers only to host FP behaviour: the host does not flush denormals (FS) or trap (enable bits). The stored FCSR value, with all bits, still goes into the coroutine's MIPS context, `SaveState` and the hash, as rule 10 requires.
+2. **Quantum (rule 5):** MP1 has no game-code busy-wait on Count or `osGetTime`. Keep **469**. Rule 5 wording: N64Recomp refuses `mfc0 Count`, so the only Count reads are in the replaced `osGetCount`. Drop "or an inlined `mfc0 Count` that N64Recomp emits as a helper call", or keep it as a guard for other titles. Add: replaced libultra functions keep their game-visible waits (MP1's `osContInit` waits until 500 ms after boot).
+3. **Framebuffer reads and RDRAM size (rules 7, 8):** RDRAM is **4 MiB**. The only RDRAM size probe is on the 64DD path. One CPU framebuffer read is confirmed (an overlay copies framebuffer 0 into an image); the audit is not complete. MP1's framebuffers are CPU-cleared, so rule 12 keeps them in the hash.
+   - **Add to rule 7's fixed answers:** "64DD: absent". MP1 probes for the drive on its normal boot path.
+   - **Add:** EEPROM 4 Kbit; Controller Pak and Rumble Pak "not inserted" unless a per-session constant says otherwise.
+4. **RNG seeding (rules 3 and 8):**
+   - MP1's main RNG has a ROM initial value and is never seeded from Count or `osGetTime`. The epoch reaches five overlays only.
+   - Rule 3's assumption ("the games are expected to seed from Count") does not hold for MP1.
+   - Proposed: allow an mp1 boot hook that writes a seed-derived value into the main RNG state before first use, recorded in `mp1.md` (needs architect agreement, as rule 3 says).
+   - Without it, N64-M1 criterion 4's seed check moves to the first overlay seed.
+   - No `osGetTime` seeding was found (open item 8).
+5. **Instruction set:** N64Recomp output and RT64 need nothing above SSE2 (RT64 has only compiler-emitted `tzcnt`).
+6. **Host locals (rule 11, option α):**
+   - HI, LO and the FP condition bit are host locals in generated code, but MP1 never keeps them live across a call. No MIPS-visible value lives only in a host local across a switching call.
+   - α still needs resume entries per call site in generated code, because the resume points exist only on the host stack. Rule 17's α description should say so. S-N2 should treat it as a generator change.
+7. **AI/VI (rule 7):** no MP1 game code reads the VI current line. The audio manager reads `osAiGetLength` once per audio frame to size the next frame, which the formula covers. Add: `f` is computed exactly as libultra's `osAiSetFrequency` computes it (VI clock and integer DAC rate).
+8. **NaN (rule 11):** MP1 enables the invalid-operation trap, so correct runs should produce no invalid-op NaNs. Confirm empirically with a Debug dump-lane build (N64Recomp's `NAN_CHECK` asserts). Keep "x86-64-only" until then.
+9. **New:** code that the game decodes at run time (self-modifying code) is not recompiled. MP1 has one such island, reachable only with a 64DD. Proposed rule: such code is stubbed to an ADR 0011 fault, never decoded by our tools.
