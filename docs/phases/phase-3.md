@@ -1,6 +1,6 @@
 # Phase 3 plan: the N64 trilogy (MP1, MP2, MP3)
 
-**Status:** Approved by the user, 2026-12-01 (U-0, §10). Gate G3a (S-N1 may start) is met; gate G3b (N64 runtime code) follows ADR 0013's acceptance (§6).
+**Status:** Approved by the user, 2026-12-01 (U-0, §10). Gate G3a (S-N1 may start) is met. S-N1 is done for MP1 (PR #125, `docs/titles/mp1.md` §10). Gate G3b (N64 runtime code) follows ADR 0013's acceptance, which is ready for its full-tier review (§6).
 **Author:** architect, 2026-12-01. Adopts runtime-n64's research: `docs/phases/phase-3-feasibility.md` and `docs/titles/mp1.md`, `mp2.md`, `mp3.md` (merged in PR #118).
 **Baseline:** `main` at `98162bb`.
 **Parallel track (SR-1):** Phase 3 runs alongside the close of Phase 1 and alongside Phase 2. Everything up to milestone N64-M5 depends only on Phase 1's contracts and on our own work. Only these wait for Phase 2 (§2, §4, §6): online play (X1), desync recovery (the recovery half of X4), the Phase 2 save-state ADR (X10's last sentence), and the ruleset schema (X7, P3-17).
@@ -33,6 +33,7 @@ From `docs/PLAN.md` §7:
 
 ## 2. Starting point (2026-12-01)
 
+- **S-N1 done for MP1 (2026-12-01, PR #125).** Option (c) carries N64Recomp over the whole ROM with no Linux toolchain; Clang builds one module; every ADR 0013 open item has an MP1 answer. architect's rulings on it are folded into ADR 0013 (§10, "Rulings on S-N1").
 - **Research done.** runtime-n64's feasibility note and three title notes are merged (PR #118). **Architect accepts them as the Phase 3 gate** (`docs/PLAN.md` §7) with the rulings in this plan. No N64 code exists.
 - **Dumps.** The user owns MP1, MP2 and MP3 (USA) `.z64` dumps. Their location is known to the coordinator and is never written into committed files (Phase 1 plan §10, "Local dump locations": tools use `MPT_DUMP_DIR`). runtime-n64 never reads the dumps itself; the dump lane and asset-import do.
 - **License.** The project is GPL-3.0 (ADR 0012). `N64ModernRuntime` and the `n64hub` ports may be adapted, within ADR 0013's determinism rules.
@@ -51,7 +52,7 @@ asset-import (user's machine)                          repo (committed, ours)
 
 shell ─▶ Mp1Runtime : ITitleRuntime ─▶ game module (fixed base)
                                          ├─ recompiled game code (RDRAM at console addresses)
-                                         ├─ runtimes/n64/hudson   (HuPrc* on coroutines)
+                                         ├─ runtimes/n64/hudson   (Hudson processes on coroutines)
                                          ├─ runtimes/n64/ultra    (threads, messages, VI, timers, PI/SI, EEPROM, SP tasks, virtual time)
                                          └─ runtimes/common/coro  (shared context switch + clock floor, P3-02)
       ─▶ presenter ◀─ RT64 (reads RDRAM display lists, never writes RDRAM) | null renderer
@@ -92,7 +93,7 @@ One owner each. "Test" says how the item is accepted.
 | # | Item | Contract | Depends on | Test |
 |---|---|---|---|---|
 | P3-01 | ADR 0012 (license, Accepted) and ADR 0013 (N64 determinism and state, Proposed). Move 0013 to Accepted after S-N1; add the `runtimes/common/` row to PLAN §6. | ADR format | S-N1 | qa docs review |
-| P3-21 | N64 toolchain and local-build ADR (the ADR 0009 analogue): pins of N64Recomp, RSPRecomp, RT64, the recipe, the build fingerprint and the symbol-map rule. Written from S-N1's results. | ADR 0001, 0009, 0012 | S-N1, P3-03 | qa docs review |
+| P3-21 | N64 toolchain and local-build ADR (the ADR 0009 analogue): pins of N64Recomp, RSPRecomp, RT64 (with its DXC DLLs), the recipe, the build fingerprint and the symbol-map rule. **Basis (S-N1, ADR 0013 rules 18–20):** symbols are derived at import time on the user's machine by our own Python derivation script from ROM facts (header entry point and entry code, main text end, the game's overlay table address and count, opaque ranges under rule 19). Committed: the script, its per-title constants, the ignore/replace list (replaced libultra functions under their public API names, rule 18) and the hook names and addresses. Never committed: the generated symbol file, N64Recomp output, the module. The script never decodes a rule 19 range. The build fingerprint covers the script, its constants and the seed boot hook. | ADR 0001, 0009, 0012, 0013 | S-N1 (done), P3-03 | qa docs review |
 | P3-22 | Rulings for Phase 2 interplay: apply the Phase 2 save-state ADR to N64 (ADR 0013 rule 17), with S-N2's result as input. | ADR 0008 §10, 0013 | Phase 2 ADR, S-N2 | ADR amendment |
 
 ### runtime-gc-wii (`runtimes/gc_wii/`, `runtimes/common/`)
@@ -106,11 +107,11 @@ One owner each. "Test" says how the item is accepted.
 | S-N1 | **Spike** (§6.1). Local only; commits configs and notes, nothing ROM-derived. | ADR 0001, 0012 §3, option (c) | G3a | Answers in `mp1.md` and ADR 0013's open list |
 | P3-03 | Pin N64Recomp, RSPRecomp and RT64 (and RT64's submodules) in `runtimes/n64/mp1/n64.lock` with SPDX licenses (MP2 and MP3 carry the same pins in their own locks). | ADR 0012 §2 | S-N1 | qa review; X12 |
 | P3-04 | `runtimes/n64/ultra/` minimum: threads as coroutines, message queues, VI per `stepFrame`, PI DMA, virtual time (ADR 0013 rules 3–6), SI with a released pad, EEPROM on a host image, SP task dispatch with a null renderer, fixed hardware answers. | ADR 0013 rules 1–7 | G3b | Synthetic public-CI tests: priority scheduling, `R_n` exactness over 10^6 frames, quantum, timer ordering, PI/SI/EEPROM completion |
-| P3-05 | `runtimes/n64/hudson/`: `HuPrc*` on coroutines, names header per title, jmp_buf register seeding. | ADR 0013 rule 1 | P3-04 | Synthetic tests of process create/sleep/wait/end ordering |
-| P3-06 | `Mp1Runtime` reaches the title screen headless (N64-M1). | `ITitleRuntime` v1, ADR 0011 | P3-04, P3-05, P3-14 | §6.2 |
+| P3-05 | `runtimes/n64/hudson/`: Hudson processes on coroutines, names header per title, jmp_buf register seeding. **Precondition:** MP1's fifth scheduler entry point (process creation) is located and recorded in `mp1.md` §8 (S-N1 found four of five). | ADR 0013 rules 1, 18 | P3-04 | Synthetic tests of process create/sleep/wait/end ordering |
+| P3-06 | `Mp1Runtime` reaches the title screen headless (N64-M1), including the MP1 seed boot hook (ADR 0013 rule 3) and the rule 19 fault stub for the 64DD island. | `ITitleRuntime` v1, ADR 0011, ADR 0013 rules 3, 19 | P3-04, P3-05, P3-14 | §6.2 |
 | P3-07 | RT64 behind the presenter: offscreen render to `FrameOutput::gpu_texture`, `cpu_rgba8` readback first if simpler; RDRAM write-back off. Includes spike S-N3 (RT64 and Dawn in one process). | ADR 0013 rule 8; presenter contract | P3-06 | X5 matrix; title screen presented in the shell |
 | P3-08 | N64-M2 for MP1: menus by input, full 4-seat party on one board, audio (RSPRecomp'd microcode), in-process save states. | ADR 0013 rules 7, 15, 16 | P3-06, P3-15 | X2 and X4 (in-process) for MP1 |
-| P3-09 | `adapters/mp1` (N64-M3): catalog with stable IDs, `readParty` by value from RDRAM, hooks for starting coins, star cost, turn count and minigame pool; hook rows in `mp1.md` §8. | `ITitleAdapter` v1; option (c) | P3-08 | Dump-gated hook tests; X7 for MP1 |
+| P3-09 | `adapters/mp1` (N64-M3): the overlay 002 screen-capture decision (ADR 0013 rule 8: presentation-only substitution unless the game reads the pixels); catalog with stable IDs, `readParty` by value from RDRAM, hooks for starting coins, star cost, turn count and minigame pool; hook rows in `mp1.md` §8. | `ITitleAdapter` v1; option (c) | P3-08 | Dump-gated hook tests; X7 for MP1 |
 | P3-10 | MP2 runtime and adapter on the shared layers (N64-M4). | as P3-06–P3-09 | P3-09 | X2–X8 for MP2 |
 | P3-11 | MP3 runtime and adapter, Battle Royale (N64-M5). | as above | P3-10 | X2–X8 for MP3 |
 | P3-12 (S-N2) | **Spike:** checkpoint-at-wait save states (ADR 0013 rule 17 α): load a state into a fresh process without transferring host stacks. Input to the Phase 2 ADR. | ADR 0013 rule 17 | P3-08 | A report and a dump-lane run: fresh-process load matches an uninterrupted run, or the reason it cannot |
@@ -158,7 +159,7 @@ P3-13, P3-18 start now                                                    Phase 
 ```
 
 - **G3a (met 2026-12-01):** feasibility notes accepted; S-N1 may run, locally, committing configs and notes only.
-- **G3b:** ADR 0013 Accepted after S-N1. N64 runtime code (P3-04 on) starts then.
+- **G3b:** ADR 0013 Accepted after S-N1. N64 runtime code (P3-04 on) starts then. S-N1 is done for MP1 and ADR 0013 is ready for acceptance review (full tier, 2026-12-01).
 - P3-13 (ROM verification) and P3-18 (compliance rules) depend on nothing and start now, in parallel with Phase 1 and Phase 2 work.
 - Phase 2 items are consumed, not waited for, until N64-M6.
 
@@ -174,12 +175,18 @@ Questions it must answer, each recorded in `mp1.md` or ADR 0013:
 
 Done when: the questions are answered in writing, nothing ROM-derived is committed, and architect has accepted ADR 0013 or amended it.
 
+**Done for MP1, 2026-12-01** (PR #125, `docs/titles/mp1.md` §10). All seven questions are answered. architect has ruled on the proposed amendment and folded it into ADR 0013, which awaits its full-tier acceptance review. MP2 and MP3 answer the same per-title questions (ADR 0013, "Still per title") before N64-M4 and N64-M5.
+
 ### 6.2 First milestone N64-M1: MP1 boots to the title screen behind `ITitleRuntime`
-Developer-only build, USA ROM only, Windows first. Accepted when all of these hold:
+Developer-only build, USA ROM only, Windows first.
+
+**Preconditions (from S-N1):** ADR 0013 Accepted (G3b); MP1's fifth Hudson scheduler entry point (process creation) located and recorded in `mp1.md` §8, because the coroutine scheduler cannot start processes without it; the libultra replacement list (about 60–80 entry points, identified by shape under ADR 0013 rule 18) recorded in `mp1.md` §8.
+
+Accepted when all of these hold:
 1. asset-import builds the MP1 game module from the user's ROM with the pinned tools and committed configs (P3-14); a second import with unchanged inputs does not rebuild.
 2. `Mp1Runtime` passes the conformance suite (ADR 0011 status included).
 3. Headless with the null renderer, it reaches the title screen; the frame at which it does is recorded in `mp1.md`.
-4. Two headless runs in separate processes with the same seed and an all-released input replay give the same `stateHash()` trail over at least 3,600 fields. A different seed changes more than the clock: the RDRAM part of the deep hash differs by the last checkpoint (the game has read `Count` and seeded its RNG). If S-N1 shows MP1 does not consume the seed before the title screen, the check moves to the first frame where it does, recorded in `mp1.md`.
+4. Two headless runs in separate processes with the same seed and an all-released input replay give the same `stateHash()` trail over at least 3,600 fields. A different seed changes more than the clock: by the last checkpoint, the RDRAM part of the deep hash differs **in a block other than the one holding the main RNG state word** (the seed boot hook, ADR 0013 rule 3, writes that word at boot, so a difference there alone proves nothing). That shows the game has drawn from the seeded RNG and stored a result. In addition, in both runs the RNG state word at that checkpoint differs from the value the hook wrote, which shows the RNG itself advanced (a store derived only from `Count` would pass the first test alone). If MP1 draws nothing before the title screen, the check runs at the first frame where it does, recorded in `mp1.md`. *Amended 2026-12-01 (architect, S-N1 ruling):* was "the game has read `Count` and seeded its RNG"; MP1's main RNG is not seeded from `Count`.
 5. The synthetic `ultra` and `hudson` tests pass in public CI on Windows and Linux (they need no ROM).
 6. RT64 presents the title screen in the shell (P3-07 may land just after M1 if S-N3 needs more time; the null-renderer trail must equal the RT64 trail when it does).
 
@@ -190,7 +197,7 @@ Later milestones: **N64-M2** (MP1 local party, audio, in-process save states), *
 | ADR | Subject | Status |
 |---|---|---|
 | 0012 | Project license GPL-3.0; dependency compatibility | Accepted (user decision SR-7) |
-| 0013 | N64 determinism and state: one host thread, coroutines, virtual time with the exact `R_n` rule, RDRAM-by-value hash with renderer-independent exclusions, FCSR rounding, save states subject to the Phase 2 ADR | Proposed; Accepted after S-N1 |
+| 0013 | N64 determinism and state: one host thread, coroutines, virtual time with the exact `R_n` rule, the seed boot hook, RDRAM-by-value hash with renderer-independent exclusions, FCSR rounding, symbol naming and run-time-decoded code, save states subject to the Phase 2 ADR | Proposed, S-N1 answers folded in; ready for acceptance review (full tier) |
 | P3-21 | N64 toolchain pins and local build (number assigned when written) | To write after S-N1 |
 | Phase 2 | Closes the ADR 0008 §10 save-state exception (netplay recovery, fresh process, stack guards) | Not written; Phase 2 entry blocker and Phase 3 exit dependency |
 
@@ -205,14 +212,14 @@ Later milestones: **N64-M2** (MP1 local party, audio, in-process save states), *
 | # | Risk | Likelihood / impact | Mitigation |
 |---|---|---|---|
 | R3-1 | Hudson processes on coroutines: replacing the game's `setjmp`/`longjmp` switch. | Med / High | Prior art in two ports; shared, audited switch (P3-02); synthetic ordering tests (P3-05). |
-| R3-2 | CPU reads of framebuffer memory make logic depend on the renderer. | Unknown / High | S-N1 audit; RT64 never writes RDRAM; a deterministic CPU-side path where a title really reads (ADR 0013 rule 8). |
+| R3-2 | CPU reads of framebuffer memory make logic depend on the renderer. | Low / Med for MP1 (one read, a screen-capture effect); unknown for MP2/MP3 | S-N1 audit; RT64 never writes RDRAM; presentation-only substitution where the game only draws what it read, a CPU-side path only if logic reads pixels (ADR 0013 rule 8); the dump-lane trap mode finishes each title's audit. |
 | R3-3 | Phase 2 is late or its save-state ADR picks something the N64 runtime cannot meet in time. | Med / High | Everything but X1/X4-recovery runs ahead; S-N2 gives the Phase 2 ADR an N64 option that avoids host stacks. |
-| R3-4 | Option (c) symbol map costs more than expected, or splat-only data is insufficient and users would need a Linux toolchain. | Med / Med | S-N1 measures it on MP1 first; MP3 as the fallback first title; the user's license request would allow (a); WSL2 or Docker only if S-N1 shows it is needed (U-2). |
+| R3-4 | Option (c) symbol map costs more than expected, or splat-only data is insufficient and users would need a Linux toolchain. | **Closed for MP1 (S-N1, 2026-12-01):** our own derivation script (no splat, no IDO, no Linux toolchain) gave 7,418 functions in 5 s with 0 jump-table failures. Low / Med for MP2 and MP3 until their runs. | The same script approach per title; the user's license request would allow (a); WSL2 or Docker not needed for MP1 (U-2). |
 | R3-5 | The decomp authors decline a license, or do not answer. | Med / Low | (c) is already the working assumption; nothing committed depends on their answer. |
 | R3-6 | RT64 and Dawn in one process; RT64 wanting its own swap chain. | Med / Med | Offscreen render or CPU readback first (S-N3 in P3-07). |
 | R3-7 | Provenance of adapted GPL code: `n64hub` describes itself as AI-written, and its names come from unlicensed decomps. | Med / Low | Adapt only code we review line by line; keep notices and pins; never copy its symbol files (ADR 0012 §3). |
 | R3-8 | Stick-spin on keyboard is unfair online (too fast) or unplayable (too slow). | Med / Med | Rate cap set with input-mapping to a strong human on a pad (U-3b); the cap is part of the ruleset/build fingerprint so all peers use the same one. |
-| R3-9 | N64Recomp output assumes AVX/SSE4.1. | Low / Low | S-N1 item 4. |
+| R3-9 | N64Recomp output assumes AVX/SSE4.1. | **Closed (S-N1):** nothing above SSE2 in generated code or RT64 (`tzcnt` only). | Rechecked when a pin moves. |
 | R3-10 | Per-frame RDRAM hash cost (4–8 MiB). | Low / Low | Hash only at trail checkpoints; exclusions under rule 12; measure in X11. |
 
 ## 10. Decisions
@@ -228,6 +235,16 @@ Later milestones: **N64-M2** (MP1 local party, audio, in-process save states), *
 - The coroutine switch and clock arithmetic move to `runtimes/common/` (P3-02).
 - MP3 Duel mode is not in the Phase 3 presets.
 - `launchMinigame` for N64 is noted (title notes §6), not designed, until Phase 5.
+
+### Rulings on S-N1 (architect, 2026-12-01)
+On runtime-n64's proposed ADR 0013 amendment; all are now in ADR 0013's body.
+- **Names (rule 18):** replaced libultra functions take the SDK's public API names; which ROM function is which is our own finding by shape, recorded with evidence. Everything else is `f_<vram>`/`o<NNN>_<vram>` with our own labels. Never unlicensed decomp names (U-1).
+  - **Follow-up for runtime-n64:** check each `HuPrc*` name in `mp1.md`, `mp2.md` and `mp3.md` against `marioparty4`'s CC0 names, and relabel any that come only from the N64 decomps (rule 18).
+- **Seed boot hook (rule 3):** MP1's runtime writes a seed-derived value into the main RNG state at boot, before the entry point runs. N64-M1 criterion 4 is redefined around it (§6.2).
+- **Overlay 002 screen capture (rule 8):** presentation-only substitution unless the game reads the pixels; decided by N64-M3 at the latest (P3-09). A dump-lane trap mode finishes each title's framebuffer audit.
+- **Run-time-decoded code (rule 19):** opaque, stubbed to an ADR 0011 fault, never decoded by our tools (hard rule 2).
+- **Fixed answers (rule 7):** 64DD absent; Controller Pak and Rumble Pak not inserted (a later rumble answer is a per-session constant); EEPROM 4 Kbit for MP1; `osContInit`'s 500 ms wait preserved.
+- **Folded answers:** FCSR case (a) in practice with the (b) mechanism and a fault on non-nearest modes; SSE2 is enough; quantum 469 stays; HI/LO/FP condition are dead at switch points, and α needs per-call-site resume entries; AI `f` computed exactly as libultra does; the hash stays x86-64-only until the `NAN_CHECK` run.
 
 ### Decided by the user (2026-12-01)
 The user accepted every recommendation on 2026-12-01.
