@@ -1152,7 +1152,10 @@ std::vector<std::byte> buildState(const MptMp4Game& game) {
   const mpt::gx::ObjectIdCounters ids = mpt::gx::object_id_counters();
   putU32(state, ids.next_tex_obj_id);
   putU32(state, ids.next_tlut_obj_id);
-  for (std::byte b : mpt::gx::gx_readback()) state.push_back(b);  // format 4
+  // Format 4: the 52 GX readback bytes, raw and in host byte order. That is fine for a save state,
+  // which only loads into the build it came from (build ID check); the hash path (hashGxReadback)
+  // serialises them as typed little-endian values instead.
+  for (std::byte b : mpt::gx::gx_readback()) state.push_back(b);
   putU32(state, static_cast<std::uint32_t>(state.size() - start));
   putU32(state, kStateFormat);
   putU32(state, kStateMagic);
@@ -1223,6 +1226,7 @@ MptMp4Status loadState(MptMp4Game* game, const std::uint8_t* data, std::size_t s
   game->status = static_cast<Status>(status);
   game->fault = std::move(fault_text);
   mpt::gx::set_object_id_counters({tex_ids, tlut_ids});
+  // Host byte order, as buildState wrote them (a state only loads into its own build).
   std::ranges::copy(gx_readback, mpt::gx::gx_readback().begin());
   game->renderer->reset_for_load_state();
   if (game->copy_trap) mpt::mp4::copy_trap_forget();

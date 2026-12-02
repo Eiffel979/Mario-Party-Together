@@ -139,8 +139,11 @@ if(TARGET mpt_mp4_runtime)
   target_link_libraries(mpt_dump_lane PRIVATE mpt::mp4_adapter)
 endif()
 mpt_set_warnings(mpt_dump_lane)
+# Every dump-label test holds RESOURCE_LOCK mp4_build_cache: the lanes share one module build and its
+# lock, so under ctest -j a second lane that starts while a build runs would fail with "Another build
+# of mp4 is already running".
 add_test(NAME dump_lane_replays COMMAND mpt_dump_lane)
-set_tests_properties(dump_lane_replays PROPERTIES LABELS dump SKIP_RETURN_CODE 77)
+set_tests_properties(dump_lane_replays PROPERTIES LABELS dump RESOURCE_LOCK mp4_build_cache SKIP_RETURN_CODE 77)
 # E11's dump-gated end-to-end import (dump_lane/import_e2e.cpp): identify the MP4 dump by hash, build it
 # into a fresh temp user folder, reuse the cache, rebuild after a recipe version change, and refuse a
 # corrupted copy. Everything it writes is in one temp folder it deletes. Two full module builds; skipped
@@ -153,14 +156,14 @@ target_compile_definitions(mpt_import_e2e PRIVATE
 mpt_generate_title_registration(mpt_import_e2e)  # links every registered title, with its recipe
 mpt_set_warnings(mpt_import_e2e)
 add_test(NAME dump_lane_import_e2e COMMAND mpt_import_e2e)
-set_tests_properties(dump_lane_import_e2e PROPERTIES LABELS dump SKIP_RETURN_CODE 77 TIMEOUT 7200)
+set_tests_properties(dump_lane_import_e2e PROPERTIES LABELS dump RESOURCE_LOCK mp4_build_cache SKIP_RETURN_CODE 77 TIMEOUT 7200)
 # A fresh MP4 runtime on the kept module after runtimes that link many RELs must match the first one
 # from its boot-time hash on (--reboot-dirty, docs/titles/mp4.md section 11). About a minute; skipped
 # (77) without MPT_DUMP_DIR.
 if(TARGET mpt_mp4_runtime)
   add_test(NAME dump_lane_mp4_reboot_dirty
     COMMAND mpt_dump_lane --supervise --boot mp4 --reboot-dirty --frames 120 --every 60)
-  set_tests_properties(dump_lane_mp4_reboot_dirty PROPERTIES LABELS dump SKIP_RETURN_CODE 77 TIMEOUT 1800)
+  set_tests_properties(dump_lane_mp4_reboot_dirty PROPERTIES LABELS dump RESOURCE_LOCK mp4_build_cache SKIP_RETURN_CODE 77 TIMEOUT 1800)
 endif()
 # P1-17: the full-party event test on the M4-01 autopilot replay (tests/dump_lane/README.md, "Party
 # events"). The replay comes from MPT_MP4_PARTY_REPLAY or is recorded into the build cache by the first
@@ -168,24 +171,24 @@ endif()
 # the repository. Skipped (77) without MPT_DUMP_DIR.
 if(TARGET mpt_mp4_runtime)
   add_test(NAME dump_lane_mp4_party_events COMMAND mpt_dump_lane --boot mp4 --party-events)
-  set_tests_properties(dump_lane_mp4_party_events PROPERTIES LABELS dump SKIP_RETURN_CODE 77 TIMEOUT 14400)
+  set_tests_properties(dump_lane_mp4_party_events PROPERTIES LABELS dump RESOURCE_LOCK mp4_build_cache SKIP_RETURN_CODE 77 TIMEOUT 14400)
 endif()
 # E4, hash coverage (docs/titles/mp4.md section 20, "E4 evidence"; tests/dump_lane/README.md). Skipped
 # without MPT_DUMP_DIR.
 #  - coverage: every manifest area, with the deep hash as the oracle (--perturb): 9 fixed targets and 64
 #    sampled bytes at each of 10 checkpoints.
-#  - seed: seed 1 against seed 2 differ from the first checkpoint on.
+#  - seed: seed 1 against seed 2 differ at every checkpoint after frame 0.
 #  - input: one button bit held for one frame at frame N leaves the trail equal up to N and changes it
 #    at the first checkpoint after N (N = 150, 997, 2400).
 if(TARGET mpt_mp4_runtime)
   add_test(NAME mp4_hash_perturbation_coverage
     COMMAND mpt_dump_lane --boot mp4 --frames 10000 --every 1000 --perturb --perturb-samples 64)
-  set_tests_properties(mp4_hash_perturbation_coverage PROPERTIES LABELS dump SKIP_RETURN_CODE 77 TIMEOUT 1800)
+  set_tests_properties(mp4_hash_perturbation_coverage PROPERTIES LABELS dump RESOURCE_LOCK mp4_build_cache SKIP_RETURN_CODE 77 TIMEOUT 1800)
   foreach(_mode seed input)
     add_test(NAME mp4_hash_perturbation_${_mode}
       COMMAND ${CMAKE_COMMAND} "-DLANE=$<TARGET_FILE:mpt_dump_lane>" -DMODE=${_mode}
               -P "${CMAKE_CURRENT_SOURCE_DIR}/dump_lane/hash_perturbation.cmake")
-    set_tests_properties(mp4_hash_perturbation_${_mode} PROPERTIES LABELS dump SKIP_REGULAR_EXPRESSION "SKIPPED:" TIMEOUT 1800)
+    set_tests_properties(mp4_hash_perturbation_${_mode} PROPERTIES LABELS dump RESOURCE_LOCK mp4_build_cache SKIP_REGULAR_EXPRESSION "SKIPPED:" TIMEOUT 1800)
   endforeach()
 endif()
 # Crash reports (M4-04, dump_lane/supervise.h): --supervise debugs the lane to report /GS fail-fasts
@@ -246,13 +249,13 @@ if(TARGET mpt_mp4_runtime AND DEFINED MPT_MP4_RECIPE_LAYOUT_PROBE AND NOT MPT_MP
   add_test(NAME dump_lane_layout_perturbation
     COMMAND ${CMAKE_COMMAND} "-DPROBE_LANE=$<TARGET_FILE:mpt_dump_lane>" "-DREFERENCE_LANE=${MPT_DUMP_LANE_LAYOUT_REFERENCE}"
             -P "${CMAKE_CURRENT_SOURCE_DIR}/dump_lane/layout_perturbation.cmake")
-  set_tests_properties(dump_lane_layout_perturbation PROPERTIES LABELS dump SKIP_REGULAR_EXPRESSION "SKIPPED:" TIMEOUT 7200)
+  set_tests_properties(dump_lane_layout_perturbation PROPERTIES LABELS dump RESOURCE_LOCK mp4_build_cache SKIP_REGULAR_EXPRESSION "SKIPPED:" TIMEOUT 7200)
   # The gate (ADR 0008, "Module words: a safe rule must not depend on layout", point 6): the whole party
   # to `finished` on both lanes, exit 0. Hours, not minutes: ctest -L dump -R layout_perturbation_full.
   add_test(NAME dump_lane_layout_perturbation_full
     COMMAND ${CMAKE_COMMAND} "-DPROBE_LANE=$<TARGET_FILE:mpt_dump_lane>" "-DREFERENCE_LANE=${MPT_DUMP_LANE_LAYOUT_REFERENCE}"
             -DFULL=ON -P "${CMAKE_CURRENT_SOURCE_DIR}/dump_lane/layout_perturbation.cmake")
-  set_tests_properties(dump_lane_layout_perturbation_full PROPERTIES LABELS dump SKIP_REGULAR_EXPRESSION "SKIPPED:" TIMEOUT 21600)
+  set_tests_properties(dump_lane_layout_perturbation_full PROPERTIES LABELS dump RESOURCE_LOCK mp4_build_cache SKIP_REGULAR_EXPRESSION "SKIPPED:" TIMEOUT 21600)
 endif()
 
 # Cross-process determinism (ADR 0002 rule 10 follow-up, P1-20b1): the same FakeRuntime run

@@ -83,8 +83,10 @@ void reset_game_visible_state();
 
 // The part of aurora's GX state that the game reads back (E4; docs/titles/mp4.md section 8): the
 // projection and the viewport in the front end's register shadow (__gx), which GXGetProjectionv and
-// GXGetViewportv return (MP4's game core, m427 and m428 use them for 2D placement). Every other GXGet
-// call MP4 makes is a pure function of its arguments or of game memory. The bytes are contiguous in
+// GXGetViewportv return (m427's map.c and m428's player.c call them for 2D placement; the game core
+// only lists them in kerent.c's export table). Every other GXGet call MP4 makes is a pure function of
+// its arguments or of game memory, and the GXRead*Metric performance counters that game/main.c and
+// game/perf.c read always return 0 here (sdk_additions.cpp). The bytes are contiguous in
 // the shadow: projection type (u32), projection (6 x f32), viewport (left, top, width, height, near,
 // far: 6 x f32), 52 bytes, no padding. A title saves them with its state, restores them at load, sets
 // them at boot to what a freshly loaded module holds, and hashes them as typed values. The renderer's

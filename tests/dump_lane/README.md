@@ -36,7 +36,7 @@ Run both before changing MP4's hash manifest, `runtimes/gc_wii/mp4/src/abi.cpp`'
    --perturb --perturb-samples 64` (the CTest `mp4_hash_perturbation_coverage`). Every check must print
    `ok`. The 9 fixed targets include the GX readback (projection and viewport).
    - `mp4_hash_perturbation_seed` and `mp4_hash_perturbation_input` (`dump_lane/hash_perturbation.cmake`)
-     are E4's input half: seed 1 against seed 2 must differ from the first checkpoint on, and A held for
+     are E4's input half: seed 1 against seed 2 must differ at every checkpoint after frame 0, and A held for
      the single frame N (N = 150, 997 and 2400; `--press a@N+1`, against the same press after the last
      frame) must leave the trail equal up to frame N and change it at frame N + 1 (checkpoints every
      frame, 3,000 frames). Each is two or more lane runs in separate processes.
