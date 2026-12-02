@@ -96,11 +96,11 @@ Each hook gets a row: our name, address, what we do there, and how and where it 
 | 0x8001A0F0 | boot scene select | Picks overlay 103 or 104 for the first scene | Overlay-id argument scan |
 | 0x8001758C | main RNG | ANSI-C LCG, state word 0x800C2FF4 (initialised data), returns one byte. Candidate seed hook (§10.6) | LCG constant scan |
 | 0x8007C080 / 0x8007C0E4 | setjmp / longjmp shape | Hudson process switch primitives. **Replace** (ADR 0013 rule 1) | Saves/loads s0–s8, sp, ra via a0 |
-| 0x80063358, 0x800634AC, 0x80063550, 0x80063610 | process scheduler | The four callers of the two functions above; the fifth entry point (creation) is not located yet. **Replace** with coroutine switches | Call graph |
+| 0x80063358, 0x800634AC, 0x80063550, 0x80063610 | process scheduler | The four callers of the two functions above; the fifth entry point (creation) is not located yet. **Locating it is a precondition for N64-M1.** **Replace** with coroutine switches | Call graph |
 | 0x80093780 | osGetCount shape | The only `mfc0 Count` in the ROM. **Replace** (virtual clock + quantum) | cop0 scan |
 | 0x80088810 | osGetTime shape | Count minus base plus accumulated time. **Replace** | Shape + call graph |
 | 0x80088F84, 0x800890C0 | timer interrupt / set shapes | **Replace** (rule 6) | Shape |
-| 0x8008B700 | osContInit shape | Waits on a timer until 500 ms after boot. **Replace, keeping the wait** | 0x0165A0BB threshold |
+| 0x8008B700 | osContInit shape | Waits on a timer until 500 ms after boot. **Replace, keeping the wait** | The 500 ms threshold constant (0x0165A0BB) |
 | 0x80093240 | OS init shape | Writes FCSR once (0x01000800), probes PIF | cop1/cop0 scan |
 | 0x80093860 | FCSR setter shape | The only `ctc1` outside the exception handler | cop1 scan |
 | 0x80092840, 0x80092EAC, 0x8009300C | exception handler | **Replace** (not recompilable: `eret`, cop0) | cop0 scan |
@@ -134,9 +134,9 @@ Run by runtime-n64 on the user's MP1 USA dump (read-only), on Windows, with no L
   - the header entry point and the entry code give the main segment (ROM 0x1000 → 0x80000400, code and data to 0x800CCE50) and BSS;
   - the game's own overlay table (§8) gives each overlay's ROM range and its exact text range. All 131 overlays are linked at 0x800F65E0. They are **statically linked, not relocatable**, so no relocations are needed;
   - function boundaries come from a linear sweep: jal targets (also from overlays into main), `lui`/`addiu` pointers, code pointers in data words, branch extents, and jump tables bounded by their `sltiu`. Main's code ends at the first undecodable word, 0x800B1760.
-- **Result.** 132 sections, 7,418 functions (2,420 main, 4,998 overlay). N64Recomp's symbols-file mode (`symbols_file_path` + `rom_file_path`) took them as they were. The run took 5 s for derivation and 1.3 s for recompilation, and produced 7,405 C functions in 119 files (74 MB). N64Recomp had **0** jump-table failures.
+- **Result.** 132 sections, 7,418 functions (2,420 main, 4,998 overlay). N64Recomp's symbols-file mode (`symbols_file_path` + `rom_file_path`) took them as they were. The run took 5 s for derivation and 1.3 s for recompilation, and produced C functions in 119 files (74 MB). The count is 7,418 minus the ignored functions plus 2 functions N64Recomp splits off by itself (`static_*`, in library code). The 7,405 counted in the spike came from the run with 15 ignored functions (7,418 − 15 + 2). Ignoring the 64DD register function (§10.2) brings the final run to 16 ignored, so it emits 7,404 (7,418 − 16 + 2). N64Recomp had **0** jump-table failures.
 - **Validation.** 3,762 data words point into code. All but 13 land on a derived function start or a jump-table case; 9 of the 13 are the exception handler's own table (replaced anyway), and 4 look like coincidental data.
-- **One undecodable island:** 0x800829CC–0x80082D60 (916 bytes) in main. A main function decodes it in place at run time and jumps into it. Its only caller is overlay 103, on a path taken only after the 64DD probe answers "present" and a disk-style read passes a magic check, and that path loads code to 0x80400000. This matches prior art's "64DD boot routine". **We did not decode it** (CLAUDE.md rule 2 caution, and it is unreachable once the probe answers "no drive"). The island is one ignored function and its decoder is stubbed to abort.
+- **One undecodable island:** 0x800829CC–0x80082D60 (916 bytes) in main. A main function decodes it in place at run time and jumps into it. Its only caller is overlay 103, on a path taken only after the 64DD probe answers "present" and a disk-style read passes a magic check, and that path loads code to 0x80400000. This matches the "64DD boot routine" that the pre-spike feasibility notes (§3) recorded from prior art. No prior-art material was consulted during the spike. **We did not decode it** (CLAUDE.md rule 2 caution, and it is unreachable once the probe answers "no drive"). The island is one ignored function and its decoder is stubbed to abort.
 - **What would be committed (proposal for P3-21):** the derivation script (our code), its constants (entry, main text end, overlay table address and count, the island range), the ignore/replace list, and hook names and addresses (§8). The symbol file is generated at import time on the user's machine and never committed.
 - **Answers.** U-1: option (c) is practical, so (b) is not needed. U-2: **WSL2/Docker is not needed** for MP1. R3-4 does not occur for MP1.
 - **Naming question for architect:** we use `f_<vram>` names. Should replaced libultra functions take the SDK's public API names (`osGetCount` and so on)? These are interface names from Nintendo's SDK documentation, not decomp names.
@@ -157,7 +157,7 @@ Run by runtime-n64 on the user's MP1 USA dump (read-only), on Windows, with no L
   - (2) the runtime symbols the output calls: `get_function`, `cop0_status_read`/`write` (10 sites), `switch_error` (240), `do_break` (335, GCC divide checks), `recomp_syscall_handler` (0 sites), `pause_self`, `section_addresses`;
   - (3) our own definition of the section-table types (`librecomp/sections.h` belongs to the GPL N64ModernRuntime);
   - (4) a linker setting or reference that keeps the per-overlay tables.
-- **No renames are needed.** The Windows-API name clash in prior art came from decomp names.
+- **No renames are needed.** The Windows-API name clash recorded in the pre-spike feasibility notes (§3, from prior art) came from decomp names. No prior-art material was consulted during the spike.
 - **N64Recomp bug:** `lw $zero, …` (a load kept for its hardware side effect, in the 64DD code) is emitted as `0 = MEM_W(…)`, which does not compile. We work around it by ignoring the function. It is worth reporting upstream.
 - **N64Recomp refuses `mfc0 Count`** (all cop0 reads other than Status). So, contrary to ADR 0013 rule 5's wording, no inlined Count read can reach generated code. MP1 has exactly one, inside the replaced `osGetCount`.
 
@@ -168,7 +168,7 @@ Run by runtime-n64 on the user's MP1 USA dump (read-only), on Windows, with no L
 - The output contains **0** rounding-mode-dependent conversions (`cvt.w`, `round`, `ceil`, `floor`). Conversions are only `trunc` (2,175 sites, which are C casts), plus IEEE arithmetic, `sqrt` (170) and `abs` (222). The host mode therefore never leaves round-to-nearest. **Effectively case (a)** for MP1.
 - **Proposed:** our `recomp.h` (N64Recomp's `recomp_include`) replaces `set_cop1_cs` with one that stores FCSR in the current coroutine's MIPS context and raises an ADR 0011 fault if the rounding mode is not nearest. No MXCSR juggling.
 - **Two side notes:**
-  - FS=1 is not modelled: the host keeps denormals. That is a fidelity difference, not a determinism one.
+  - FS=1 is not modelled in host FP behaviour: the host keeps denormals and does not trap. That is a fidelity difference, not a determinism one. The stored FCSR value (all bits) still goes into the coroutine's MIPS context, `SaveState` and the hash (ADR 0013 rule 10).
   - `trunc` out of range is undefined behaviour in C, so ADR 0013 rule 10's UBSan run is needed.
 
 ### 10.4 Instruction set: SSE2 is enough
@@ -240,7 +240,7 @@ Next, in order:
 2. P3-03 pins: N64Recomp and RT64 at the commits above, plus RT64's submodules and DXC DLLs.
 3. P3-21 toolchain ADR: symbol derivation in Python at import time, nothing ROM-derived committed.
 4. Build the full libultra replacement list by shape. That means about 60 to 80 entry points (threads, message queues, VI, PI/EPI, SI/controller, EEPROM, AI, SP/DP tasks, timers, interrupt masks, cache ops), and is the main new effort.
-5. Locate the fifth Hudson scheduler entry point.
+5. Locate the fifth Hudson scheduler entry point (process creation). **This is a precondition for N64-M1**, not just a follow-up: the coroutine scheduler cannot start processes without it.
 6. P3-14 recipe.
 
 Blocked: nothing.
