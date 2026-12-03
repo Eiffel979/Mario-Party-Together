@@ -4,17 +4,18 @@ Applied in order by runtimes/gc_wii/mp4/CMakeLists.txt with `git apply`.
 
 Issue #123. fn_1_671C reads lbl_1_rodata_408[unk00][12] and [14], which is row unk00 + 2, columns 0 and
 2. For players 2 and 3 that is past the four rows. Row 4 is the bytes of lbl_1_rodata_468, the decomp's
-own table, read as floats. Row 5's two columns land on .rodata 0x480 and 0x488, which symbols.txt lists
-only as 4-byte float literals of the compiler's constant pool (addresses, no values). The values there,
-50.0f and 10.0f in that order, were read at those offsets from a locally extracted m447dll.rel on the dump
-lane; nothing from the module is committed. The table gets those two rows and the reads name the row and
-column. Players 0 and 1 are unchanged.
+own table, read as floats. Row 5's columns 0 and 2 land on .rodata 0x480 and 0x488, the second and fourth
+of the float literals that symbols.txt lists after lbl_1_rodata_468 (addresses only). CodeWarrior emits a
+file's float literals in first-use order, and player.c's first float literals are 0.0f, 50.0f, 0.8f and
+10.0f, so these are 50.0f and 10.0f. A local check against the user's own dump on the dump lane agreed;
+nothing from the dump is committed. The table gets those two rows and the reads name the row and column.
+Players 0 and 1 are unchanged.
 
 diff --git a/src/REL/m447dll/player.c b/src/REL/m447dll/player.c
-index 01ff51c..dbc9b8c 100644
+index 01ff51c..fa9ea7b 100644
 --- a/src/REL/m447dll/player.c
 +++ b/src/REL/m447dll/player.c
-@@ -78,7 +78,17 @@ const s32 lbl_1_rodata_2A0[][9]
+@@ -78,7 +78,18 @@ const s32 lbl_1_rodata_2A0[][9]
  const float lbl_1_rodata_3E4[] = { 150.0f, 170.0f, 188.0f, 169.0f, 164.0f, 140.0f, 180.0f, 145.0f, 150.0f };
  
  const float lbl_1_rodata_408[][6] = { { -150.0f, 0.0f, 350.0f, 0.0f, 90.0f, 0.0f }, { 150.0f, 0.0f, 350.0f, 0.0f, -90.0f, 0.0f },
@@ -23,17 +24,18 @@ index 01ff51c..dbc9b8c 100644
 +#ifdef MPT_PC
 +    /* fn_1_671C reads row unk00 + 2, columns 0 and 2, as [unk00][12] and [unk00][14]. For players 2 and 3
 +     * that is past the table. Row 4 is the bytes of lbl_1_rodata_468 (the table below) read as floats.
-+     * Row 5's columns 0 and 2 are at .rodata 0x480 and 0x488, which symbols.txt lists only as 4-byte float
-+     * literals of the compiler's constant pool (lbl_1_rodata_480, lbl_1_rodata_488), with no values. The
-+     * values, 50.0f and 10.0f, were read at those offsets from a locally extracted m447dll.rel on the dump
-+     * lane, never committed. These rows hold them; the other columns are never read. */
++     * Row 5's columns 0 and 2 land on .rodata 0x480 and 0x488, the second and fourth of the float literals
++     * that symbols.txt lists after lbl_1_rodata_468 (addresses only). CodeWarrior emits a file's float
++     * literals in first-use order, and this file's first float literals are 0.0f, 50.0f, 0.8f and 10.0f,
++     * so these are 50.0f and 10.0f. A local check against the user's own dump on the dump lane agreed;
++     * nothing from the dump is committed. These rows hold them; the other columns are never read. */
 +    { 0x1.0c0e10p-117f, 0.0f, 0x1.100608p-113f, 0.0f, 0.0f, 0.0f }, { 50.0f, 0.0f, 10.0f, 0.0f, 0.0f, 0.0f },
 +#endif
 +};
  
  const u8 lbl_1_rodata_468[][5] = { { 5, 6, 7, 8, 9 }, { 4, 5, 6, 7, 8 }, { 3, 4, 5, 6, 7 }, { 2, 3, 4, 5, 6 } };
  
-@@ -763,8 +773,8 @@ void fn_1_671C(UnkM447Struct_04 *arg0)
+@@ -763,8 +774,8 @@ void fn_1_671C(UnkM447Struct_04 *arg0)
              /* fallthrough */
          case 1:
              var_f25 = 8.0f;
@@ -44,7 +46,7 @@ index 01ff51c..dbc9b8c 100644
              arg0->unk48 = 0.0f;
              fn_1_4C84(arg0);
              if (!(arg0->unk44 > -0.1f && arg0->unk44 < 0.1f && arg0->unk4C > -0.1f && arg0->unk4C < 0.1f)) {
-@@ -774,8 +784,8 @@ void fn_1_671C(UnkM447Struct_04 *arg0)
+@@ -774,8 +785,8 @@ void fn_1_671C(UnkM447Struct_04 *arg0)
              /* fallthrough */
          case 2:
              var_f25 = 8.0f;
