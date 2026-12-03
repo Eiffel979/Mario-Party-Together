@@ -1,0 +1,32 @@
+Apply order 0054 against mariopartyrd/partyboard 98ac07fd1e8f7ab938bbb6fe75789fad99419010 (CC0-1.0; ADR 0009 section 5).
+m415: clear the end of the map struct field by field
+Applied in order by runtimes/gc_wii/mp4/CMakeLists.txt with `git apply`.
+
+Issue #123. A loop clears 16 s16 from unk74, which on the console is the 0x20 bytes to the end of the
+struct: unk74, the unk78 and unk7C pointers and unk80. On PC the pointers are wider, so the loop cleared
+different bytes. The patch clears the same fields by name, which is the console's result.
+
+diff --git a/src/REL/m415Dll/map.c b/src/REL/m415Dll/map.c
+index 686802b..6f73b48 100644
+--- a/src/REL/m415Dll/map.c
++++ b/src/REL/m415Dll/map.c
+@@ -630,9 +630,19 @@ s16 fn_1_A2D0(u8 arg0, u8 arg1)
+         var_r30->unk5C.x = var_r30->unk5C.y = var_r30->unk5C.z = 0.0f;
+         var_r30->unk58 = 0;
+ 
++#ifdef MPT_PC
++        /* The loop clears the 0x20 bytes from unk74 to the end of the struct on the console: unk74, the
++         * unk78 and unk7C pointers and unk80. Clear the same fields by name; the pointers are wider on PC
++         * (issue #123). */
++        var_r30->unk74[0] = var_r30->unk74[1] = 0;
++        var_r30->unk78 = NULL;
++        var_r30->unk7C = NULL;
++        memset(var_r30->unk80, 0, sizeof(var_r30->unk80));
++#else
+         for (var_r28 = 0; var_r28 < 0x10; var_r28++) {
+             var_r30->unk74[var_r28] = 0;
+         }
++#endif
+         var_r30->unk40 = &var_r31->unk50[var_r29 * 4];
+         var_r30->unk44 = &var_r31->unk54[var_r29 * 4];
+         var_r30->unk48 = &var_r31->unk58[var_r29];

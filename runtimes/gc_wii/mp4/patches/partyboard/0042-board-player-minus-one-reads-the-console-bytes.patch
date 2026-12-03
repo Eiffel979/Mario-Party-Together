@@ -1,0 +1,160 @@
+Apply order 0042 against mariopartyrd/partyboard 98ac07fd1e8f7ab938bbb6fe75789fad99419010 (CC0-1.0; ADR 0009 section 5).
+board: player -1 reads the console's bytes before GWPlayer, on MPT_PC
+Applied in order by runtimes/gc_wii/mp4/CMakeLists.txt with `git apply`.
+
+Issue #123 (the dump lane's bounds-checked party run). Between turns GWSystem.player_curr is -1, and
+DrawSpaces, BoardCameraViewSet, BoardPlayerPosGet/SizeGet and the minigame setup read GWPlayer[-1]. On
+the console that is the 0x30 bytes before GWPlayer (the end of XFB_Geometry and GWPlayerCfg); on PC it
+was whatever the linker placed there, so the read differed between builds and platforms.
+BoardPlayerGet(-1) now returns BoardPlayerConsoleNoneGet(), a PlayerState rebuilt from those console
+bytes on each call, and the two sites that indexed GWPlayer directly go through BoardPlayerGet. The
+values match the console's (for the shipped characters every flag is 0, so no highlight, normal size
+and no Bowser suit; space_curr is GWPlayerCfg[0].diff). Nothing writes through player -1.
+
+diff --git a/include/game/board/player.h b/include/game/board/player.h
+index 9150bed..70fa5ea 100644
+--- a/include/game/board/player.h
++++ b/include/game/board/player.h
+@@ -39,8 +39,18 @@ static inline s32 BoardPlayerHandicapGet(s32 player)
+ 	return GWPlayer[player].handicap;
+ }
+ 
++#ifdef MPT_PC
++PlayerState *BoardPlayerConsoleNoneGet(void);
++#endif
++
+ static inline PlayerState *BoardPlayerGet(s32 player)
+ {
++#ifdef MPT_PC
++	/* Player -1 (no current player) reads the console's GWPlayer[-1]: see BoardPlayerConsoleNoneGet. */
++	if (player == -1) {
++		return BoardPlayerConsoleNoneGet();
++	}
++#endif
+ 	return &GWPlayer[player];
+ }
+ 
+diff --git a/src/game/board/main.c b/src/game/board/main.c
+index 1f1ffa7..ec104c9 100644
+--- a/src/game/board/main.c
++++ b/src/game/board/main.c
+@@ -803,7 +803,13 @@ void BoardCameraViewSet(s32 type)
+     focus->rot_end.z = 0;
+     focus->rot_start = camera->rot;
+     focus->target_start = camera->target;
++#ifdef MPT_PC
++    /* The current player can be -1 here (the Last Five Turns event): BoardPlayerGet gives the console's
++     * GWPlayer[-1]. */
++    if(BoardPlayerSizeGet(GWSystem.player_curr) == 2 || BoardPlayerGet(GWSystem.player_curr)->bowser_suit) {
++#else
+     if(BoardPlayerSizeGet(GWSystem.player_curr) == 2 || GWPlayer[GWSystem.player_curr].bowser_suit) {
++#endif
+         focus->zoom_end += 400.0f;
+         size = 2.5f;
+     } else {
+diff --git a/src/game/board/mg_setup.c b/src/game/board/mg_setup.c
+index 00ee7b5..bda7c4c 100644
+--- a/src/game/board/mg_setup.c
++++ b/src/game/board/mg_setup.c
+@@ -172,7 +172,13 @@ static void ExecMGSetup(void) {
+         activeMG[var_r31].unk_00 = -1;
+         activeMG[var_r31].unk_04 = 0;
+     }
++#ifdef MPT_PC
++    /* player_curr is -1 (set above): the console reads GWPlayer[-1].space_curr, which is
++     * GWPlayerCfg[0].diff (BoardPlayerConsoleNoneGet). */
++    BoardPlayerMoveAwayStartCurr(BoardPlayerGet(GWSystem.player_curr)->space_curr, 1);
++#else
+     BoardPlayerMoveAwayStartCurr(GWPlayer[GWSystem.player_curr].space_curr, 1);
++#endif
+     BoardCameraMoveSet(0);
+     BoardCameraTargetSpaceSet(BoardSpaceStarGetCurr());
+     sp54.x = 0.0f;
+diff --git a/src/game/board/player.c b/src/game/board/player.c
+index 6ce2015..5789f68 100644
+--- a/src/game/board/player.c
++++ b/src/game/board/player.c
+@@ -738,6 +738,83 @@ void BoardPlayerSizeSet(s32 arg0, s32 arg1)
+     BoardPlayerScaleSetV(arg0, &temp_r4[arg1]);
+ }
+ 
++#ifdef MPT_PC
++/* The board reads player -1 (GWSystem.player_curr between turns) as GWPlayer[-1]: DrawSpaces,
++ * BoardCameraViewSet and the minigame setup do. On the console that is the 0x30 bytes before GWPlayer:
++ * the last 8 bytes of fault.c's XFB_Geometry (width, height and mode, set once at boot from the NTSC
++ * 480i render mode: 640, 480 and 1, then 2 bytes of padding) and all of GWPlayerCfg. On PC it was
++ * whatever the linker put there. This builds the console's bytes as a PlayerState, field by field
++ * (big-endian, console bitfield order), each time it is asked for, so it follows GWPlayerCfg. For
++ * characters 0 to 7, every flag in bitfield3 is 0 (no highlight, size 0, no Bowser suit), player_idx is
++ * 0 and space_curr is GWPlayerCfg[0].diff. Writes through player -1 are not modelled (none is known). */
++PlayerState *BoardPlayerConsoleNoneGet(void)
++{
++	static PlayerState none;
++	const u16 xfb[3] = { 640, 480, 1 }; /* XFB_Geometry width, height, mode on the console */
++	s16 cfg[20];
++	u16 b3;
++
++	memcpy(cfg, GWPlayerCfg, sizeof(cfg));
++	memset(&none, 0, sizeof(none));
++	/* +0x00: XFB_Geometry.width as bitfield1 (diff:2 com:1 character:4 auto_size:2 draw_ticket:1 ticket_player:6) */
++	none.diff = xfb[0] >> 14;
++	none.com = (xfb[0] >> 13) & 1;
++	none.character = (xfb[0] >> 9) & 0xF;
++	none.auto_size = (xfb[0] >> 7) & 3;
++	none.draw_ticket = (xfb[0] >> 6) & 1;
++	none.ticket_player = xfb[0] & 0x3F;
++	/* +0x02: the height's high byte (team:1 spark:1 player_idx:2), +0x03: its low byte */
++	none.team = (xfb[1] >> 15) & 1;
++	none.spark = (xfb[1] >> 14) & 1;
++	none.player_idx = (xfb[1] >> 12) & 3;
++	none.handicap = (s8)(xfb[1] & 0xFF);
++	/* +0x04: the mode's bytes; +0x06: XFB_Geometry's padding (0) */
++	none.port = (s8)(xfb[2] >> 8);
++	none.items[0] = (s8)(xfb[2] & 0xFF);
++	/* +0x08: GWPlayerCfg[0].character as bitfield3 (color:2 moving:1 jump:1 show_next:1 size:2 num_dice:2
++	 * rank:2 bowser_suit:1 team_backup:1, then 3 unused bits) */
++	b3 = (u16)cfg[0];
++	none.color = b3 >> 14;
++	none.moving = (b3 >> 13) & 1;
++	none.jump = (b3 >> 12) & 1;
++	none.show_next = (b3 >> 11) & 1;
++	none.size = (b3 >> 9) & 3;
++	none.num_dice = (b3 >> 7) & 3;
++	none.rank = (b3 >> 5) & 3;
++	none.bowser_suit = (b3 >> 4) & 1;
++	none.team_backup = (b3 >> 3) & 1;
++	/* +0x0A: roll is the high byte of cfg[1]; +0x0C to +0x13: four s16 */
++	none.roll = (s8)((u16)cfg[1] >> 8);
++	none.space_curr = cfg[2];
++	none.space_prev = cfg[3];
++	none.space_next = cfg[4];
++	none.space_shock = cfg[5];
++	/* +0x14 to +0x1B: eight s8, the bytes of cfg[6] to cfg[9] */
++	none.blue_count = (s8)((u16)cfg[6] >> 8);
++	none.red_count = (s8)cfg[6];
++	none.question_count = (s8)((u16)cfg[7] >> 8);
++	none.fortune_count = (s8)cfg[7];
++	none.bowser_count = (s8)((u16)cfg[8] >> 8);
++	none.battle_count = (s8)cfg[8];
++	none.mushroom_count = (s8)((u16)cfg[9] >> 8);
++	none.warp_count = (s8)cfg[9];
++	/* +0x1C to +0x2D: nine s16 */
++	none.coins = cfg[10];
++	none.coins_mg = cfg[11];
++	none.coins_total = cfg[12];
++	none.coins_max = cfg[13];
++	none.coins_battle = cfg[14];
++	none.coin_collect = cfg[15];
++	none.coin_win = cfg[16];
++	none.stars = cfg[17];
++	none.stars_max = cfg[18];
++	/* +0x2E: the bytes of cfg[19] */
++	none.unk_2E[0] = (char)((u16)cfg[19] >> 8);
++	none.unk_2E[1] = (char)cfg[19];
++	return &none;
++}
++#endif
++
+ s32 BoardPlayerSizeGet(s32 idx)
+ {
+     PlayerState *player;

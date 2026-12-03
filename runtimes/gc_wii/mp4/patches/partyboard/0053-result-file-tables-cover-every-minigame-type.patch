@@ -1,0 +1,40 @@
+Apply order 0053 against mariopartyrd/partyboard 98ac07fd1e8f7ab938bbb6fe75789fad99419010 (CC0-1.0; ADR 0009 section 5).
+result: the file tables cover minigame types 6 to 8 with the console's following words
+Applied in order by runtimes/gc_wii/mp4/CMakeLists.txt with `git apply`.
+
+Issue #123. resultBackFile and resultLetterFile have 6 entries, and types 6 to 8 index past them. On the
+console the reads give the next words in the module's data: the first three of resultLetterFile, and the
+first three (x, y) pairs of resultStatPosTbl, which the data loader rejects as an unknown directory, so
+no letter sprite is made (patch 0057 covers the -1 that follows). The tables now hold those words.
+
+diff --git a/src/REL/resultDll/main.c b/src/REL/resultDll/main.c
+index a35a850..5c039f8 100644
+--- a/src/REL/resultDll/main.c
++++ b/src/REL/resultDll/main.c
+@@ -283,6 +283,14 @@ static s32 resultBackFile[] = {
+     DATA_MAKE_NUM(DATADIR_RESULT, 0x13),
+     DATA_MAKE_NUM(DATADIR_RESULT, 0x14),
+     DATA_MAKE_NUM(DATADIR_RESULT, 0x15),
++#ifdef MPT_PC
++    /* Minigame types 6 to 8 index past both tables (issue #123). On the console these are the words that
++     * follow: the first three of resultLetterFile here, and resultStatPosTbl's first three (x, y) pairs
++     * below, which the data loader rejects as an unknown directory, so no letter sprite is made. */
++    DATA_MAKE_NUM(DATADIR_RESULT, 0x1F),
++    DATA_MAKE_NUM(DATADIR_RESULT, 0x1E),
++    DATA_MAKE_NUM(DATADIR_RESULT, 0x1D),
++#endif
+ };
+ 
+ static s32 resultLetterFile[] = {
+@@ -292,6 +300,11 @@ static s32 resultLetterFile[] = {
+     DATA_MAKE_NUM(DATADIR_RESULT, 0x21),
+     DATA_MAKE_NUM(DATADIR_RESULT, 0x20),
+     DATA_MAKE_NUM(DATADIR_RESULT, 0x1F),
++#ifdef MPT_PC
++    (320 << 16) | 132,
++    (500 << 16) | 132,
++    (320 << 16) | 217,
++#endif
+ };
+ 
+ static s16 resultStatPosTbl[] = {

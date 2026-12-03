@@ -1,0 +1,20 @@
+Apply order 0055 against mariopartyrd/partyboard 98ac07fd1e8f7ab938bbb6fe75789fad99419010 (CC0-1.0; ADR 0009 section 5).
+m410: drop an unused read past omObjData.work
+Applied in order by runtimes/gc_wii/mp4/CMakeLists.txt with `git apply`.
+
+Issue #123. fn_1_216C reads object->work[4] into a variable it never uses. No behaviour change.
+
+diff --git a/src/REL/m410Dll/main.c b/src/REL/m410Dll/main.c
+index 73cb280..77154bd 100644
+--- a/src/REL/m410Dll/main.c
++++ b/src/REL/m410Dll/main.c
+@@ -376,7 +376,9 @@ void fn_1_1A7C(omObjData *object)
+ 
+ omObjFunc fn_1_216C(Process *objman, omObjData *object)
+ {
++#ifndef MPT_PC /* unused, and one past work[]: the console reads the next field of omObjData */
+     u32 sp8 = object->work[4];
++#endif
+     return fn_1_2188;
+ }
+ 

@@ -1,0 +1,97 @@
+Apply order 0057 against mariopartyrd/partyboard 98ac07fd1e8f7ab938bbb6fe75789fad99419010 (CC0-1.0; ADR 0009 section 5).
+esprite: the setters given -1 (a failed espEntry) act on member 0, as on the console
+Applied in order by runtimes/gc_wii/mp4/CMakeLists.txt with `git apply`.
+
+Issue #123, found by the bounds-checked E2 sweep after patch 0053. For minigame types 6 to 8 the result
+screen's letter sprite gets a data number the loader rejects (0053), espEntry returns -1, and
+StageSpriteCreate passes -1 to espPosSet, espColorSet, espTPLvlSet, espPriSet and espAttrSet. They read
+esprite[-1].memberNo: on the console that is winnerNameW[6] in minigame_seq.c, which nothing writes (the
+winners loop writes entries 0 to 4), so they set member 0 of the sprite group. The setters now use member
+0 for -1. espKill is unchanged (nothing kills -1).
+
+diff --git a/src/game/esprite.c b/src/game/esprite.c
+index 8cef3b3..02124ca 100644
+--- a/src/game/esprite.c
++++ b/src/game/esprite.c
+@@ -14,6 +14,14 @@ typedef struct espanim_s {
+ } ESPANIM; // Size 0xC
+ 
+ ESPRITE esprite[HUSPR_MAX];
++#ifdef MPT_PC
++/* A failed espEntry returns -1, and callers such as the result screen's StageSpriteCreate still pass it to
++ * the setters below. On the console esprite[-1].memberNo is winnerNameW[6] (minigame_seq.c), which nothing
++ * writes (the winners loop writes entries 0 to 4), so the setters act on member 0 (issue #123). */
++#define ESP_MEMBER(espId) ((espId) == -1 ? 0 : esprite[espId].memberNo)
++#else
++#define ESP_MEMBER(espId) esprite[espId].memberNo
++#endif
+ ESPANIM espanim[HUSPR_MAX];
+ 
+ static HUSPRGRPID gid;
+@@ -97,53 +105,53 @@ s16 espGrpIDGet(void) {
+ }
+ 
+ void espDispOn(s16 espId) {
+-    HuSprAttrReset(gid, esprite[espId].memberNo, 4);
++    HuSprAttrReset(gid, ESP_MEMBER(espId), 4);
+ }
+ 
+ void espDispOff(s16 espId) {
+-    HuSprAttrSet(gid, esprite[espId].memberNo, 4);
++    HuSprAttrSet(gid, ESP_MEMBER(espId), 4);
+ }
+ 
+ void espAttrSet(s16 espId, u16 attr) {
+-    HuSprAttrSet(gid, esprite[espId].memberNo, attr);
++    HuSprAttrSet(gid, ESP_MEMBER(espId), attr);
+ }
+ 
+ void espAttrReset(s16 espId, u16 attr) {
+-    HuSprAttrReset(gid, esprite[espId].memberNo, attr);
++    HuSprAttrReset(gid, ESP_MEMBER(espId), attr);
+ }
+ 
+ void espPosSet(s16 espId, float posX, float posY) {
+-    HuSprPosSet(gid, esprite[espId].memberNo, posX, posY);
++    HuSprPosSet(gid, ESP_MEMBER(espId), posX, posY);
+ }
+ 
+ void espScaleSet(s16 espId, float scaleX, float scaleY) {
+-    HuSprScaleSet(gid, esprite[espId].memberNo, scaleX, scaleY);
++    HuSprScaleSet(gid, ESP_MEMBER(espId), scaleX, scaleY);
+ }
+ 
+ void espZRotSet(s16 espId, float zRot) {
+-    HuSprZRotSet(gid, esprite[espId].memberNo, zRot);
++    HuSprZRotSet(gid, ESP_MEMBER(espId), zRot);
+ }
+ 
+ void espTPLvlSet(s16 espId, float tpLvl) {
+-    HuSprTPLvlSet(gid, esprite[espId].memberNo, tpLvl);
++    HuSprTPLvlSet(gid, ESP_MEMBER(espId), tpLvl);
+ }
+ 
+ void espColorSet(s16 espId, u8 r, u8 g, u8 b) {
+-    HuSprColorSet(gid, esprite[espId].memberNo, r, g, b);
++    HuSprColorSet(gid, ESP_MEMBER(espId), r, g, b);
+ }
+ 
+ void espSpeedSet(s16 espId, float speed) {
+-    HuSprSpeedSet(gid, esprite[espId].memberNo, speed);
++    HuSprSpeedSet(gid, ESP_MEMBER(espId), speed);
+ }
+ 
+ void espBankSet(s16 espId, s16 bank) {
+-    HuSprBankSet(gid, esprite[espId].memberNo, bank);
++    HuSprBankSet(gid, ESP_MEMBER(espId), bank);
+ }
+ 
+ void espDrawNoSet(s16 espId, s16 drawNo) {
+-    HuSprDrawNoSet(gid, esprite[espId].memberNo, drawNo);
++    HuSprDrawNoSet(gid, ESP_MEMBER(espId), drawNo);
+ }
+ 
+ void espPriSet(s16 espId, s16 pri) {
+-    HuSprPriSet(gid, esprite[espId].memberNo, pri);
++    HuSprPriSet(gid, ESP_MEMBER(espId), pri);
+ }

@@ -1,0 +1,25 @@
+Apply order 0052 against mariopartyrd/partyboard 98ac07fd1e8f7ab938bbb6fe75789fad99419010 (CC0-1.0; ADR 0009 section 5).
+m456: write lbl_1_bss_80 by name where the game writes one past lbl_1_bss_70
+Applied in order by runtimes/gc_wii/mp4/CMakeLists.txt with `git apply`.
+
+Issue #123. When no player has a score, fn_1_D2C writes -1 to lbl_1_bss_70[4] (the loop counter is 4).
+On the console that is lbl_1_bss_80, the state fn_1_3B0 returns. The patch writes lbl_1_bss_80.
+
+diff --git a/src/REL/m456Dll/main.c b/src/REL/m456Dll/main.c
+index 057cbeb..592e5f0 100644
+--- a/src/REL/m456Dll/main.c
++++ b/src/REL/m456Dll/main.c
+@@ -396,7 +396,13 @@ s32 fn_1_D2C(void)
+         }
+     }
+     if (var_r28 == 0) {
++#ifdef MPT_PC
++        /* var_r31 is 4 after the loop: on the console this writes lbl_1_bss_80, the word after the array,
++         * which fn_1_3B0 returns. Write it by name (issue #123). */
++        lbl_1_bss_80 = -1;
++#else
+         lbl_1_bss_70[var_r31] = -1;
++#endif
+         return 0;
+     }
+     lbl_1_bss_14 = (var_r28 * REFRESH_RATE) / 5;
