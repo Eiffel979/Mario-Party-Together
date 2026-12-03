@@ -98,6 +98,9 @@ set(MPT_MP4_RECIPE_SANITIZE OFF CACHE STRING "Test only: OFF or -fsanitize check
 set(MPT_MP4_RECIPE_SANITIZE_RUNTIME "${CMAKE_SOURCE_DIR}/tests/support/ubsan_handlers.c" CACHE FILEPATH
     "Test only: the UBSan handler source linked into a MPT_MP4_RECIPE_SANITIZE module")
 if(NOT MPT_MP4_RECIPE_SANITIZE STREQUAL "OFF")
+  # The guard relies on MPT_BUILD_TESTS and on the CI presets setting MPT_WARNINGS_AS_ERRORS. A future
+  # packaging or release preset must set MPT_BUILD_TESTS=OFF, or check MPT_MP4_RECIPE_SANITIZE itself, so
+  # a shipped host can never build a sanitizer module.
   if(NOT MPT_BUILD_TESTS OR MPT_WARNINGS_AS_ERRORS)
     message(FATAL_ERROR "MPT_MP4_RECIPE_SANITIZE is test only: it needs MPT_BUILD_TESTS=ON and no CI preset")
   endif()

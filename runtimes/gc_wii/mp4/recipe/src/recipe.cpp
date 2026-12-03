@@ -53,13 +53,28 @@ Result findTools(const RecipeConfig& config, Tools& tools) {
 }
 
 // Environment variables that change how the module is compiled or linked without changing its build
-// ID (issue #124): CMake takes CFLAGS, CXXFLAGS, LDFLAGS and RCFLAGS into a new build's flags, clang-cl
-// reads CL and _CL_, lld-link reads LINK and _LINK_, and the clang driver reads CCC_OVERRIDE_OPTIONS.
-// Every tool the recipe runs gets them empty, so the build ID (build_id.cmake) covers every flag. A
-// test-only sanitizer build passes its flags as an argument instead (MPT_MP4_RECIPE_SANITIZE), and the
-// arguments are in the ID.
-constexpr const char* kClearedEnv[] = {"CFLAGS", "CXXFLAGS", "LDFLAGS", "RCFLAGS", "CL",
-                                       "_CL_",   "LINK",     "_LINK_",  "CCC_OVERRIDE_OPTIONS"};
+// ID (issue #124): CMake takes CFLAGS, CXXFLAGS, ASMFLAGS, LDFLAGS and RCFLAGS into a new build's flags,
+// CMAKE_TOOLCHAIN_FILE as the toolchain and the CMAKE_<LANG>_COMPILER_LAUNCHER and _LINKER_LAUNCHER
+// variables as wrappers around every compile and link; clang-cl reads CL and _CL_, lld-link reads LINK
+// and _LINK_, and the clang driver reads CCC_OVERRIDE_OPTIONS. Every tool the recipe runs gets them
+// empty, and the configure step also passes an empty CMAKE_TOOLCHAIN_FILE, so the build ID
+// (build_id.cmake) covers every flag. A test-only sanitizer build passes its flags as an argument
+// instead (MPT_MP4_RECIPE_SANITIZE), and the arguments are in the ID.
+constexpr const char* kClearedEnv[] = {"CFLAGS",
+                                       "CXXFLAGS",
+                                       "ASMFLAGS",
+                                       "LDFLAGS",
+                                       "RCFLAGS",
+                                       "CMAKE_TOOLCHAIN_FILE",
+                                       "CMAKE_C_COMPILER_LAUNCHER",
+                                       "CMAKE_CXX_COMPILER_LAUNCHER",
+                                       "CMAKE_C_LINKER_LAUNCHER",
+                                       "CMAKE_CXX_LINKER_LAUNCHER",
+                                       "CL",
+                                       "_CL_",
+                                       "LINK",
+                                       "_LINK_",
+                                       "CCC_OVERRIDE_OPTIONS"};
 
 }  // namespace
 
@@ -124,7 +139,7 @@ class ConfigureStep final : public BuildStep {
     if (Result r = findTools(config_, tools); !r) return r;
     std::vector<std::string> argv = {
         tools.cmake, "-S", config_.gc_wii_source_dir.string(), "-B", moduleBuildDir(context).string(), "-G", "Ninja",
-        "-DCMAKE_MAKE_PROGRAM=" + tools.ninja, "-DCMAKE_C_COMPILER=" + tools.c, "-DCMAKE_CXX_COMPILER=" + tools.cxx,
+        "-DCMAKE_MAKE_PROGRAM=" + tools.ninja, "-DCMAKE_TOOLCHAIN_FILE=", "-DCMAKE_C_COMPILER=" + tools.c, "-DCMAKE_CXX_COMPILER=" + tools.cxx,
         "-DCMAKE_BUILD_TYPE=" + config_.build_type, "-DMPT_CORE_INCLUDE_DIR=" + config_.core_include_dir.string(),
         "-DMPT_BUILD_TESTS=OFF", "-DMPT_REQUIRE_GC_WII=ON", "-DMPT_BUILD_MP4_GAME_MODULE=ON"};
     const std::pair<const char*, const char*> dirs[] = {

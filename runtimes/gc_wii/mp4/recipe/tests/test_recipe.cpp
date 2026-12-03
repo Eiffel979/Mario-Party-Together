@@ -2,6 +2,7 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -211,11 +212,25 @@ TEST_CASE("a build is refused while this process has an MP4 module loaded") {
 TEST_CASE("every tool runs with the flag variables outside the build ID cleared") {
   // Issue #124: ambient CFLAGS/CXXFLAGS/LDFLAGS (and the compiler's and linker's own variables) would
   // change the module without changing its build ID.
-  const char* cleared[] = {"CFLAGS", "CXXFLAGS", "LDFLAGS", "RCFLAGS", "CL", "_CL_", "LINK", "_LINK_",
+  const char* cleared[] = {"CFLAGS",
+                           "CXXFLAGS",
+                           "ASMFLAGS",
+                           "LDFLAGS",
+                           "RCFLAGS",
+                           "CMAKE_TOOLCHAIN_FILE",
+                           "CMAKE_C_COMPILER_LAUNCHER",
+                           "CMAKE_CXX_COMPILER_LAUNCHER",
+                           "CMAKE_C_LINKER_LAUNCHER",
+                           "CMAKE_CXX_LINKER_LAUNCHER",
+                           "CL",
+                           "_CL_",
+                           "LINK",
+                           "_LINK_",
                            "CCC_OVERRIDE_OPTIONS"};
   std::string error;
   mpt::mp4::RecipeConfig c = config();
-  c.env = {{"PATH", "synthetic-path"}, {"CFLAGS", "-ffast-math"}};
+  c.env = {{"PATH", "synthetic-path"}, {"CFLAGS", "-ffast-math"}, {"CMAKE_CXX_COMPILER_LAUNCHER", "synthetic-wrapper"},
+           {"CMAKE_TOOLCHAIN_FILE", "synthetic-toolchain.cmake"}};
   auto recipe = mpt::mp4::make_recipe(c, error);
   REQUIRE(recipe != nullptr);
   FakeRunner runner;
@@ -234,4 +249,14 @@ TEST_CASE("every tool runs with the flag variables outside the build ID cleared"
     CHECK(env.at("PATH") == "synthetic-path");
   }
   CHECK(mpt::mp4::tool_environment({}).size() == std::size(cleared));
+  // The configure step also names an empty toolchain file, so neither the environment nor a cached value
+  // brings one in.
+  bool configured = false;
+  for (const auto& argv : runner.calls) {
+    if (argv.size() > 1 && argv[1] == "-S") {
+      configured = true;
+      CHECK(std::find(argv.begin(), argv.end(), "-DCMAKE_TOOLCHAIN_FILE=") != argv.end());
+    }
+  }
+  CHECK(configured);
 }
