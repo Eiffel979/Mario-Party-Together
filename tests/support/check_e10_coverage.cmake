@@ -9,13 +9,13 @@
 # A renamed test or case fails this check on purpose: update the map below in the same change, and
 # keep each E10 item covered. A mapped test that is DISABLED or WILL_FAIL counts as missing.
 #
-# Known gap (2026-12-01, architect ruling pending): E10 names "GX golden images from our own display
-# lists", and ci.yml checks no GX image against a golden. The GX rows below only show that our display
-# lists run through the null front end and give the same GX-side state and FIFO stream in two processes
-# (gx_scenes_null runs without --check-probes, so it compares nothing by itself). The one golden-image
-# test, gx_dawn_probes, runs on the reference machine and, for information only, on Linux lavapipe in
-# gx-linux-gate.yml. Options: accept that workflow's null-vs-dawn check (G-c) plus the local probes,
-# commit null-run GX/stream hashes as a golden, or add a Windows WARP job. Relabel the rows when ruled.
+# GX (ruling E10-GX, docs/phases/phase-1.md section 10, 2026-12-01): E10's "GX golden images from our own
+# display lists" is covered in ci.yml by gx_null_golden. It compares the null front end's per-scene,
+# per-frame GX-state hash, FIFO-stream hash and stream size (gx_scenes_null's results.txt) with the
+# committed golden_null.txt on both OSes. gx_scenes_null and gx_null_repeatable are its fixture and the
+# two-process check. Pixel goldens are not part of this gate: gx_dawn_probes runs locally on the
+# reference machine, and gx-linux-gate.yml runs it on Linux lavapipe for information, with its null
+# against Dawn check (G-c) tying the null hashes to real rendering.
 # Script mode (-P) sets no policy version, so CMake 3.x leaves IN_LIST (CMP0057), empty list elements
 # (CMP0007) and quoted if() arguments (CMP0054) at their OLD behaviour; CMake 4 forces them NEW. Pin the
 # root project's minimum so both behave alike (ubuntu-24.04 CI runs 3.31, windows-2025 runs 4.x).
@@ -30,8 +30,9 @@ endforeach()
 # E10 item | CTest test | doctest case (empty: the CTest test itself is the check).
 # "unit" is the root CTest test (mpt_unit_tests, -DUNIT); every other test is in the Clang sub-build.
 set(_map
-  "GX: our display lists through the null front end (golden images not in ci.yml, ruling pending)|gx_scenes_null|"
-  "GX: our display lists, same GX state and FIFO stream in two processes (not a golden)|gx_null_repeatable|"
+  "GX golden (E10-GX): our display lists through the null front end (fixture of gx_null_golden)|gx_scenes_null|"
+  "GX golden (E10-GX): same GX state and FIFO stream in two processes|gx_null_repeatable|"
+  "GX golden (E10-GX): null GX-state and FIFO-stream hashes against the committed golden_null.txt|gx_null_golden|"
   "math-library golden values|gc_sdk_unit|golden: trig outputs"
   "math-library golden values|gc_sdk_unit|golden: pow and double trig outputs"
   "math-library golden values|gc_sdk_unit|fmaf: hard rounding cases"

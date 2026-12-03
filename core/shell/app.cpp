@@ -19,6 +19,7 @@
 #include "audio_out.h"
 #include "event_routing.h"
 #include "frame_loop.h"
+#include "frame_stats.h"
 #include "mpt/asset_import/build.h"
 #include "mpt/asset_import/importer.h"
 #include "mpt/asset_import/process.h"
@@ -67,6 +68,9 @@ constexpr std::string_view kUsage =
 constexpr std::uint64_t kMaxLagNs = 250'000'000;
 // Idle wait when no frame is due (no session, paused, UI focus).
 constexpr std::uint64_t kIdleFrameNs = 1'000'000'000ull / 60;
+// --stats keeps one uint32_t per stepped frame; this covers a 20-turn party (about 1 MB)
+// without reallocating, and the vector still grows past it.
+constexpr std::size_t kStatsReserveFrames = std::size_t{1} << 18;
 
 std::optional<std::vector<std::byte>> read_file(const std::filesystem::path& path, std::string& error) {
   std::ifstream in(path, std::ios::binary);
@@ -350,13 +354,17 @@ class Shell final : public IShellCommands {
 
   int loop() {
     std::uint64_t presented = 0;
+    if (options_.stats) frame_stats_.reserve(kStatsReserveFrames);
     while (running_) {
+      // E7 frame time (P1-24 a): from here to the end of present(), not the pacing sleep.
+      const std::uint64_t iteration_start = SDL_GetTicksNS();
       apply_requests();
       poll_events();
       if (!running_) break;
       if (options_.max_frames && presented >= *options_.max_frames) break;
 
       bool stepped = false;
+      FrameRate step_rate{};
       const std::uint64_t t0 = SDL_GetTicksNS();
       if (loop_) {
         const bool ui_focus = overlay_ && overlay_->hasFocus();
@@ -368,6 +376,7 @@ class Shell final : public IShellCommands {
         const FrameLoop::Tick tick = loop_->tick(ui_focus);
         if (tick == FrameLoop::Tick::stepped) {
           stepped = true;
+          step_rate = session_->runtime().frameRate();  // the rate read after this step (ADR 0003 rule 2)
           presenter_.upload(session_->runtime().video());
           if (!options_.headless) audio_.push(session_->runtime().audio());
         } else if (tick == FrameLoop::Tick::failed) {
@@ -378,13 +387,20 @@ class Shell final : public IShellCommands {
           running_ = false;  // a replay has played to its end
         }
       }
+      // Underrun counting (P1-24 b): an iteration that does not step puts nothing, so a
+      // drain is expected; so is one that ends the session (input_ended, failed, or a
+      // replay mismatch that cleared running_).
+      if (!stepped || !running_) audio_.disarm();
       if (stepped) note_step_time(SDL_GetTicksNS() - t0);
 
       if (overlay_) overlay_->update(SDL_GetTicksNS());
+      if (!running_) audio_.disarm();  // the overlay asked to quit
       presenter_.present(options_.widescreen, overlay_);
+      if (stepped && options_.stats) frame_stats_.add(SDL_GetTicksNS() - iteration_start, step_rate);
       ++presented;
       pace(stepped);
     }
+    audio_.disarm();  // before end_session()'s verify and print work
     end_session();
     if (replay_failed_) exit_code_ = 1;
     std::printf("Shell exited after %llu frame(s)\n", static_cast<unsigned long long>(presented));
@@ -540,6 +556,7 @@ class Shell final : public IShellCommands {
 
   void end_session() {
     if (!session_) return;
+    audio_.disarm();  // a stop request: nothing more will be put
     const PartyDirector& director = session_->director();
     std::printf("%s\n", party_line(director).c_str());
     last_party_ = director.party();
@@ -697,6 +714,14 @@ class Shell final : public IShellCommands {
     std::printf("stats: %llu steps, avg %.1f us, max %.1f us, %llu pacing resets\n",
                 static_cast<unsigned long long>(steps_), avg_us, static_cast<double>(max_step_ns_) / 1000.0,
                 static_cast<unsigned long long>(late_resets_));
+    // P1-24 c: E7's numbers on their own line, so the line above stays as it was.
+    std::optional<std::uint64_t> underruns;
+    std::optional<std::uint64_t> drops;
+    if (!options_.headless && audio_.available()) {
+      underruns = audio_.underrun_events();
+      drops = audio_.drops();
+    }
+    std::printf("%s\n", format_stats_e7(frame_stats_, underruns, drops).c_str());
   }
 
   const AppOptions& options_;
@@ -740,6 +765,7 @@ class Shell final : public IShellCommands {
   std::uint64_t total_step_ns_ = 0;
   std::uint64_t max_step_ns_ = 0;
   std::uint64_t late_resets_ = 0;
+  FrameStats frame_stats_;  // --stats only
 };
 
 bool parse_u64(std::string_view value, std::uint64_t& out) {
