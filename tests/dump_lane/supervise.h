@@ -11,10 +11,11 @@
 // COFF symbol table when it has one (the MP4 module, /DEBUG:SYMTAB), else from DbgHelp (a PDB or the
 // exports). Every other exception the child does not handle (second chance) is reported the same way;
 // first-chance exceptions go back to the child untouched, so MP4's copy trap and the in-process hooks
-// (crash_report.h) work as before. An exit with code 3 (the in-process abort/terminate hooks) or with
-// an NTSTATUS code also gets a report, without a stack. The breadcrumbs (crash_report.h) are in memory
-// the supervisor shares with the child, so the report has the frame, phase, overlay, seed, board and
-// last checkpoint even when the child is gone.
+// (crash_report.h) work as before. The one exception is DXGI's debugger break (is_dxgi_debugger_break),
+// which the supervisor continues so the run goes on as it does unsupervised. An exit with code 3 (the
+// in-process abort/terminate hooks) or with an NTSTATUS code also gets a report, without a stack. The
+// breadcrumbs (crash_report.h) are in memory the supervisor shares with the child, so the report has
+// the frame, phase, overlay, seed, board and last checkpoint even when the child is gone.
 //
 // The report holds numbers, module file names (never their folders) and symbol names: no game text and
 // no paths. It goes to stdout and, with --crash-report FILE, to FILE (outside the repository, like
@@ -23,7 +24,8 @@
 // FILE comes from the wide command line on Windows. The supervisor returns the child's exit code.
 //
 // The debugger changes nothing the game sees: the child gets _NO_DEBUG_HEAP=1, so its heap is the same
-// as an unsupervised run's, and nothing in the runtime reads IsDebuggerPresent.
+// as an unsupervised run's, and nothing in the runtime reads IsDebuggerPresent. dxgi.dll acts on an
+// attached debugger, which is why its break is continued (is_dxgi_debugger_break).
 //
 // On Linux, `--supervise` runs the lane in-process: the stack protector's failure path,
 // __stack_chk_fail, is the lane's own (stack_chk_fail.cpp) and writes the same breadcrumbs and the
@@ -324,6 +326,22 @@ inline bool is_fail_fast(const EXCEPTION_RECORD& er) {
          ((er.ExceptionFlags & EXCEPTION_NONCONTINUABLE) != 0 || er.NumberParameters >= 1);
 }
 
+// DXGI's debugger break (#134). With a debugger attached, dxgi.dll reports an invalid call by raising
+// exception code 0x087A (its facility number), flagged noncontinuable, with the error HRESULT
+// (0x887Axxxx, e.g. DXGI_ERROR_INVALID_CALL) as the first parameter; nothing in the process handles
+// it. Without a debugger the same run exits 0 with the same hashes, so nothing ends it there. The
+// Dawn lane hits one at exit: the module's static destructors release Dawn's last objects during
+// FreeLibrary. Answered with DBG_EXCEPTION_NOT_HANDLED it comes back second chance and ends the run
+// with code 0x87A; answered with DBG_CONTINUE (as a developer pressing Continue would) RaiseException
+// returns into dxgi.dll and the run ends as it would unsupervised. The kernel resumes the thread on a
+// debugger's DBG_CONTINUE without the noncontinuable check, which applies only to SEH handlers.
+// The match is narrow: first chance, code 0x087A, and a DXGI-facility HRESULT in the first parameter.
+// Each one continued is counted and named in a line after the run, so the invalid call stays visible.
+inline bool is_dxgi_debugger_break(const EXCEPTION_RECORD& er, bool first_chance) {
+  return first_chance && er.ExceptionCode == 0x087Au && er.NumberParameters >= 1 &&
+         (static_cast<std::uint32_t>(er.ExceptionInformation[0]) & 0xFFFF0000u) == 0x887A0000u;
+}
+
 // The report on a stopped child: status, breadcrumbs, the faulting address and the stack.
 // `search_path` is DbgHelp's whole symbol path: the folders of the child's own modules, local only.
 // That explicit path plus SYMOPT_IGNORE_NT_SYMPATH is the guarantee that a srv* entry in
@@ -527,6 +545,8 @@ inline int run_supervised(const std::vector<std::wstring>& child_args, const std
     if (slash != std::wstring::npos) add_search_folder(search_path, exe_path.substr(0, slash));
   }
   bool loader_breakpoint_seen = false;
+  unsigned dxgi_breaks = 0;          // is_dxgi_debugger_break, continued
+  std::uint32_t dxgi_first_hr = 0;   // the first one's HRESULT
   DWORD exit_code = 1;
   for (bool done = false; !done;) {
     DEBUG_EVENT ev{};
@@ -541,6 +561,10 @@ inline int run_supervised(const std::vector<std::wstring>& child_args, const std
         const bool first = ev.u.Exception.dwFirstChance != 0;
         if (er.ExceptionCode == EXCEPTION_BREAKPOINT && first && !loader_breakpoint_seen) {
           loader_breakpoint_seen = true;  // the loader's breakpoint once the process starts
+          break;
+        }
+        if (is_dxgi_debugger_break(er, first)) {  // DBG_CONTINUE, as the unsupervised run goes on
+          if (dxgi_breaks++ == 0) dxgi_first_hr = static_cast<std::uint32_t>(er.ExceptionInformation[0]);
           break;
         }
         // A fail-fast reaches only the debugger, in either chance; anything else is fatal only
@@ -568,6 +592,9 @@ inline int run_supervised(const std::vector<std::wstring>& child_args, const std
     }
     ContinueDebugEvent(ev.dwProcessId, ev.dwThreadId, reply);
   }
+  if (dxgi_breaks != 0)
+    std::printf("dump lane: --supervise continued %u DXGI debugger break(s) (exception 0x87a, first HRESULT 0x%08lx)\n",
+                dxgi_breaks, static_cast<unsigned long>(dxgi_first_hr));
   if (report.empty() && (exit_code == 3 || exit_code >= 0x80000000u)) report = exit_report(exit_code, *crumbs);
   if (!report.empty()) {
     std::fputs(report.c_str(), stdout);
