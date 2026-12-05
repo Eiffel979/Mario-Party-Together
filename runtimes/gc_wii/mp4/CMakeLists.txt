@@ -254,6 +254,26 @@ if(_mp4_probe_defs AND MPT_MP4_RECIPE_ARGS_HASH STREQUAL "none")
   message(FATAL_ERROR "MPT_MP4_LAYOUT_PROBE=${MPT_MP4_LAYOUT_PROBE} needs the asset-import recipe, whose arguments "
                       "hash puts the mode in the build ID; set MPT_MP4_RECIPE_LAYOUT_PROBE on a host build instead")
 endif()
+# The same for a sanitizer build (MPT_MP4_SANITIZE, ../CMakeLists.txt; issue #124).
+if(MPT_MP4_SANITIZE AND MPT_MP4_RECIPE_ARGS_HASH STREQUAL "none")
+  message(FATAL_ERROR "MPT_MP4_SANITIZE=${MPT_MP4_SANITIZE} needs the asset-import recipe, whose arguments hash puts "
+                      "the checks in the build ID; set MPT_MP4_RECIPE_SANITIZE on a host build instead")
+endif()
+if(MPT_MP4_SANITIZE)
+  set(MPT_MP4_SANITIZE_RUNTIME "" CACHE FILEPATH "Test only, set by the recipe: the UBSan handler source")
+  if(NOT EXISTS "${MPT_MP4_SANITIZE_RUNTIME}")
+    message(FATAL_ERROR "MPT_MP4_SANITIZE needs MPT_MP4_SANITIZE_RUNTIME, the UBSan handler source")
+  endif()
+  # The handlers themselves are not instrumented, and are qa's code: no warning set.
+  add_library(mpt_mp4_sanitize_runtime OBJECT "${MPT_MP4_SANITIZE_RUNTIME}")
+  target_compile_options(mpt_mp4_sanitize_runtime PRIVATE -fno-sanitize=all ${MPT_MP4_NOWARN})
+  target_sources(mp4_game PRIVATE $<TARGET_OBJECTS:mpt_mp4_sanitize_runtime>)
+  if(CMAKE_C_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+    # The instrumented objects ask for the stock runtime, which is built for the static CRT.
+    target_link_options(mp4_game PRIVATE /NODEFAULTLIB:clang_rt.ubsan_standalone-x86_64.lib
+                                         /NODEFAULTLIB:clang_rt.ubsan_standalone_cxx-x86_64.lib)
+  endif()
+endif()
 include("${CMAKE_CURRENT_SOURCE_DIR}/build_id.cmake")
 if(CMAKE_C_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
   set(_mp4_msvc_frontend TRUE)

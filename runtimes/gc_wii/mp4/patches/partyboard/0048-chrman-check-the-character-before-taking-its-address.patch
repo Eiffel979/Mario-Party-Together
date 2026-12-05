@@ -1,0 +1,30 @@
+Apply order 0048 against mariopartyrd/partyboard 98ac07fd1e8f7ab938bbb6fe75789fad99419010 (CC0-1.0; ADR 0009 section 5).
+chrman: CharModelFxFlagSet checks the character before taking its work slot's address
+Applied in order by runtimes/gc_wii/mp4/CMakeLists.txt with `git apply`.
+
+Issue #123. &charWork[charNo] was formed before the CHARNO_MAX return, and never dereferenced for an
+invalid character. The address is now taken after the check. No behaviour change.
+
+diff --git a/src/game/chrman.c b/src/game/chrman.c
+index ce8119b..ac0cc8f 100644
+--- a/src/game/chrman.c
++++ b/src/game/chrman.c
+@@ -1675,8 +1675,9 @@ void CharModelVoicePanAutoSet(s16 charNo, BOOL voicePanAuto)
+ 
+ void CharModelFxFlagSet(s16 charNo, BOOL fxFlag)
+ {
+-    CHARWORK *workP = &charWork[charNo];
++    CHARWORK *workP;
+ 
++    /* An NPC number (CHARNO_MAX and up) only reaches dustFlags: take charWork's element after the check. */
+     if (charNo >= CHARNO_MAX ) {
+         if (!fxFlag) {
+             dustFlags[charNo] |= 0x10;
+@@ -1686,6 +1687,7 @@ void CharModelFxFlagSet(s16 charNo, BOOL fxFlag)
+         }
+         return;
+     }
++    workP = &charWork[charNo];
+     if (!fxFlag) {
+         workP->attr |= 0x10;
+     }

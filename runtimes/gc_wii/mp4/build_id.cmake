@@ -222,6 +222,66 @@ function(mpt_mp4_build_id)
   endif()
 endfunction()
 
+# mpt_mp4_recipe_args_identity(TEXT <var> PATHS <var> [INPUTS <var>]
+#                              [VCPKG_TRIPLET <triplet>] [VCPKG_MANIFEST_DIR <dir>] ARGS <arg>...)
+# The path-independent identity of the recipe's module-build arguments, one line each, whose SHA-256 is
+# the build ID's recipe_args constant: two developers building the same commit get the same id (#55
+# review).
+#  - MPT_DAWN_PREFIX: whether one is given. Dawn's pin is gx/dawn.lock, in the id's tree group, and the
+#    backend is a constant.
+#  - CMAKE_PREFIX_PATH (vcpkg's installed tree): the triplet, vcpkg.json and vcpkg-configuration.json
+#    from VCPKG_MANIFEST_DIR, which hold the packages and the registry baseline that fix their versions.
+#  - MPT_MP4_SANITIZE_RUNTIME (test only, issue #124): the UBSan handler source's content. The checks
+#    themselves (MPT_MP4_SANITIZE) are an ordinary argument.
+#  - Every other argument as it is.
+# PATHS receives the paths themselves (for the host's manifest only), INPUTS the files read.
+function(mpt_mp4_recipe_args_identity)
+  cmake_parse_arguments(PARSE_ARGV 0 A "" "TEXT;PATHS;INPUTS;VCPKG_TRIPLET;VCPKG_MANIFEST_DIR" "ARGS")
+  set(_text "")
+  set(_paths "")
+  set(_inputs "")
+  foreach(_a IN LISTS A_ARGS)
+    string(REPLACE "\\" "/" _a "${_a}")
+    if(_a MATCHES "^-DMPT_DAWN_PREFIX=(.*)$")
+      if(CMAKE_MATCH_1)
+        string(APPEND _text "dawn_prefix set\n")
+      else()
+        string(APPEND _text "dawn_prefix unset\n")
+      endif()
+      string(APPEND _paths "path MPT_DAWN_PREFIX ${CMAKE_MATCH_1}\n")
+    elseif(_a MATCHES "^-DCMAKE_PREFIX_PATH=(.*)$")
+      string(APPEND _paths "path CMAKE_PREFIX_PATH ${CMAKE_MATCH_1}\n")
+      string(APPEND _text "vcpkg triplet ${A_VCPKG_TRIPLET}\n")
+      foreach(_vf vcpkg.json vcpkg-configuration.json)
+        set(_vp "${A_VCPKG_MANIFEST_DIR}/${_vf}")
+        if(A_VCPKG_MANIFEST_DIR AND EXISTS "${_vp}")
+          file(SHA256 "${_vp}" _vh)
+          list(APPEND _inputs "${_vp}")
+        else()
+          set(_vh none)
+        endif()
+        string(APPEND _text "vcpkg ${_vf} ${_vh}\n")
+      endforeach()
+    elseif(_a MATCHES "^-DMPT_MP4_SANITIZE_RUNTIME=(.*)$")
+      set(_rt "${CMAKE_MATCH_1}")
+      if(NOT EXISTS "${_rt}")
+        message(FATAL_ERROR "mpt_mp4_recipe_args_identity: no sanitizer runtime source at ${_rt}")
+      endif()
+      file(SHA256 "${_rt}" _rh)
+      string(APPEND _text "sanitize_runtime ${_rh}\n")
+      string(APPEND _paths "path MPT_MP4_SANITIZE_RUNTIME ${_rt}\n")
+      list(APPEND _inputs "${_rt}")
+    else()
+      string(APPEND _text "${_a}\n")
+    endif()
+  endforeach()
+  set(${A_TEXT} "${_text}" PARENT_SCOPE)
+  set(${A_PATHS} "${_paths}" PARENT_SCOPE)
+  if(A_INPUTS)
+    set(${A_INPUTS} "${_inputs}" PARENT_SCOPE)
+  endif()
+endfunction()
+
 # The repository commit and whether the module's inputs differ from it: recorded in the manifest next
 # to the id (ADR 0009 amendment point 5), never part of it. "none" outside a git checkout.
 function(mpt_mp4_tree_state gc_wii_dir core_include_dir out_var)

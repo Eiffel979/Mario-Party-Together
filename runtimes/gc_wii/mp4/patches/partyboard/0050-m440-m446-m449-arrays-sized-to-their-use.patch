@@ -1,0 +1,60 @@
+Apply order 0050 against mariopartyrd/partyboard 98ac07fd1e8f7ab938bbb6fe75789fad99419010 (CC0-1.0; ADR 0009 section 5).
+m440, m446, m449: size arrays to the entries the game uses
+Applied in order by runtimes/gc_wii/mp4/CMakeLists.txt with `git apply`.
+
+Issue #123. The decomp split each of these arrays into a short array and the bytes after it (padding or
+an unused char block), and the game fills and reads the whole run: m440's unk20 (9 entries), m446's unkC
+(10 models) and stage lights unkA (3), m449's unk_1C4 (16 counters). The arrays now have their full size
+and the same layout, so the memory and the results are the console's.
+
+diff --git a/include/REL/m440Dll.h b/include/REL/m440Dll.h
+index a391fb5..ee1011c 100644
+--- a/include/REL/m440Dll.h
++++ b/include/REL/m440Dll.h
+@@ -131,8 +131,7 @@ typedef struct _unkStruct8 {
+     unkStruct11 unk0[3];
+     s16 unk18[3];
+     s16 unk1E;
+-    unkStruct11 unk20[3];
+-    char unk38[0x30];
++    unkStruct11 unk20[9]; /* the 3 entries and 0x30 bytes the decomp split them into; filled and read 9 at a time */
+     float unk68[5];
+     Vec unk7C;
+     Vec unk88;
+diff --git a/include/REL/m446Dll.h b/include/REL/m446Dll.h
+index 735ea77..5e2fac2 100644
+--- a/include/REL/m446Dll.h
++++ b/include/REL/m446Dll.h
+@@ -97,7 +97,7 @@ typedef struct _unkStruct7 {
+     };
+     s32 unk4;
+     s32 unk8;
+-    s16 unkC[9];
++    s16 unkC[10]; /* model 0 and the 9 extra models; the decomp's [9] left the last in the padding before unk20 */
+     Vec unk20;
+     Vec unk2C;
+     Vec unk38;
+@@ -151,8 +151,7 @@ typedef struct _unkStruct8 {
+ 
+ typedef struct _unkStruct9 {
+     s16 unk0[5];
+-    s16 unkA[2];
+-    s16 unkE;
++    s16 unkA[3]; /* 3 lights; the decomp's unkA[2] and unkE */
+     float unk10;
+     float unk14;
+     s32 unk18;
+diff --git a/src/REL/m449Dll/main.c b/src/REL/m449Dll/main.c
+index 9d7a44a..48aba03 100644
+--- a/src/REL/m449Dll/main.c
++++ b/src/REL/m449Dll/main.c
+@@ -88,8 +88,7 @@ typedef struct M449DllWork {
+     float unk_194[4];
+     float unk_1A4[4];
+     s32 unk_1B4[4];
+-    s32 unk_1C4[4];
+-    char unk1D4[0x30];
++    s32 unk_1C4[16]; /* 4 counters and the 0x30 bytes after them, which the game counts up 16 at a time */
+     s32 unk_204;
+     s32 unk_208;
+     s32 unk_20C;

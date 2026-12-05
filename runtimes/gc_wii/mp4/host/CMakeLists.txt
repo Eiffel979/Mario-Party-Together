@@ -88,43 +88,37 @@ if(MPT_MP4_RECIPE_LAYOUT_PROBE STREQUAL "ON" OR MPT_MP4_RECIPE_LAYOUT_PROBE STRE
 elseif(NOT MPT_MP4_RECIPE_LAYOUT_PROBE STREQUAL "OFF")
   message(FATAL_ERROR "MPT_MP4_RECIPE_LAYOUT_PROBE must be OFF, ON or rodata, not '${MPT_MP4_RECIPE_LAYOUT_PROBE}'")
 endif()
-# The arguments select a different module from the same tree, so they go into the build ID, but by a
-# path-independent identity: two developers building the same commit get the same id (#55 review).
-#  - MPT_DAWN_PREFIX: whether one is given. Dawn's pin is gx/dawn.lock, in the id's tree group, and the
-#    backend is a constant.
-#  - CMAKE_PREFIX_PATH (vcpkg's installed tree): the triplet, vcpkg.json and vcpkg-configuration.json,
-#    which hold the packages and the registry baseline that fix their versions.
-#  - Every other argument as it is.
-# The paths themselves go only into the host's manifest (mp4_recipe_build_id.txt). The module build
-# gets the hash as one more argument.
-set(_args_text "")
-set(_args_paths "")
-foreach(_a IN LISTS _args)
-  string(REPLACE "\\" "/" _a "${_a}")
-  if(_a MATCHES "^-DMPT_DAWN_PREFIX=(.*)$")
-    if(CMAKE_MATCH_1)
-      string(APPEND _args_text "dawn_prefix set\n")
-    else()
-      string(APPEND _args_text "dawn_prefix unset\n")
-    endif()
-    string(APPEND _args_paths "path MPT_DAWN_PREFIX ${CMAKE_MATCH_1}\n")
-  elseif(_a MATCHES "^-DCMAKE_PREFIX_PATH=(.*)$")
-    string(APPEND _args_paths "path CMAKE_PREFIX_PATH ${CMAKE_MATCH_1}\n")
-    string(APPEND _args_text "vcpkg triplet ${VCPKG_TARGET_TRIPLET}\n")
-    foreach(_vf vcpkg.json vcpkg-configuration.json)
-      set(_vp "${CMAKE_SOURCE_DIR}/${_vf}")
-      if(EXISTS "${_vp}")
-        file(SHA256 "${_vp}" _vh)
-        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_vp}")
-      else()
-        set(_vh none)
-      endif()
-      string(APPEND _args_text "vcpkg ${_vf} ${_vh}\n")
-    endforeach()
-  else()
-    string(APPEND _args_text "${_a}\n")
+# Test only (issue #124): build the module with UBSan checks, for the dump lane's sanitizer runs
+# (phase-1.md section 8, ADR 0008 section 5). OFF, or a comma-separated list of -fsanitize checks such as
+# float-cast-overflow,array-bounds. The handlers are MPT_MP4_RECIPE_SANITIZE_RUNTIME (default qa's
+# tests/support/ubsan_handlers.c): Windows' stock UBSan runtime is built for the static CRT and cannot
+# link into the /MD module. The checks and the handler source's content go into the arguments' hash, so
+# a sanitizer module has its own build ID and cache entry. Only a test build may set it, never a CI preset.
+set(MPT_MP4_RECIPE_SANITIZE OFF CACHE STRING "Test only: OFF or -fsanitize checks; the recipe builds the MP4 module with them")
+set(MPT_MP4_RECIPE_SANITIZE_RUNTIME "${CMAKE_SOURCE_DIR}/tests/support/ubsan_handlers.c" CACHE FILEPATH
+    "Test only: the UBSan handler source linked into a MPT_MP4_RECIPE_SANITIZE module")
+if(NOT MPT_MP4_RECIPE_SANITIZE STREQUAL "OFF")
+  # The guard relies on MPT_BUILD_TESTS and on the CI presets setting MPT_WARNINGS_AS_ERRORS. A future
+  # packaging or release preset must set MPT_BUILD_TESTS=OFF, or check MPT_MP4_RECIPE_SANITIZE itself, so
+  # a shipped host can never build a sanitizer module.
+  if(NOT MPT_BUILD_TESTS OR MPT_WARNINGS_AS_ERRORS)
+    message(FATAL_ERROR "MPT_MP4_RECIPE_SANITIZE is test only: it needs MPT_BUILD_TESTS=ON and no CI preset")
   endif()
-endforeach()
+  if(NOT MPT_MP4_RECIPE_SANITIZE MATCHES "^[a-z-]+(,[a-z-]+)*$")
+    message(FATAL_ERROR "MPT_MP4_RECIPE_SANITIZE must be OFF or a comma-separated list of checks, not '${MPT_MP4_RECIPE_SANITIZE}'")
+  endif()
+  list(APPEND _args "-DMPT_MP4_SANITIZE=${MPT_MP4_RECIPE_SANITIZE}"
+                    "-DMPT_MP4_SANITIZE_RUNTIME=${MPT_MP4_RECIPE_SANITIZE_RUNTIME}")
+endif()
+# The arguments select a different module from the same tree, so they go into the build ID, by a
+# path-independent identity (build_id.cmake, mpt_mp4_recipe_args_identity). The paths themselves go only
+# into the host's manifest (mp4_recipe_build_id.txt). The module build gets the hash as one more argument.
+include("${CMAKE_CURRENT_SOURCE_DIR}/../build_id.cmake")
+mpt_mp4_recipe_args_identity(TEXT _args_text PATHS _args_paths INPUTS _args_inputs
+  VCPKG_TRIPLET "${VCPKG_TARGET_TRIPLET}" VCPKG_MANIFEST_DIR "${CMAKE_SOURCE_DIR}" ARGS ${_args})
+if(_args_inputs)
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${_args_inputs})
+endif()
 string(SHA256 _args_hash "${_args_text}")
 list(APPEND _args "-DMPT_MP4_RECIPE_ARGS_HASH=${_args_hash}")
 set(MPT_MP4_RECIPE_ARGS "")
@@ -140,7 +134,6 @@ endforeach()
 # the Clang the recipe runs, its build type, the GX backend and the arguments above, with every pin
 # taken as pinned. A pinned recipe build therefore gets this exact id, which its install step checks.
 # Every input is a configure dependency, so a content change re-runs this, not only a new file.
-include("${CMAKE_CURRENT_SOURCE_DIR}/../build_id.cmake")
 # The FP flag set follows the recipe's compiler driver: clang-cl takes the MSVC-style spelling.
 get_filename_component(_recipe_cc_name "${MPT_MP4_RECIPE_CLANG_C}" NAME_WE)
 if(_recipe_cc_name MATCHES "^clang-cl")

@@ -52,6 +52,40 @@ Result findTools(const RecipeConfig& config, Tools& tools) {
   return Result::success();
 }
 
+// Environment variables that change how the module is compiled or linked without changing its build
+// ID (issue #124): CMake takes CFLAGS, CXXFLAGS, ASMFLAGS, LDFLAGS and RCFLAGS into a new build's flags,
+// CMAKE_TOOLCHAIN_FILE as the toolchain and the CMAKE_<LANG>_COMPILER_LAUNCHER and _LINKER_LAUNCHER
+// variables as wrappers around every compile and link; clang-cl reads CL and _CL_, lld-link reads LINK
+// and _LINK_, and the clang driver reads CCC_OVERRIDE_OPTIONS. Every tool the recipe runs gets them
+// empty, and the configure step also passes an empty CMAKE_TOOLCHAIN_FILE, so the build ID
+// (build_id.cmake) covers every flag. A test-only sanitizer build passes its flags as an argument
+// instead (MPT_MP4_RECIPE_SANITIZE), and the arguments are in the ID.
+constexpr const char* kClearedEnv[] = {"CFLAGS",
+                                       "CXXFLAGS",
+                                       "ASMFLAGS",
+                                       "LDFLAGS",
+                                       "RCFLAGS",
+                                       "CMAKE_TOOLCHAIN_FILE",
+                                       "CMAKE_C_COMPILER_LAUNCHER",
+                                       "CMAKE_CXX_COMPILER_LAUNCHER",
+                                       "CMAKE_C_LINKER_LAUNCHER",
+                                       "CMAKE_CXX_LINKER_LAUNCHER",
+                                       "CL",
+                                       "_CL_",
+                                       "LINK",
+                                       "_LINK_",
+                                       "CCC_OVERRIDE_OPTIONS"};
+
+}  // namespace
+
+std::map<std::string, std::string> tool_environment(const std::map<std::string, std::string>& configured) {
+  std::map<std::string, std::string> env = configured;
+  for (const char* name : kClearedEnv) env[name] = "";
+  return env;
+}
+
+namespace {
+
 std::string tail(const std::string& output) {
   constexpr std::size_t kMax = 2000;
   return output.size() <= kMax ? output : "..." + output.substr(output.size() - kMax);
@@ -105,7 +139,7 @@ class ConfigureStep final : public BuildStep {
     if (Result r = findTools(config_, tools); !r) return r;
     std::vector<std::string> argv = {
         tools.cmake, "-S", config_.gc_wii_source_dir.string(), "-B", moduleBuildDir(context).string(), "-G", "Ninja",
-        "-DCMAKE_MAKE_PROGRAM=" + tools.ninja, "-DCMAKE_C_COMPILER=" + tools.c, "-DCMAKE_CXX_COMPILER=" + tools.cxx,
+        "-DCMAKE_MAKE_PROGRAM=" + tools.ninja, "-DCMAKE_TOOLCHAIN_FILE=", "-DCMAKE_C_COMPILER=" + tools.c, "-DCMAKE_CXX_COMPILER=" + tools.cxx,
         "-DCMAKE_BUILD_TYPE=" + config_.build_type, "-DMPT_CORE_INCLUDE_DIR=" + config_.core_include_dir.string(),
         "-DMPT_BUILD_TESTS=OFF", "-DMPT_REQUIRE_GC_WII=ON", "-DMPT_BUILD_MP4_GAME_MODULE=ON"};
     const std::pair<const char*, const char*> dirs[] = {
@@ -118,7 +152,7 @@ class ConfigureStep final : public BuildStep {
     for (const std::string& a : config_.cmake_args) argv.push_back(a);
     argv.push_back("-DMPT_MP4_SOURCE_STATES=" + source_states(context));
     context.report(0.0, "cmake");
-    return runTool(context, {argv, {}, config_.env}, "Configuring the game module");
+    return runTool(context, {argv, {}, tool_environment(config_.env)}, "Configuring the game module");
   }
 
  private:
@@ -133,7 +167,7 @@ class CompileStep final : public BuildStep {
     Tools tools;
     if (Result r = findTools(config_, tools); !r) return r;
     context.report(0.0, "mp4_game");
-    return runTool(context, {{tools.cmake, "--build", moduleBuildDir(context).string(), "--target", "mp4_game"}, {}, config_.env},
+    return runTool(context, {{tools.cmake, "--build", moduleBuildDir(context).string(), "--target", "mp4_game"}, {}, tool_environment(config_.env)},
                    "Compiling the game module");
   }
 
@@ -206,7 +240,7 @@ class Mp4Recipe final : public asset_import::BuildRecipe {
                              config_.runtime_build_version + ". Restart Mario Party Together and try again.");
     Tools tools;
     if (Result r = findTools(config_, tools); !r) return r;
-    const ProcessResult r = runner.run({{tools.c, "--version"}, {}, config_.env});
+    const ProcessResult r = runner.run({{tools.c, "--version"}, {}, tool_environment(config_.env)});
     if (!r.ok()) return Result::failure(std::string(kClangC) + " --version failed. Reinstall LLVM and try again.");
     if (!parse_clang_version(r.output, info))
       return Result::failure(std::string(kClangC) + " did not report a Clang version and target.");

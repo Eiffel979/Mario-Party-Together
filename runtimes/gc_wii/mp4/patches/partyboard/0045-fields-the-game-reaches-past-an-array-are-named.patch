@@ -1,0 +1,107 @@
+Apply order 0045 against mariopartyrd/partyboard 98ac07fd1e8f7ab938bbb6fe75789fad99419010 (CC0-1.0; ADR 0009 section 5).
+shop, last5, m420, m422, m425: name the field the game reaches past an array
+Applied in order by runtimes/gc_wii/mp4/CMakeLists.txt with `git apply`.
+
+Issue #123. Each of these indexes one past an array into the field or data after it, on the console and
+on PC alike, so the result is already the console's; the sanitizer flags the index. The patch names the
+same storage: DestroyShop's shopMdlIdx[i][0]; last5's ticket loop with j = -1 writes unk02 and reads the
+zero tail of messBaseTbl; m420's unk_C4[10] is unk_D8; m422's table gains the byte that follows it in the
+console's data; m425's unk_3C[5] is unk_50 through a union. No behaviour change.
+
+diff --git a/src/REL/m420dll/player.c b/src/REL/m420dll/player.c
+index cb8b03c..5ef009f 100644
+--- a/src/REL/m420dll/player.c
++++ b/src/REL/m420dll/player.c
+@@ -332,7 +332,8 @@ void fn_1_2174(M420DllPlayerStruct *arg0)
+     s32 var_r31;
+ 
+     for (var_r31 = 0; var_r31 < 0xB; var_r31++) {
+-        espKill(arg0->unk_C4[var_r31]);
++        /* unk_C4 has 10 entries: the 11th is the next field, unk_D8, on the console and on PC alike. */
++        espKill(var_r31 < 0xA ? arg0->unk_C4[var_r31] : arg0->unk_D8);
+     }
+ }
+ 
+diff --git a/src/REL/m422Dll/main.c b/src/REL/m422Dll/main.c
+index 5bffd3a..d837fac 100644
+--- a/src/REL/m422Dll/main.c
++++ b/src/REL/m422Dll/main.c
+@@ -119,7 +119,8 @@ s32 lbl_1_data_A0[] = { DATA_MAKE_NUM(DATADIR_MARIOMOT, 0), DATA_MAKE_NUM(DATADI
+     DATA_MAKE_NUM(DATADIR_MARIOMOT, 24) };
+ 
+ u32 lbl_1_data_C0[] = { 0, 0, 0, 1, 1, 0, 0, 0 };
+-u8 lbl_1_data_E0[] = { 0, 0, 0, 1, 0, 1, 1 };
++/* fn_1_2FC also reads entry 7: on the console that is the next byte of .data, lbl_1_data_E7[0] (8). */
++u8 lbl_1_data_E0[] = { 0, 0, 0, 1, 0, 1, 1, 8 };
+ u8 lbl_1_data_E7[] = { 8, 8, 8, 0, 12, 0, 8, 8, 0 };
+ StructDataF0 lbl_1_data_F0[12][10] = { 0 };
+ 
+diff --git a/src/REL/m425Dll/thwomp.c b/src/REL/m425Dll/thwomp.c
+index 325ebae..e9dc60f 100644
+--- a/src/REL/m425Dll/thwomp.c
++++ b/src/REL/m425Dll/thwomp.c
+@@ -36,8 +36,15 @@ typedef struct M425DllUnkStruct4 {
+     float unk_30;
+     s32 unk_34;
+     s32 unk_38;
+-    s32 unk_3C[5];
+-    s32 unk_50;
++    /* The loops run unk_3C over 6 entries, the 6th being unk_50 on the console and on PC alike (an s32
++     * after an s32 array). A union says so, so the index stays in bounds. */
++    union {
++        s32 unk_3C[6];
++        struct {
++            s32 unk_3C_0_4[5];
++            s32 unk_50;
++        };
++    };
+     float unk_54[6];
+     s32 unk_6C[6];
+     s32 unk_84[6];
+diff --git a/src/game/board/last5.c b/src/game/board/last5.c
+index f92f467..dddde6e 100644
+--- a/src/game/board/last5.c
++++ b/src/game/board/last5.c
+@@ -1307,13 +1307,25 @@ static void InitLotteryTicket(void)
+ 			s32 player_spr;
+ 			
+ 			j--;
+-			work->character[j] = GWPlayer[ticket_player & 0x3].character;
+-			player_spr = playerSprTbl[work->character[j]];
++			/* The loop also runs with j = -1, as on the console. character[-1] is the field before it,
++			 * unk02, on the console and on PC alike. playerOfsTbl[-1] is the 8 bytes before the table in the
++			 * console's .data: the last two entries of messBaseTbl, both 0, so (0.0f, 0.0f). */
++			if (j >= 0) {
++				work->character[j] = GWPlayer[ticket_player & 0x3].character;
++				player_spr = playerSprTbl[work->character[j]];
++			} else {
++				work->unk02 = GWPlayer[ticket_player & 0x3].character;
++				player_spr = playerSprTbl[(s8)work->unk02];
++			}
+ 			member = j+1;
+ 			BoardSpriteCreate(player_spr, 1500, NULL, &sprite);
+ 			HuSprGrpMemberSet(work->group, member, sprite);
+ 			HuSprAttrSet(work->group, member, HUSPR_ATTR_LINEAR);
+-			HuSprPosSet(work->group, member, playerOfsTbl[j][0], playerOfsTbl[j][1]);
++			if (j >= 0) {
++				HuSprPosSet(work->group, member, playerOfsTbl[j][0], playerOfsTbl[j][1]);
++			} else {
++				HuSprPosSet(work->group, member, 0.0f, 0.0f);
++			}
+ 			ticket_player >>= 2;
+ 		}
+ 		numTickets++;
+diff --git a/src/game/board/shop.c b/src/game/board/shop.c
+index f741cc9..3117180 100644
+--- a/src/game/board/shop.c
++++ b/src/game/board/shop.c
+@@ -387,7 +387,8 @@ static void DestroyShop(void)
+     s32 i;
+ 
+     for (i = 0; i < 2; i++) {
+-        BoardModelHookReset(shopMdlIdx[0][i]);
++        /* Was shopMdlIdx[0][i]: the same two elements of the s16[2][1] array, indexed in bounds. */
++        BoardModelHookReset(shopMdlIdx[i][0]);
+     }
+     temp_r30 = BoardShopHostGet();
+     for (i = 0; i < 3; i++) {

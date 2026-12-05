@@ -1,0 +1,37 @@
+Apply order 0056 against mariopartyrd/partyboard 98ac07fd1e8f7ab938bbb6fe75789fad99419010 (CC0-1.0; ADR 0009 section 5).
+m427: size unk18E to its five flags, and skip an unused read for empty slots
+Applied in order by runtimes/gc_wii/mp4/CMakeLists.txt with `git apply`.
+
+Issue #123. unk18E is indexed 0 to 4 (one flag per unk3A0 entry); the decomp split it into unk18E[2],
+padding and unk194[4], the same bytes. For an empty slot (unk44 == -1) fn_1_73BC reads unk3C[-1] to
+compute an address it never uses; fn_1_DC0C has no side effects, so the call is skipped. The results are
+the console's.
+
+diff --git a/src/REL/m427Dll/map.c b/src/REL/m427Dll/map.c
+index 8ee7da8..ea01b08 100644
+--- a/src/REL/m427Dll/map.c
++++ b/src/REL/m427Dll/map.c
+@@ -153,8 +153,7 @@ typedef struct M427DllMapSubstruct3 {
+     M427DllMapUNKB8 unkB8[2][2];
+     s16 unk178[3];
+     M427DllMapUNK17E unk17E[2][2];
+-    s16 unk18E[2];
+-    char unk194[4];
++    s16 unk18E[5]; /* one flag per unk3A0 entry; the decomp's unk18E[2], padding and unk194[4] */
+ } M427DllMapSubstruct3; // sizeof 0x198
+ 
+ typedef struct M427DllMapStruct3Sub {
+@@ -1284,7 +1283,13 @@ void fn_1_73BC(void)
+     for (var_r27 = 0, var_r31 = lbl_1_bss_158.unk4; var_r27 < 2; var_r27++, var_r31++) {
+         for (var_r29 = 0; var_r29 < 0xA; var_r29++) {
+             var_r28 = &Hu3DData[var_r31->unk2[var_r29]];
++#ifdef MPT_PC
++            /* unk44 is -1 for an empty slot; that branch never uses the result, and fn_1_DC0C only computes
++             * an address, so skip the read before unk3C (issue #123). */
++            var_r30 = (var_r31->unk44[var_r29] == -1) ? NULL : fn_1_DC0C(lbl_1_bss_E8[var_r31->unk0], var_r31->unk3C[var_r31->unk44[var_r29]]);
++#else
+             var_r30 = fn_1_DC0C(lbl_1_bss_E8[var_r31->unk0], var_r31->unk3C[var_r31->unk44[var_r29]]);
++#endif
+             var_f31 = -2000.0f * var_r29;
+             if (((var_r31->unk84.z - 25000.0f) < var_f31) && ((3000.0f + var_r31->unk84.z) > var_f31)) {
+                 if (var_r31->unk44[var_r29] == -1) {
