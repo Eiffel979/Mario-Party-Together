@@ -1,22 +1,23 @@
 /* UBSan handlers for the dump lane's sanitizer runs (phase-1.md section 8, ADR 0008 section 5, issue #111).
  *
- * Not built by CMake: a manual qa tool. Windows' stock UBSan runtime (clang_rt.ubsan_standalone) is
- * built for the static CRT and cannot link into the /MD game module (lld-link: /failifmismatch
- * RuntimeLibrary). This file replaces it for the two checks the runs use, float-cast-overflow and
- * array-bounds: it logs each distinct site and call stack once, continues (the checks never change a
- * value, so the trail stays the normal build's), and prints per-site hit counts at exit.
+ * Built only through the test-only host option MPT_MP4_RECIPE_SANITIZE (docs/titles/mp4.md section 25.1).
+ * Windows' stock UBSan runtime (clang_rt.ubsan_standalone) is built for the static CRT and cannot link
+ * into the /MD game module (lld-link: /failifmismatch RuntimeLibrary). This file replaces it for the two
+ * checks the runs use, float-cast-overflow and array-bounds: it logs each distinct site and call stack
+ * once, continues (the checks never change a value, so the trail stays the normal build's), and prints
+ * per-site hit counts at exit.
  *
- * Use (x64 Native Tools prompt, a Release host build of this tree, a scratch MPT_BUILD_CACHE outside the
- * dump folder; nothing here reads or writes the dump):
- *   clang-cl /nologo /MD /O2 /c ubsan_handlers.c /Fo<dir>\ubsan_handlers.obj
- *   set CFLAGS=-fsanitize=float-cast-overflow,array-bounds
- *   set CXXFLAGS=%CFLAGS%
- *   set LDFLAGS=/NODEFAULTLIB:clang_rt.ubsan_standalone-x86_64.lib /NODEFAULTLIB:clang_rt.ubsan_standalone_cxx-x86_64.lib <dir>\ubsan_handlers.obj
+ * Use (a RelWithDebInfo clang-cl host build of this tree with MPT_BUILD_TESTS=ON, null backend, and a
+ * build cache of its own outside the dump folder; nothing here reads or writes the dump):
+ *   cmake ... -DMPT_MP4_RECIPE_SANITIZE=float-cast-overflow,array-bounds
  *   set MPT_UBSAN_LOG=<file outside the repository>
- *   mpt_dump_lane --supervise --boot mp4 --party ...            (or --verify-replay FILE, or --e2)
- * The recipe passes the environment to the module's first configure, so a fresh MPT_BUILD_CACHE is needed
- * per flag set. Caution: today these flags do not change the module's build ID (qa finding, P1-22); keep
- * such a cache separate and delete it after the run. Symbolize the logged stack addresses with
+ *   mpt_dump_lane --supervise --boot mp4 --party --every 1000   (or --e2 --e2-rows ..., --verify-replay FILE)
+ * The recipe passes the checks to the module build (MPT_MP4_SANITIZE), which compiles everything linked
+ * into the module with them, links this file (MPT_MP4_RECIPE_SANITIZE_RUNTIME, default this path) and
+ * drops the stock runtime. The checks and this file's content hash are in the module's build ID, so editing
+ * this file gives a new sanitizer module. Do not set CFLAGS, CXXFLAGS or LDFLAGS by hand: since issue #124
+ * the recipe clears them (and the other ambient flag variables) for every tool, so that procedure now
+ * gives an unsanitized run without any error. Symbolize the logged stack addresses with
  *   llvm-symbolizer --obj=<cache>\builds\mp4\<key>\module\mp4_game.dll 0x<address>
  * Self-test: clang-cl /MD -fsanitize=float-cast-overflow,array-bounds -DMPT_UBSAN_SELFTEST ubsan_handlers.c
  * must log one float-cast site and two out-of-bounds sites (index 5, and index -1 from a signed 16-bit
