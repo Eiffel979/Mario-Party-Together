@@ -24,27 +24,20 @@ void AudioOut::push(const AudioChunk& chunk) {
   rate_ = chunk.sample_rate;
   channels_ = chunk.channels;
 
-  const std::uint64_t bytes_per_second = static_cast<std::uint64_t>(rate_) * channels_ * 2;
-  const std::uint64_t max_queued = bytes_per_second * kMaxQueuedMs / 1000;
+  // Start-up pre-buffer (P1-24 b): while disarmed (open, resume, or after a drain), top
+  // the queue up with silence to kPrebufferMs first, deep enough that a long step does not
+  // run the device dry (see audio_queue.h for the latency trade-off). Presentation latency
+  // only; never game state.
   const int queued = SDL_GetAudioStreamQueued(stream_);
-  if (queued >= 0 && static_cast<std::uint64_t>(queued) > max_queued) {
+  const audio_queue::Plan plan = audio_queue::plan_push(queued > 0 ? static_cast<std::uint64_t>(queued) : 0, rate_,
+                                                        channels_, armed_.load(std::memory_order_relaxed));
+  if (plan.drop) {
     ++drops_;  // a skip, not silence
     return;
   }
-
-  // Start-up pre-buffer (P1-24 b): the device's first pull after a start wants a whole
-  // device buffer, often more than one frame of audio, so a stream started from one chunk
-  // plays silence at once and then runs with no margin. While disarmed (open, resume, or
-  // after a drain), top the queue up with silence to kPrebufferMs first. Presentation
-  // latency only; never game state.
-  if (!armed_.load(std::memory_order_relaxed)) {
-    const std::uint64_t frame_bytes = static_cast<std::uint64_t>(channels_) * 2;
-    const std::uint64_t target = bytes_per_second * kPrebufferMs / 1000 / frame_bytes * frame_bytes;
-    const std::uint64_t have = queued > 0 ? static_cast<std::uint64_t>(queued) : 0;
-    if (have < target) {
-      silence_.assign(static_cast<std::size_t>(target - have), std::byte{0});
-      SDL_PutAudioStreamData(stream_, silence_.data(), static_cast<int>(silence_.size()));
-    }
+  if (plan.silence_bytes > 0) {
+    silence_.assign(static_cast<std::size_t>(plan.silence_bytes), std::byte{0});
+    SDL_PutAudioStreamData(stream_, silence_.data(), static_cast<int>(silence_.size()));
   }
   if (SDL_PutAudioStreamData(stream_, chunk.samples.data(), static_cast<int>(chunk.samples.size_bytes()))) arm();
 }
