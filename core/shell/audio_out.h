@@ -19,6 +19,7 @@
 
 #include <SDL3/SDL_audio.h>
 
+#include "audio_queue.h"
 #include "mpt/core/media.h"
 
 namespace mpt::shell {
@@ -50,9 +51,10 @@ class AudioOut {
   std::uint64_t underrun_events() const { return underruns_.load(std::memory_order_relaxed); }
   std::uint64_t drops() const { return drops_; }
 
-  static constexpr std::uint32_t kMaxQueuedMs = 150;
+  // The queue policy and its latency trade-off live in audio_queue.h.
+  static constexpr std::uint32_t kMaxQueuedMs = audio_queue::kMaxQueuedMs;
   // Silence queued ahead of the first chunk after open, resume or a drain.
-  static constexpr std::uint32_t kPrebufferMs = 50;
+  static constexpr std::uint32_t kPrebufferMs = audio_queue::kPrebufferMs;
 
  private:
   static void SDLCALL on_get(void* userdata, SDL_AudioStream* stream, int additional_amount, int total_amount);
