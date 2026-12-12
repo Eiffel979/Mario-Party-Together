@@ -13,6 +13,9 @@ namespace {
 
 constexpr std::uint32_t kRate = 32000;
 constexpr std::uint8_t kStereo = 2;
+// Slack for one device pull. At most 10 ms, or the pre-buffer check below fails
+// (160 >= 150 + slack).
+constexpr std::uint32_t kDevicePullMs = 10;
 
 // Bytes the device drains in `ms` of real time.
 constexpr std::uint64_t drained(std::uint32_t ms) { return aq::bytes_for_ms(ms, kRate, kStereo); }
@@ -41,13 +44,13 @@ TEST_CASE("audio_queue: a start tops the queue up to the pre-buffer") {
 }
 
 TEST_CASE("audio_queue: the pre-buffer covers a 150 ms step plus a device pull") {
-  // A 150 ms step during which nothing is put, plus one 10 ms device pull of slack.
-  CHECK(drained(aq::kPrebufferMs) >= drained(150) + drained(10));
+  // A 150 ms step during which nothing is put, plus one device pull of slack.
+  CHECK(drained(aq::kPrebufferMs) >= drained(150) + drained(kDevicePullMs));
 }
 
 TEST_CASE("audio_queue: the steady state does not drop") {
   // Pre-buffer plus one frame (~17 ms) plus a device pull is well under the cap.
-  const std::uint64_t steady = drained(aq::kPrebufferMs) + drained(17) + drained(20);
+  const std::uint64_t steady = drained(aq::kPrebufferMs) + drained(17) + drained(kDevicePullMs);
   CHECK_FALSE(aq::plan_push(steady, kRate, kStereo, true).drop);
   CHECK_FALSE(aq::plan_push(drained(aq::kMaxQueuedMs), kRate, kStereo, true).drop);
   CHECK(aq::plan_push(drained(aq::kMaxQueuedMs) + 4, kRate, kStereo, true).drop);

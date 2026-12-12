@@ -10,6 +10,12 @@
 // what is queued when it starts, plus one device pull of slack. The cost is the same
 // amount of steady-state audio latency: audio plays kPrebufferMs behind its frame. When
 // the step spikes are fixed this can come down again.
+//
+// The pre-buffer only covers a stall if the pacer catches up afterwards: a stall past the
+// shell's kMaxLagNs (250 ms) resets pacing, so the queue stays drained until the next
+// disarm (a tracked follow-up). When the host runs slightly fast, the steady-state queue
+// can creep up to the kMaxQueuedMs cap, so kPrebufferMs is the minimum delay, not the
+// typical one.
 
 #include <cstdint>
 
