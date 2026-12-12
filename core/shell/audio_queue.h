@@ -11,9 +11,11 @@
 // amount of steady-state audio latency: audio plays kPrebufferMs behind its frame. When
 // the step spikes are fixed this can come down again.
 //
-// The pre-buffer only covers a stall if the pacer catches up afterwards: a stall past the
-// shell's kMaxLagNs (250 ms) resets pacing, so the queue stays drained until the next
-// disarm (a tracked follow-up). When the host runs slightly fast, the steady-state queue
+// The pre-buffer only covers a stall if the pacer catches up afterwards. A stall past the
+// shell's kMaxLagNs (250 ms) resets pacing and drops the backlog, so nothing would refill
+// the queue; the shell therefore disarms output on that reset (#140), and the next push
+// tops the queue up to kPrebufferMs again. Such a stall costs one underrun event, not a
+// run of them. When the host runs slightly fast, the steady-state queue
 // can creep up to the kMaxQueuedMs cap, so kPrebufferMs is the minimum delay, not the
 // typical one.
 
