@@ -700,6 +700,9 @@ class Shell final : public IShellCommands {
     } else if (now - deadline > kMaxLagNs) {
       pacer_.reset(now);
       ++late_resets_;
+      // The backlog is dropped, so nothing will refill the drained audio queue: disarm,
+      // and the next push tops it up to the pre-buffer again (#140, audio_queue.h).
+      audio_.disarm();
     }
   }
 
