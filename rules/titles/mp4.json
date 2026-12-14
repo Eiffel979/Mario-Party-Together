@@ -3,6 +3,10 @@
   "version": 1,
   "title": "mp4",
   "frame_rate": 60,
+  "unconfirmed": {
+    "owner": "runtime-gc-wii, P2-12",
+    "fields": ["frame_rate", "length", "defaults", "limits", "pool_required_types", "excludable", "unlock_required"]
+  },
   "length": {
     "unit": "turns",
     "min": 10,
@@ -105,7 +109,7 @@
     },
     "cpu_difficulty": {
       "status": "unsupported",
-      "reason": "not in ResolvedRuleset v0; proposed for v1 (ADR 0016)"
+      "reason": "out of Phase 2 scope (architect ruling on ADR 0016: not part of P2-12)"
     }
   },
   "boards": [

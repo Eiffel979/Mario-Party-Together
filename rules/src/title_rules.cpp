@@ -66,7 +66,7 @@ ContentId id_of(const json& j, TitleId title, std::string_view kind, const std::
 }
 
 TitleRules parse(const json& j) {
-  only_keys(j, {"format", "version", "title", "frame_rate", "length", "defaults", "limits", "bonus_star_awards",
+  only_keys(j, {"format", "version", "title", "frame_rate", "unconfirmed", "length", "defaults", "limits", "bonus_star_awards",
                 "pool_required_types", "capabilities", "boards", "minigames"},
             "title rules");
   if (need(j, "format", "title rules") != "mpt.title_rules") throw Bad("format must be mpt.title_rules");
@@ -77,6 +77,22 @@ TitleRules parse(const json& j) {
   t.title = *title;
   t.frame_rate = int_of(need(j, "frame_rate", "title rules"), "frame_rate");
   if (t.frame_rate <= 0) throw Bad("frame_rate must be positive");
+
+  if (j.contains("unconfirmed")) {
+    const json& u = j["unconfirmed"];
+    only_keys(u, {"owner", "fields"}, "unconfirmed");
+    t.unconfirmed_owner = string_of(need(u, "owner", "unconfirmed"), "unconfirmed.owner");
+    static constexpr std::string_view kKnown[] = {"frame_rate", "length", "defaults", "limits", "bonus_star_awards",
+                                                  "pool_required_types", "capabilities", "excludable", "unlock_required",
+                                                  "party_eligible", "type", "tags"};
+    for (const json& f : need(u, "fields", "unconfirmed")) {
+      const std::string field = string_of(f, "unconfirmed.fields");
+      if (std::find(std::begin(kKnown), std::end(kKnown), field) == std::end(kKnown))
+        throw Bad("unconfirmed.fields has an unknown member '" + field + "'");
+      t.unconfirmed.push_back(field);
+    }
+    if (t.unconfirmed_owner.empty() || t.unconfirmed.empty()) throw Bad("unconfirmed needs an owner and at least one field");
+  }
 
   const json& len = need(j, "length", "title rules");
   only_keys(len, {"unit", "min", "max", "step", "default"}, "length");

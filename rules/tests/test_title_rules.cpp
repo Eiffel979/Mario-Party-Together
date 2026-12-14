@@ -48,6 +48,9 @@ TEST_CASE("title rules are strict") {
   CHECK(parse_error(replace(good, R"("type":"2v2")", R"("type":"3v1")")).find("unknown type") != std::string::npos);
   CHECK(parse_error(replace(good, R"("step":5)", R"("step":0)")).find("length") != std::string::npos);
   CHECK(parse_error("[]").size() > 0);
+  CHECK(parse_error(replace(good, R"("frame_rate":60,)", R"("frame_rate":60,"unconfirmed":{"owner":"x","fields":["speed"]},)"))
+            .find("unknown member") != std::string::npos);
+  CHECK(synthetic_title().unconfirmed.empty());
 }
 
 TEST_CASE("the built-in title rules") {
@@ -66,6 +69,11 @@ TEST_CASE("the built-in title rules") {
                              "per_seat_starting_coins"})
     CHECK_FALSE_MESSAGE(mp4.capability(option).supported, option);
   CHECK(mp4.length.default_value == 20);
+  CHECK_FALSE(mp4.capability("cpu_difficulty").supported);
+  // Ranges, defaults and pool rules stay marked until runtime-gc-wii confirms them (P2-12).
+  CHECK(mp4.unconfirmed_owner.find("runtime-gc-wii") != std::string::npos);
+  for (const char* field : {"length", "defaults", "limits", "pool_required_types", "excludable", "unlock_required"})
+    CHECK_MESSAGE(std::find(mp4.unconfirmed.begin(), mp4.unconfirmed.end(), field) != mp4.unconfirmed.end(), field);
 }
 
 TEST_CASE("every data file in presets/ and titles/ is embedded") {

@@ -64,6 +64,11 @@ struct MinigameRule {
 struct TitleRules {
   TitleId title = TitleId::mp1;
   std::int32_t frame_rate = 60;
+  // Values not yet confirmed against the game by the title's runtime owner: top-level members of the
+  // file ("length", "limits", ...) or per-entry members ("excludable", "unlock_required"). They are
+  // used as they are; a wrong value is corrected in the file. Empty when everything is confirmed.
+  std::vector<std::string> unconfirmed{};
+  std::string unconfirmed_owner{};
   LengthRule length{};
   std::int32_t default_starting_coins = 0;
   std::int32_t default_star_cost = 0;

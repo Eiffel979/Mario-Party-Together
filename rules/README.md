@@ -24,8 +24,9 @@ listed there.
    title with rules were installed. The editor and the preset tests use it.
 3. On the host, `resolve_ruleset(ruleset, builtin_title_rules(), installed, seed)`: gives a
    `Resolution` (title + core `ResolvedRuleset`) for one session, or errors.
-4. The host sends `canonical_bytes(resolution)` to every peer. Peers read it with `parse_canonical`
-   and compare `ruleset_hash` in the handshake. The same bytes go in the replay header (ADR 0016 draft).
+4. The host sends `encode_canonical_ruleset(resolution)` to every peer. Peers read it with
+   `decode_canonical_ruleset` and compare `canonical_ruleset_digest` in the handshake. The same bytes go
+   in the replay header (ADR 0006 format v1, ADR 0016).
 
 `to_json(ruleset)` is the compact form of a ruleset file (sorted keys, no whitespace), for saving and
 for showing a ruleset to peers in the lobby before it is resolved.
@@ -70,7 +71,11 @@ title file must have a row for every key. A runtime owner who implements a hook 
 | `minigames` (`include`, `exclude`) | `minigame_pool` | `minigame_pool` | Draw minigames only from the pool, for every draw the board makes. An empty pool means the title's own. | supported (P2-12) |
 | `items.exclude` | `items` | none (ADR 0016) | Never offer or give the listed items. | unsupported |
 | `spaces.exclude` | `spaces` | none (ADR 0016) | Replace the listed space kinds. | unsupported |
-| `cpu.difficulty` | `cpu_difficulty` | none (ADR 0016) | Each CPU seat's level. | unsupported |
+| `cpu.difficulty` | `cpu_difficulty` | none (ADR 0016) | Each CPU seat's level. | unsupported (out of Phase 2) |
+
+MP4's frame rate, turn range, defaults, value limits, required pool types, non-excludable minigames
+and the board unlock flag are listed under `unconfirmed` in `titles/mp4.json` until runtime-gc-wii
+confirms them with P2-12. They are used as they are, and a wrong value is corrected in that file.
 
 "supported (P2-12)" means the hook is planned for Phase 2 and the row describes it. Until
 `Mp4Adapter::applyRuleset` implements it, the adapter refuses the ruleset with an error at session
@@ -104,12 +109,18 @@ seed and the set of boards, never on the order the file lists them in. Boards wi
 
 ## Canonical bytes and hash
 
-`canonical_bytes` writes one JSON object by hand: keys in byte order, no whitespace, integers in
+`encode_canonical_ruleset` writes one JSON object by hand: keys in byte order, no whitespace, integers in
 decimal, the seed as 16 lowercase hex digits, unset fields omitted, the pool sorted and deduplicated,
-with `"format":"mpt.resolved_ruleset"` and `"version":0` (the `ResolvedRuleset` version). The hash is
+with `"format":"mpt.resolved_ruleset"` and `"version":1` (`kResolvedRulesetVersion`). The seed is
+covered (ADR 0016). The hash is
 SHA-256 of those bytes. Floats never appear. A test pins the bytes and hash of a sample, so a change on
-any compiler or platform fails CI. `parse_canonical` refuses any input that is not byte-for-byte
-canonical.
+any compiler or platform fails CI. `decode_canonical_ruleset` refuses any input that is not
+byte-for-byte canonical.
+
+The codec is handwritten and depends on core only. It is declared in namespace `mpt` with the names
+core will use, because ADR 0016 moves it into `core/` (P2-03); until then it lives in
+`include/mpt/rules/canonical.h`, and the move changes only the include path. `Resolution` is an alias
+of `mpt::TitledRuleset`.
 
 ## Adding a title or a preset
 
