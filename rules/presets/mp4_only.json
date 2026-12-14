@@ -1,0 +1,7 @@
+{
+  "format": "mpt.ruleset",
+  "version": 1,
+  "name": "Mario Party 4 Only",
+  "description": "Mario Party 4 with the game's own defaults. Board, turns and bonus stars are chosen in the game's party setup.",
+  "titles": ["mp4"]
+}
