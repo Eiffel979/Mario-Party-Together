@@ -1,6 +1,6 @@
 #pragma once
 
-// The exact toolchain a recipe accepts (Phase 2 work item P2-21, ADR 0009 proposed
+// The exact toolchain a recipe accepts (Phase 2 work item P2-21, ADR 0009 accepted
 // amendment "exact toolchain pin").
 //
 // ADR 0009 already puts the compiler's version into the build key and the module's
