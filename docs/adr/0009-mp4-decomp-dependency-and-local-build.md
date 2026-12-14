@@ -220,8 +220,8 @@ It does not hash our own module code (`mp4/src`, `sdk`, `gx/src`, `musyx/src`), 
 - **The fallback is now viable.** If Party Board stops being viable, the fallback in this ADR pins `marioparty4` at `5b01c79b4910525e3fc5aa312eddd6d014e7f337` or a later commit, by full hash, through an amendment to this ADR. The costs listed under "Fallback" are unchanged.
 - **D2 and A1.** The user's D2 condition ("license confirmed with upstream before any distribution beyond developers") named `marioparty4`. With #663 merged, that upstream confirmation exists. Lifting I4 still needs the end-user delivery decision (D1, toolchain), and the project license is now GPL-3.0 (ADR 0012), with which CC0 is compatible. The user confirmed on 2026-12-01 that this answers D2 and A1 (`docs/phases/phase-3.md` §10, U-7).
 
-## Proposed amendment (asset-import, for architect): exact toolchain pin and path-independent builds (P2-21)
-**Status of this section:** proposed by asset-import on 2026-12-13, not approved. Phase 2 plan §3.3 and O5.
+## Amendment for Phase 2: exact toolchain pin and path-independent builds (P2-21)
+**Status of this section:** Accepted (architect, 2026-12-13). Proposed by asset-import the same day. Phase 2 plan §3.3, P2-21 and O5. The MP4 recipe names the pin in a runtime-gc-wii change that follows; until then the check does not run for MP4.
 
 ### Context
 The amendment after P1-10 makes the toolchain part of the build key, and the amendment after P1-16 puts compiler ID, version and target into `build_id`. Both **record** the compiler. Neither **requires** one. In Phase 1 that was enough, because every module was built and run on one machine. In Phase 2 two machines must build the same module to join each other (§3.2 of the phase 2 plan): a peer with clang 22.1.4 and a host with clang 22.1.3 get different `build_id`s and are refused, and the refusal says nothing about how to fix it. The Phase 1 reference machine and all Phase 1 evidence (E7, golden trails, the hash manifest) use **clang-cl 22.1.3** (ADR 0007, P1-14 gate, phase 1 plan §11).
