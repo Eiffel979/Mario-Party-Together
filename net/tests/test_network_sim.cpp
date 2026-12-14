@@ -447,13 +447,25 @@ TEST_CASE("profileByName knows the CI profiles") {
   const auto o2 = profileByName("o2");
   REQUIRE(o2);
   CHECK(2 * o2->latency_us == 100'000);  // 100 ms RTT
-  CHECK(2 * o2->jitter_us == 20'000);    // 20 ms RTT jitter
+  CHECK(o2->jitter_us == 20'000);        // +/- 20 ms per direction (ADR 0015 §8)
   CHECK(o2->loss_ppm == 20'000);         // 2 %
   CHECK(o2->reorder_ppm > 0);
   CHECK(o2->duplicate_ppm > 0);
   const auto o6 = profileByName("o6");
   REQUIRE(o6);
   CHECK(2 * o6->latency_us == 150'000);
+  // O6 is the O2 run at a higher RTT: every other field equals o2's.
+  LinkProfile o6_at_o2_latency = *o6;
+  o6_at_o2_latency.latency_us = o2->latency_us;
+  CHECK(o6_at_o2_latency.jitter_us == o2->jitter_us);
+  CHECK(o6_at_o2_latency.loss_ppm == o2->loss_ppm);
+  CHECK(o6_at_o2_latency.reorder_ppm == o2->reorder_ppm);
+  CHECK(o6_at_o2_latency.reorder_extra_us == o2->reorder_extra_us);
+  CHECK(o6_at_o2_latency.duplicate_ppm == o2->duplicate_ppm);
+  CHECK(o6_at_o2_latency.mtu == o2->mtu);
+  CHECK(o6_at_o2_latency.preserve_order == o2->preserve_order);
+  CHECK(o6_at_o2_latency.burst_enter_ppm == o2->burst_enter_ppm);
+  CHECK(o6_at_o2_latency.bandwidth_bps == o2->bandwidth_bps);
   for (const char* name : {"lan", "o2", "o6", "bad"}) {
     const auto p = profileByName(name);
     REQUIRE(p);
@@ -559,5 +571,5 @@ TEST_CASE("link seeds do not collide across seeds and endpoint pairs") {
 TEST_CASE("pinned trace: the o2 star run is identical on every platform") {
   // If this changes, the simulator's behaviour changed: every seeded netplay test result
   // changes with it. Update the value only together with a note in the commit message.
-  CHECK(starTrace(20261213, "o2") == 0xDD09914469E82667ull);
+  CHECK(starTrace(20261213, "o2") == 0x51CB6BB8C2F2BF0Cull);
 }

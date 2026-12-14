@@ -64,7 +64,8 @@ struct LinkProfile {
 };
 
 // Named profiles for CI (ADR 0015 §8): "perfect", "lan", "o2", "o6", "bad". The values are
-// per direction, so "o2" (100 ms RTT, 20 ms RTT jitter) is 50 ms +/- 10 ms each way.
+// per direction. "o2" (100 ms RTT, 20 ms jitter) is 50 ms each way with a triangular
+// variation of +/- 20 ms per direction; "o6" is "o2" at 75 ms each way (150 ms RTT).
 std::optional<LinkProfile> profileByName(std::string_view name);
 
 struct Datagram {

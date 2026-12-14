@@ -21,8 +21,9 @@ Every netplay test runs on it, in public CI and on the dump lane (O2, O3, O6).
 - **Reproducible**: each link has its own xoshiro256** PRNG derived from the seed and its
   endpoints, so traffic on one link never changes another, and a seed gives the same trace on
   every platform. `traceHash()` summarizes the deliveries and drops; a test pins one trace.
-- **Profiles** for CI: `perfect`, `lan`, `o2` (100 ms RTT, 20 ms jitter, 2 % loss, reordering,
-  duplication), `o6` (150 ms RTT) and `bad` (burst loss and a 2 Mbit/s uplink). Values are per
-  direction.
+- **Profiles** for CI, all values per direction: `perfect`, `lan`, `o2` (100 ms RTT, so 50 ms
+  each way; "20 ms jitter" means a triangular delay variation of ±20 ms per direction around
+  that; 2 % loss, reordering, duplication), `o6` (`o2` at 150 ms RTT, nothing else changed) and
+  `bad` (burst loss and a 2 Mbit/s uplink).
 
 Tests: `net_sim_selftest` (`tests/test_network_sim.cpp`, `tests/test_sim_rng.cpp`).

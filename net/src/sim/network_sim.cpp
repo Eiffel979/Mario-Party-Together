@@ -48,24 +48,22 @@ std::optional<LinkProfile> profileByName(std::string_view name) {
     p.jitter_us = 200;
     return p;
   }
-  if (name == "o2") {  // phase-2 plan O2: 100 ms RTT, 20 ms jitter, 2 % loss, reorder, duplicates
-    p.latency_us = 50'000;
-    p.jitter_us = 10'000;
-    p.loss_ppm = 20'000;
-    p.reorder_ppm = 10'000;
-    p.reorder_extra_us = 20'000;
-    p.duplicate_ppm = 5'000;
-    return p;
-  }
-  if (name == "o6") {  // phase-2 plan O6: 150 ms RTT
+  // Phase-2 plan O2: 100 ms RTT, 20 ms jitter, 2 % loss, reordering and duplication.
+  // "20 ms jitter" is a per-direction delay variation, triangular over +/- 20 ms around the
+  // base latency (architect ruling on ADR 0015 §8).
+  p.latency_us = 50'000;
+  p.jitter_us = 20'000;
+  p.loss_ppm = 20'000;
+  p.reorder_ppm = 10'000;
+  p.reorder_extra_us = 20'000;
+  p.duplicate_ppm = 5'000;
+  if (name == "o2") return p;
+  if (name == "o6") {  // phase-2 plan O6: the O2 run at 150 ms RTT; nothing else changes
     p.latency_us = 75'000;
-    p.jitter_us = 10'000;
-    p.loss_ppm = 10'000;
-    p.reorder_ppm = 5'000;
-    p.reorder_extra_us = 20'000;
-    p.duplicate_ppm = 2'000;
     return p;
   }
+  p = LinkProfile{};
+  p.mtu = 1472;
   if (name == "bad") {  // worse than any exit criterion: for robustness tests
     p.latency_us = 100'000;
     p.jitter_us = 40'000;
