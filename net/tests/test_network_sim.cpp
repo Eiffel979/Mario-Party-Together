@@ -454,6 +454,34 @@ TEST_CASE("disconnect drops in-flight traffic and clears the inbox until reconne
   CHECK(sim.stats(b, a).dropped_outage == 1);
 }
 
+TEST_CASE("a short disconnect still delivers stale datagrams that were in flight") {
+  NetworkSim sim(20);
+  const EndpointId a = sim.addEndpoint();
+  const EndpointId b = sim.addEndpoint();
+  LinkProfile p;
+  p.latency_us = 50'000;
+  sim.setLinkBoth(a, b, p);
+  sim.send(a, b, numbered(0));  // due at 50 ms
+  sim.advanceTo(10'000);
+  sim.disconnect(b);
+  sim.advanceTo(20'000);
+  sim.reconnect(b);  // back before the datagram is due
+  sim.advanceTo(50'000);
+  auto got = drain(sim, b);
+  REQUIRE(got.size() == 1);
+  CHECK(numberOf(got[0]) == 0);
+  CHECK(got[0].sent_at == 0);
+  CHECK(got[0].delivered_at == 50'000);
+  CHECK(sim.stats(a, b).dropped_outage == 0);
+
+  // The same with a scheduled window that ends before the due time.
+  sim.addEndpointOutage(b, 60'000, 70'000);
+  sim.send(a, b, numbered(1));  // sent at 50 ms, due at 100 ms
+  sim.advanceTo(100'000);
+  CHECK(sim.pending(b) == 1);
+  CHECK(sim.stats(a, b).dropped_outage == 0);
+}
+
 TEST_CASE("deliveries are ordered by time, then by the order they were scheduled") {
   NetworkSim sim(17);
   const EndpointId a = sim.addEndpoint();

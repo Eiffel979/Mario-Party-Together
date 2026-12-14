@@ -19,8 +19,10 @@ Every netplay test runs on it, in public CI and on the dump lane (O2, O3, O6).
   outgoing links, like a home upload, with its own tail-drop limit. A datagram goes through
   the sender's uplink first, then through its link's bottleneck, if any.
 - **Outages**: per link, per endpoint, partitions between groups, and `disconnect` /
-  `reconnect`. A datagram is lost if its path is down when it is sent or when it is due, so a
-  disconnect also loses what is in flight.
+  `reconnect`. A datagram is lost if its path is down at the moment it is sent or at the
+  moment it is due; nothing else counts. An outage that covers a datagram's due time loses it,
+  but one that starts and ends while it is in flight does not, so after a short disconnect
+  stale datagrams still arrive, as on a real path. `disconnect` also clears the inbox.
 - **Reproducible**: each link has its own xoshiro256** PRNG derived from the seed and its
   endpoints, so traffic on one link never changes another, and a seed gives the same trace on
   every platform. `traceHash()` summarizes the deliveries and drops; a test pins one trace.

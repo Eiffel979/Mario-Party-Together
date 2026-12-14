@@ -119,15 +119,17 @@ class NetworkSim {
   // Sets one endpoint's uplink. Keeps what is already queued on it.
   void setUplink(EndpointId endpoint, const UplinkProfile& uplink);
 
-  // Outages: a datagram is dropped if its link or either endpoint is down when it is sent
-  // or when it is due for delivery, so a disconnect also loses what is in flight.
-  // Windows are half-open: [start, end).
+  // Outages: a datagram is dropped if its link or either endpoint is down at the moment it
+  // is sent or at the moment it is due. Only those two instants count: an outage that starts
+  // and ends while a datagram is in flight does not touch it, so after a short disconnect
+  // stale datagrams still arrive, as on a real path. Windows are half-open: [start, end).
   void addLinkOutage(EndpointId from, EndpointId to, SimTime start, SimTime end);
   void addEndpointOutage(EndpointId endpoint, SimTime start, SimTime end);
   // Cuts every link between the two groups, both directions, for [start, end).
   void addPartition(std::span<const EndpointId> group_a, std::span<const EndpointId> group_b,
                     SimTime start, SimTime end);
-  // Takes an endpoint down until reconnect(). Its inbox is cleared.
+  // Takes an endpoint down until reconnect(). Its inbox is cleared. Datagrams due while it is
+  // down are dropped; datagrams still in flight at reconnect() are delivered when due.
   void disconnect(EndpointId endpoint);
   void reconnect(EndpointId endpoint);
 
