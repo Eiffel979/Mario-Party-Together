@@ -145,6 +145,7 @@ class NetworkSim {
     SimTime end;
   };
   struct Link {
+    Link(const LinkProfile& p, SimRng r) : profile(p), rng(r) {}
     LinkProfile profile;
     SimRng rng;
     bool burst_bad = false;
@@ -153,8 +154,8 @@ class NetworkSim {
     std::uint64_t next_send_index = 0;
     std::uint64_t highest_delivered_index = 0;
     bool any_delivered = false;
-    std::vector<Window> outages;
-    LinkStats stats;
+    std::vector<Window> outages{};
+    LinkStats stats{};
   };
   struct Endpoint {
     bool connected = true;

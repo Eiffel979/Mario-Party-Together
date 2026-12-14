@@ -88,7 +88,7 @@ NetworkSim::Link& NetworkSim::link(EndpointId from, EndpointId to) {
     // Each link's PRNG depends only on the seed and its endpoints.
     SplitMix64 mix(seed_ ^ ((static_cast<std::uint64_t>(from) << 32) | to));
     mix.next();
-    it = links_.emplace(key, Link{default_profile_, SimRng(mix.next())}).first;
+    it = links_.try_emplace(key, default_profile_, SimRng(mix.next())).first;
   }
   return it->second;
 }
