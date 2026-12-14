@@ -14,6 +14,7 @@
 // after BuildRecipe::check_toolchain. Never put a path in any field.
 
 #include <string>
+#include <string_view>
 
 #include "mpt/core/result.h"
 
@@ -34,6 +35,10 @@ struct ToolchainPin {
   // "LLVM 22.1.3"
   std::string install_name() const;
 };
+
+// True for an upstream revision as a pin or ToolchainInfo holds it: 7 to 40 lowercase hex
+// characters. Shared by the pin check and the build key's toolchain validation.
+bool is_toolchain_revision(std::string_view text);
 
 // Fails unless `found` names exactly the pinned compiler and version. The message
 // names the compiler that was found and the one to install, and points at

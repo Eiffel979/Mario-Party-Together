@@ -13,14 +13,6 @@ bool looks_like_path(const std::string& text) {
   return text.find('/') != std::string::npos || text.find('\\') != std::string::npos;
 }
 
-bool is_revision(const std::string& text) {
-  if (text.size() < 7 || text.size() > 40) return false;
-  for (const char c : text) {
-    if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
-  }
-  return true;
-}
-
 // Short hashes are allowed: one must be a prefix of the other.
 bool same_revision(const std::string& a, const std::string& b) {
   const std::size_t n = std::min(a.size(), b.size());
@@ -33,6 +25,14 @@ std::string with_revision(const std::string& text, const std::string& revision) 
 
 }  // namespace
 
+bool is_toolchain_revision(std::string_view text) {
+  if (text.size() < 7 || text.size() > 40) return false;
+  for (const char c : text) {
+    if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
+  }
+  return true;
+}
+
 std::string ToolchainPin::install_name() const { return product + " " + version; }
 
 Result check_toolchain_pin(const ToolchainPin& pin, const ToolchainInfo& found) {
@@ -40,7 +40,7 @@ Result check_toolchain_pin(const ToolchainPin& pin, const ToolchainInfo& found) 
     if (field->empty()) return Result::failure("The recipe's toolchain pin is incomplete.");
     if (looks_like_path(*field)) return Result::failure("The recipe's toolchain pin '" + *field + "' looks like a path.");
   }
-  if (!pin.revision.empty() && !is_revision(pin.revision)) {
+  if (!pin.revision.empty() && !is_toolchain_revision(pin.revision)) {
     return Result::failure("The recipe's toolchain pin has an invalid revision.");
   }
   if (found.compiler.empty()) {
@@ -56,7 +56,7 @@ Result check_toolchain_pin(const ToolchainPin& pin, const ToolchainInfo& found) 
   }
   // Same version, another source: for example a vendor build of a different commit.
   if (!pin.revision.empty() && !found.revision.empty() &&
-      (!is_revision(found.revision) || !same_revision(pin.revision, found.revision))) {
+      (!is_toolchain_revision(found.revision) || !same_revision(pin.revision, found.revision))) {
     return Result::failure("This build needs " + with_revision(pin.install_name(), pin.revision) +
                            ", but the compiler found is " +
                            with_revision(found.compiler + " " + found.version, found.revision) + ". Install " +

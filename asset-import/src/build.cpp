@@ -132,14 +132,6 @@ bool is_key_safe(std::string_view text) {
   return true;
 }
 
-bool is_revision(std::string_view text) {
-  if (text.size() < 7 || text.size() > 40) return false;
-  for (const char c : text) {
-    if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
-  }
-  return true;
-}
-
 // Why a ToolchainInfo is unusable as part of the key, or empty if it is fine.
 std::string toolchain_problem(const ToolchainInfo& t) {
   for (const std::string* field : {&t.compiler, &t.version, &t.target, &t.revision}) {
@@ -151,7 +143,7 @@ std::string toolchain_problem(const ToolchainInfo& t) {
   }
   if (t.compiler.empty() != t.version.empty()) return "the compiler ID and version must be given together.";
   if (t.compiler.empty() && !t.target.empty()) return "a target triple needs a compiler.";
-  if (!t.revision.empty() && !is_revision(t.revision)) return "the revision must be 7 to 40 lowercase hex characters.";
+  if (!t.revision.empty() && !is_toolchain_revision(t.revision)) return "the revision must be 7 to 40 lowercase hex characters.";
   return {};
 }
 
