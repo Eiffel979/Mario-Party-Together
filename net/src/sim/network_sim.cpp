@@ -16,6 +16,15 @@ std::uint64_t fnvWord(std::uint64_t h, std::uint64_t word) {
   return h;
 }
 
+// Each link's PRNG depends only on the seed and its endpoints. The three values are chained
+// through SplitMix64 one at a time, so distinct (seed, from, to) triples do not collide the way
+// a plain XOR of the seed with (from << 32 | to) would.
+std::uint64_t linkSeed(std::uint64_t seed, EndpointId from, EndpointId to) {
+  std::uint64_t h = SplitMix64(seed).next();
+  h = SplitMix64(h ^ from).next();
+  return SplitMix64(h ^ (static_cast<std::uint64_t>(to) << 32)).next();
+}
+
 bool inWindow(SimTime t, SimTime start, SimTime end) { return t >= start && t < end; }
 
 // Trace event kinds. Values are part of the pinned trace hashes: never renumber.
@@ -85,10 +94,7 @@ NetworkSim::Link& NetworkSim::link(EndpointId from, EndpointId to) {
   const LinkKey key{from, to};
   auto it = links_.find(key);
   if (it == links_.end()) {
-    // Each link's PRNG depends only on the seed and its endpoints.
-    SplitMix64 mix(seed_ ^ ((static_cast<std::uint64_t>(from) << 32) | to));
-    mix.next();
-    it = links_.try_emplace(key, default_profile_, SimRng(mix.next())).first;
+    it = links_.try_emplace(key, default_profile_, SimRng(linkSeed(seed_, from, to))).first;
   }
   return it->second;
 }

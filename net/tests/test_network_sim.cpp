@@ -534,8 +534,30 @@ TEST_CASE("traffic on one link does not change what happens on another") {
   CHECK(q.reordered == b.reordered);
 }
 
+TEST_CASE("link seeds do not collide across seeds and endpoint pairs") {
+  // With seed ^ (from << 32 | to), seed 0 on link 1->2 and this seed on link 2->1 drew the
+  // same PRNG stream.
+  const std::uint64_t other_seed = ((1ull << 32) | 2) ^ ((2ull << 32) | 1);
+  LinkProfile p;
+  p.latency_us = 50'000;
+  p.jitter_us = 20'000;
+  p.preserve_order = false;
+  auto delays = [&](std::uint64_t seed, bool reverse) {
+    NetworkSim sim(seed);
+    const EndpointId a = sim.addEndpoint();
+    const EndpointId b = sim.addEndpoint();
+    const EndpointId from = reverse ? b : a;
+    const EndpointId to = reverse ? a : b;
+    sim.setLink(from, to, p);
+    std::vector<SimTime> out;
+    for (const auto& d : stream(sim, from, to, 200, 30'000)) out.push_back(d.delivered_at - d.sent_at);
+    return out;
+  };
+  CHECK(delays(0, false) != delays(other_seed, true));
+}
+
 TEST_CASE("pinned trace: the o2 star run is identical on every platform") {
   // If this changes, the simulator's behaviour changed: every seeded netplay test result
   // changes with it. Update the value only together with a note in the commit message.
-  CHECK(starTrace(20261213, "o2") == 0x1E14FCAF8198F345ull);
+  CHECK(starTrace(20261213, "o2") == 0xDD09914469E82667ull);
 }
