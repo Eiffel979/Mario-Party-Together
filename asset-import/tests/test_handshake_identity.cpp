@@ -90,6 +90,14 @@ TEST_CASE("a manifest of another title or with bad fields gives no identity") {
   CHECK(contains(error, "mp4 build"));
 
   BuildManifest m = synthetic_manifest();
+  for (const char* recipe : {"", "fake", "MP4", "mp4 "}) {
+    CAPTURE(recipe);
+    m.recipe = recipe;
+    CHECK_FALSE(handshake_identity(TitleId::mp4, m, error).has_value());
+    CHECK(contains(error, "does not name a game build"));
+  }
+
+  m = synthetic_manifest();
   m.dump_sha256 = "ABC";
   CHECK_FALSE(handshake_identity(TitleId::mp4, m, error).has_value());
 

@@ -88,8 +88,13 @@ std::string_view current_platform() {
 
 std::optional<HandshakeIdentity> handshake_identity(TitleId title, const BuildManifest& manifest,
                                                     std::string& error) {
-  if (const std::optional<TitleId> recipe_title = parse_title_id(manifest.recipe);
-      recipe_title && *recipe_title != title) {
+  // The recipe ID names the title it builds ("mp4"). Anything else is not a title build.
+  const std::optional<TitleId> recipe_title = parse_title_id(manifest.recipe);
+  if (!recipe_title) {
+    error = "The build manifest does not name a game build.";
+    return std::nullopt;
+  }
+  if (*recipe_title != title) {
     error = "The build is a " + manifest.recipe + " build, not a " + std::string(to_string(title)) + " build.";
     return std::nullopt;
   }

@@ -41,8 +41,9 @@ std::string_view current_platform();
 
 // The identity of a verified dump's build, read from the manifest in its build_dir.
 // Fails, with `error` set, if the dump has no build folder, the manifest is missing or
-// malformed, or the manifest is not a build of this dump. An unpinned build is returned
-// (with `unpinned` set) so the caller can say why it cannot join.
+// malformed, or the manifest is not a build of this dump or of this title (its recipe ID
+// must name a TitleId). An unpinned build is returned (with `unpinned` set) so the caller
+// can say why it cannot join.
 std::optional<HandshakeIdentity> handshake_identity(const VerifiedDump& dump, std::string& error);
 
 // The same from a manifest already in memory (for example BuildOutcome::manifest).
