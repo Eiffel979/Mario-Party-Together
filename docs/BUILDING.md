@@ -48,6 +48,8 @@ The app never downloads or bundles a compiler. You install it yourself:
 
 The first line must read `clang version 22.1.3`. A Visual Studio update can change this version. The build then refuses until you switch to option B.
 
+**The revision is checked too.** clang prints the upstream source revision it was built from after the version, for example `clang version 22.1.3 (https://github.com/llvm/llvm-project e9846648…)` for Visual Studio 18's clang-cl. When the compiler prints a revision, it must match the pinned one as well; a compiler that prints none is checked by version only. If the LLVM release from option B prints another revision than Visual Studio's, the reproducible-build test (O5) decides whether both are allowed. Until then, only the pinned revision builds.
+
 **Windows, option B: the LLVM release.** Install LLVM 22.1.3 for Windows x64 from the LLVM project's release page (the `llvmorg-22.1.3` release of `llvm/llvm-project` on GitHub), for example to `C:\Program Files\LLVM`. Then point the build at it when you configure (a new build folder, or delete `CMakeCache.txt` first):
 
 ```bat

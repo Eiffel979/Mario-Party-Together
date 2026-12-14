@@ -36,6 +36,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <string_view>
 #include <vector>
 
@@ -84,10 +85,25 @@ class BuildStep {
 // The compiler that builds this recipe's output. Part of the build key (ADR 0009,
 // amendment after P1-10): numerics are a function of the compiler (ADR 0008), so a
 // toolchain upgrade must give a new build. Never put a path in any field.
+//
+// `revision` is the upstream source revision the compiler prints, if any (clang prints
+// "(https://github.com/llvm/llvm-project <hash>)"): lowercase hex, 7 to 40 characters, or
+// empty. It is checked against a ToolchainPin and recorded in the manifest, but it is not
+// part of the build key (the version is).
 struct ToolchainInfo {
+  // A constructor rather than an aggregate, so the existing {compiler, version, target}
+  // initialisations stay valid without a missing-initialiser warning.
+  ToolchainInfo(std::string compiler_id = {}, std::string version_string = {}, std::string target_triple = {},
+                std::string source_revision = {})
+      : compiler(std::move(compiler_id)),
+        version(std::move(version_string)),
+        target(std::move(target_triple)),
+        revision(std::move(source_revision)) {}
+
   std::string compiler;  // compiler ID, e.g. "clang"
   std::string version;   // its full version string, e.g. "22.1.3"
   std::string target;    // target triple, e.g. "x86_64-pc-windows-msvc"
+  std::string revision;  // upstream revision, e.g. "e9846648fd6183ee6d8cbdb4502213fcf902a211", or empty
 
   std::string description() const;  // "clang 22.1.3 (x86_64-pc-windows-msvc)"
 };

@@ -25,6 +25,11 @@ struct ToolchainPin {
   std::string compiler;  // compiler ID as check_toolchain reports it, e.g. "clang"
   std::string version;   // the one accepted version, exact, e.g. "22.1.3"
   std::string product;   // what the user installs, e.g. "LLVM"
+  // The upstream revision the pinned compiler prints in `--version`, lowercase hex (7 to 40
+  // characters), or empty for none. Compared only when the compiler prints one too: the
+  // shorter of the two must be a prefix of the longer. A compiler that prints no revision
+  // passes on its version alone.
+  std::string revision;
 
   // "LLVM 22.1.3"
   std::string install_name() const;
@@ -35,7 +40,10 @@ struct ToolchainPin {
 // docs/BUILDING.md, e.g.:
 //   "This build needs LLVM 22.1.3, but the compiler found is clang 22.1.4. Install
 //    LLVM 22.1.3 and try again (docs/BUILDING.md, "The pinned LLVM")."
-// A malformed pin (an empty field, or a path) fails too, naming the problem.
+// With a revision in both the pin and `found`, a different revision fails too:
+//   "This build needs LLVM 22.1.3 (revision e9846648fd61), but the compiler found is
+//    clang 22.1.3 (revision 0123456789ab). Install LLVM 22.1.3 ..."
+// A malformed pin (an empty field, a path or a revision that is not hex) fails too.
 Result check_toolchain_pin(const ToolchainPin& pin, const ToolchainInfo& found);
 
 }  // namespace mpt::asset_import

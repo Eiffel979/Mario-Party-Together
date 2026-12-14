@@ -14,7 +14,8 @@ namespace fs = std::filesystem;
 using namespace mpt;
 using namespace mpt::asset_import;
 
-const ToolchainPin kPin{"clang", "22.1.3", "LLVM"};
+const std::string kRevision = "e9846648fd6183ee6d8cbdb4502213fcf902a211";  // synthetic stand-in
+const ToolchainPin kPin{"clang", "22.1.3", "LLVM", kRevision};
 
 bool contains(const std::string& text, const std::string& part) { return text.find(part) != std::string::npos; }
 
@@ -47,10 +48,29 @@ TEST_CASE("no identified compiler is refused") {
 }
 
 TEST_CASE("a malformed pin is refused") {
-  CHECK_FALSE(check_toolchain_pin({"clang", "", "LLVM"}, {"clang", "", "t"}).ok());
-  CHECK_FALSE(check_toolchain_pin({"", "22.1.3", "LLVM"}, {"", "22.1.3", "t"}).ok());
-  CHECK_FALSE(check_toolchain_pin({"clang", "22.1.3", ""}, {"clang", "22.1.3", "t"}).ok());
-  CHECK_FALSE(check_toolchain_pin({"clang", "C:/LLVM/22.1.3", "LLVM"}, {"clang", "C:/LLVM/22.1.3", "t"}).ok());
+  CHECK_FALSE(check_toolchain_pin({"clang", "", "LLVM", ""}, {"clang", "", "t"}).ok());
+  CHECK_FALSE(check_toolchain_pin({"", "22.1.3", "LLVM", ""}, {"", "22.1.3", "t"}).ok());
+  CHECK_FALSE(check_toolchain_pin({"clang", "22.1.3", "", ""}, {"clang", "22.1.3", "t"}).ok());
+  CHECK_FALSE(check_toolchain_pin({"clang", "C:/LLVM/22.1.3", "LLVM", ""}, {"clang", "C:/LLVM/22.1.3", "t"}).ok());
+  for (const char* bad : {"e98", "E9846648FD", "not-a-hash", "e9846648fd6183ee6d8cbdb4502213fcf902a2110"}) {
+    CAPTURE(bad);
+    CHECK_FALSE(check_toolchain_pin({"clang", "22.1.3", "LLVM", bad}, {"clang", "22.1.3", "t"}).ok());
+  }
+}
+
+TEST_CASE("the revision is compared when the compiler prints one") {
+  const std::string target = "x86_64-pc-windows-msvc";
+  CHECK(check_toolchain_pin(kPin, {"clang", "22.1.3", target, kRevision}).ok());
+  CHECK(check_toolchain_pin(kPin, {"clang", "22.1.3", target, kRevision.substr(0, 12)}).ok());  // short hash
+  CHECK(check_toolchain_pin(kPin, {"clang", "22.1.3", target, ""}).ok());  // prints none: version only
+  const Result other = check_toolchain_pin(kPin, {"clang", "22.1.3", target, "0123456789abcdef"});
+  REQUIRE_FALSE(other.ok());
+  CHECK(contains(other.error(), "revision e9846648fd61"));
+  CHECK(contains(other.error(), "revision 0123456789ab"));
+  CHECK(contains(other.error(), "Install LLVM 22.1.3"));
+  CHECK_FALSE(check_toolchain_pin(kPin, {"clang", "22.1.3", target, "XYZ1234"}).ok());
+  // A pin without a revision accepts any.
+  CHECK(check_toolchain_pin({"clang", "22.1.3", "LLVM", ""}, {"clang", "22.1.3", target, "0123456789abcdef"}).ok());
 }
 
 // --- BuildCache enforces the pin ---------------------------------------------
@@ -169,6 +189,21 @@ TEST_CASE("BuildCache refuses another compiler version on a cache hit too") {
   REQUIRE_MESSAGE(again.has_value(), error);
   CHECK(again->reused);
   CHECK(f.recipe.toolchain_checks == 3);
+}
+
+TEST_CASE("BuildCache refuses another revision of the pinned version and records the revision") {
+  CacheFixture f("pin_revision");
+  f.recipe.found.revision = "0123456789abcdef";
+  std::string error;
+  CHECK_FALSE(f.build(error).has_value());
+  CHECK(contains(error, "revision"));
+  f.recipe.found.revision = kRevision;
+  const auto outcome = f.build(error);
+  REQUIRE_MESSAGE(outcome.has_value(), error);
+  CHECK(outcome->manifest.toolchain.revision == kRevision);
+  const auto parsed = BuildManifest::parse(outcome->manifest.to_json(), error);
+  REQUIRE_MESSAGE(parsed.has_value(), error);
+  CHECK(parsed->toolchain.revision == kRevision);
 }
 
 TEST_CASE("a recipe without a pin accepts any version") {
