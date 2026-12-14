@@ -330,6 +330,9 @@ std::optional<BuildOutcome> BuildCache::build(const BuildRecipe& recipe, const B
   if (const std::string problem = toolchain_problem(toolchain); !problem.empty()) {
     return fail("The recipe for " + id + " identified its toolchain badly: " + problem);
   }
+  if (const std::optional<ToolchainPin> pin = recipe.toolchain_pin()) {
+    if (Result r = check_toolchain_pin(*pin, toolchain); !r) return fail(r.error());
+  }
 
   // --- Cache lookup --------------------------------------------------------
   const std::string key = build_key(recipe, request.dump.sha256, manifest_sources, toolchain);

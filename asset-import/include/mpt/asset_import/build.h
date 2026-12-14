@@ -43,6 +43,7 @@
 #include "mpt/asset_import/process.h"
 #include "mpt/asset_import/source_lock.h"
 #include "mpt/asset_import/sources.h"
+#include "mpt/asset_import/toolchain_pin.h"
 #include "mpt/core/dump.h"
 #include "mpt/core/result.h"
 
@@ -109,6 +110,10 @@ class BuildRecipe {
   // build, including cache hits, because the toolchain is part of the build key. A
   // recipe that compiles nothing leaves `info` empty.
   virtual Result check_toolchain(ProcessRunner& runner, ToolchainInfo& info) const = 0;
+  // The one compiler version this recipe accepts (P2-21, toolchain_pin.h), or none. With a pin,
+  // BuildCache::build refuses any other version right after check_toolchain, on every call
+  // including cache hits, with a message naming the version to install. The default pins nothing.
+  virtual std::optional<ToolchainPin> toolchain_pin() const { return std::nullopt; }
   // Refusals that need nothing built, such as a game version the recipe cannot build or a module of
   // this recipe in use by the process. Called on a cache miss only, after the toolchain check and
   // before the disc is extracted or any build folder is created (issue #116), so a refusal costs
