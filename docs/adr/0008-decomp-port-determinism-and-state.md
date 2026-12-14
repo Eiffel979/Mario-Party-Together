@@ -58,6 +58,7 @@ Cross-platform identity is a **Phase 1 exit requirement** (D5): the same replay 
     - (b) a semantic (manifest-driven) serializer that writes state by value and rebuilds the pointers;
     - (c) recover from desyncs by reloading the last agreed checkpoint state **only among peers on the same platform and build**, and otherwise by re-simulating from a checkpoint the host broadcasts;
     - (d) restrict netplay to peers on the same platform.
+    - *Note 2026-12-13 (architect, Phase 2 plan): the time box now runs to gate G2b of `docs/phases/phase-2.md`, the acceptance of ADR 0014, which closes this exception. Phase 2 work that loads no state from another process (transport, lockstep, rulesets, the room list) starts before it; desync recovery, rejoin and any cross-process load wait for it.*
 
 ### Save states into a fresh process (Phase 1 exit criterion E5)
 11. A state saved in one process is loaded into a **fresh process** of the same build on the same platform. That only works if every address stored in the arena or in registered globals is the same in both processes:

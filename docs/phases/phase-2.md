@@ -66,10 +66,12 @@ From `docs/PLAN.md` §7, with the exit amended by D-1:
 - **Host authority (CLAUDE.md rule 5).** The host chooses the ruleset, the seed (`ResolvedRuleset::seed` and `RuntimeConfig::seed`, ADR 0005), the seat layout and the input delay. When trails disagree, the host's trail is the truth.
 - **CPU seats need no input.** The game runs them on every peer. A CPU seat's pad is all released in the `InputFrame`.
 - **Pacing.** The shell's pacer (P1-24) keeps the frame rate. When remote input is late, the frame waits instead of guessing. Waits are counted separately from frame-time stalls in `--stats` (O9).
-- **Replays.** The host records the session as an ordinary ADR 0006 replay. Playing it back must reproduce the host's trail (O8).
+- **Replays.** The host records the session as an ordinary ADR 0006 replay (P2-38). The replay header carries the resolved ruleset as canonical bytes plus its hash, so `--verify-replay` re-applies it (ADR 0006 amendment, in ADR 0016's scope). Playing it back must reproduce the host's trail (O8).
+- **Input delay is a session constant.** The host fixes it at session start from the measured RTT and may change it only at a frame it announces in advance. A peer's own RTT measurement never changes the frame an input applies to, so wall-clock time stays out of lockstep.
+- **Save media (ADR 0004, Phase 1 plan §11).** Every peer runs on the host's save image, or on blank media if the host chooses. The host sends its image at session start and its hash is a handshake field. Peers never write it back to their own saves.
 
 ### 3.2 What crosses the handshake
-Before seats are assigned, the host checks that each peer has: the same app version and core contract version (`kCoreContractVersion`); the same title and dump hash; the same MP4 module `build_id` (which covers pins, patches, recipe and toolchain, ADR 0009); the same platform until E3c (D-2); and, at session start, the same canonical ruleset hash. Any mismatch is a refusal with a message that names it. An `unpinned` build never joins (ADR 0009).
+Before seats are assigned, the host checks that each peer has: the same app version and core contract version (`kCoreContractVersion`); the same title and dump hash; the same MP4 module `build_id` (which covers pins, patches, recipe and toolchain, ADR 0009); the same platform until E3c (D-2); at session start, the same canonical ruleset hash; and the session's save media (the host's image, sent to peers, or blank media), checked by hash. Any mismatch is a refusal with a message that names it. An `unpinned` build never joins (ADR 0009).
 
 ### 3.3 Reproducible module builds
 Two users can only play together if their machines build the same module. Phase 2 makes `build_id` a function of the inputs only: the exact pinned LLVM version (checked, not only recorded), no install path, user name or temporary folder in the output (`-ffile-prefix-map` and friends), and no time stamps. It is checked by building twice under different paths and users, and in practice by the remote PC in O1. This amends ADR 0009 (P2-21).
@@ -83,29 +85,29 @@ Phase 2 is done when all of these hold. "Windows" is enough for each of them (D-
 
 | # | Criterion | How it is verified |
 |---|---|---|
-| O1 | **Online party** (user, D-1). The host plus one remote peer on a separate PC, on a different network and connected over the internet. 2 human seats (one on each PC) and 2 CPU seats. 20 turns, through to the final results. A custom ruleset that sets at least three options to non-default values. The room is found in the public room browser. No desync, no crash and no soft-lock. | Manual sign-off checklist in `docs/titles/mp4.md`. The host's replay and both peers' hash trails are kept locally as evidence. Both Directors report `phase == finished` with the same final snapshot. |
-| O2 | **Four-peer simulation** (user, D-1). Four peers on one machine (four processes, one human seat each, driven by the M4-01 autopilot) play a full 20-turn party through the network simulator at 100 ms RTT, 20 ms jitter, 2 % loss with reordering and duplication. No desync, and all four final trails equal the host's. | Dump lane, `net_sim_mp4_four_peers`. Public CI runs the same harness with `FakeRuntime` over at least 50 seeds and several network profiles (`net_sim_fake_*`). |
-| O3 | **Desync detection and recovery.** A divergence injected on one peer is detected at the next checkpoint (at most 60 frames later) and recovered as ADR 0014 specifies. The party then continues to the end with matching trails. | `FakeRuntime` in public CI. MP4 on the dump lane with an injected one-byte arena change on one peer (`net_sim_mp4_desync`). |
-| O4 | **Safe joins.** A peer with a different app version, core contract version, dump hash, `build_id`, ruleset hash or platform is refused with a message naming the mismatch. Malformed, truncated, replayed and oversized packets never crash a peer or the server, and never reach game state. | Unit tests of each refusal. A protocol fuzz job in CI (O10). |
+| O1 | **Online party** (user, D-1). The host plus one remote peer on a separate PC, on a different network and connected over the internet. 2 human seats (one on each PC) and 2 CPU seats. 20 turns, through to the final results. A custom ruleset that sets at least three options to non-default values. The room is found in the public room browser, served by the room-listing service on the free host chosen under U-2 (a service self-hosted on the user's PC counts only if U-2 decides so). No desync, no crash and no soft-lock. | Manual sign-off checklist in `docs/titles/mp4.md` (section kept by runtime-gc-wii, sign-off by netplay and runtime-gc-wii jointly). The host's replay and both peers' hash trails are kept locally as evidence. Both Directors report `phase == finished` with the same final snapshot. |
+| O2 | **Four-peer simulation** (user, D-1). Four peers on one machine (four processes, one human seat each, driven by a scripted human-seat input policy (P2-14) that plays the board and minigames, so real input crosses the network every frame) play a full 20-turn party through the network simulator at 100 ms RTT, 20 ms jitter, 2 % loss with reordering and duplication. No desync, and all four final trails equal the host's. | Dump lane, `net_sim_mp4_four_peers`. Public CI runs the same harness with `FakeRuntime` over at least 50 seeds and several network profiles (`net_sim_fake_*`). |
+| O3 | **Desync detection and recovery.** A divergence injected on one peer is detected at the next checkpoint (at most 60 frames later) and recovered as ADR 0014 specifies. The party then continues to the end with matching trails. | `FakeRuntime` in public CI. MP4 on the dump lane with an injected one-byte change on one peer inside a hash-manifest region (`docs/titles/mp4.md` §26) (`net_sim_mp4_desync`). |
+| O4 | **Safe joins.** A peer with a different app version, core contract version, dump hash, `build_id`, ruleset hash or platform is refused with a message naming the mismatch. Every peer runs on the host's save media (or blank media): a peer whose loaded save-media hash differs from the host's never starts stepping, and no peer writes the session's save media back to its own saves. Malformed, truncated, replayed and oversized packets never crash a peer or the server, and never reach game state. | Unit tests of each refusal. A protocol fuzz job in CI (O10). |
 | O5 | **Reproducible builds.** Two builds of the MP4 module from the same dump under different install paths, user directories and temporary folders give the same `build_id` and module bytes. The O1 remote PC's `build_id` equals the host's. | Dump-lane test `asset_import_mp4_reproducible`. The O1 handshake log. |
 | O6 | **Network conditions.** The O1 party, and an O2 run at 150 ms RTT, stay playable. Input delay is chosen from the measured RTT and shown to the players. A lost peer pauses the session for everyone. The peer can rejoin as ADR 0014 allows, or the host ends the session cleanly with the replay saved. No peer hangs or crashes. | O1 checklist. Simulator tests of disconnect, rejoin and host-ends in public CI (`FakeRuntime`) and on the dump lane (MP4). |
 | O7 | **Rulesets.** Schema v1 in `rules/schema/` validates every built-in preset. For MP4, board, turn count, starting coins, star cost, bonus stars, starting stars and minigame pool are applied through hooks and confirmed by `readParty` during a party. Minigame time limits are applied or reported as unsupported. Every option a title cannot support fails validation with a message, and nothing is silently ignored. The canonical ruleset hash is identical on every peer. | rules-engine validation tests in public CI. Dump-gated hook tests per option (`mp4_rule_hook_*`). Hook rows in `docs/titles/mp4.md`. |
 | O8 | **Determinism under netplay.** The O1 and O2 hosts' replays reproduce their live trails with `--verify-replay` in a separate process. Netplay never calls the runtime except through `Session`. | Dump lane. Code review (qa). |
-| O9 | **Performance.** On the reference machine (Phase 1 D7), the O1 host meets E7-WARM's bar (p99 frame time under 16.683 ms, no audio underruns), counting frames spent waiting for remote input separately. Waits are under 1 % of frames at 100 ms RTT in O2. | Shell `--stats` from the O1 host and the O2 run. |
+| O9 | **Performance.** On the reference machine (Phase 1 D7), the O1 host meets E7-WARM's bar (p99 frame time under one frame period, 60000/1001 Hz, as E7; no audio underruns), counting frames spent waiting for remote input separately. Waits are under 1 % of frames at 100 ms RTT in O2. | Shell `--stats` from the O1 host and the O2 run. |
 | O10 | **Compliance and security.** CI's scanner passes on every Phase 2 commit. #111 is closed before the first internet session with MP4 (gate G2c). The protocol parser and the server's request handling are fuzzed in CI. The server stores no more than room metadata and the peers' public endpoints, and drops them when a room closes. A peer's address is shown only to peers that join its room. The server holds no secrets in the repository. | CI jobs. qa review of `server/` and `net/`. |
 | O11 | **UI.** The room browser, host-a-room, join by code, lobby, preset picker, ruleset editor and netplay overlay all work with a controller and with the keyboard. They are used for O1. | Manual walkthrough checklist (frontend-ui). Headless UI logic tests where the stack allows. |
 | O12 | **Contracts and ADRs.** ADRs 0014, 0015 and 0016 are Accepted. ADR 0008 §10's exception is closed. `docs/PLAN.md` matches the phase. | `docs/adr/`. qa exit review (P2-71). |
 
 ## 5. Work items
 
-One owner each. "Test" says how the item is accepted. Items marked **(G2b)** wait for ADR 0014. Items marked **(G2c)** wait for #111 and O5.
+One owner each. "Test" says how the item is accepted. Items marked **(G2b)** wait for ADR 0014. Items marked **(G2c)** wait for #111 and P2-22.
 
 ### architect (`docs/adr/`, `docs/phases/`, `docs/PLAN.md`, `core/`)
 | # | Item | Depends on | Test |
 |---|---|---|---|
-| P2-01 | **ADR 0014: save states across processes and machines.** Closes ADR 0008 §10. Weighs §10 (a)–(d) and the stack-guard candidates (i)–(iv). Answers the per-process value audit and trust (ADR 0008 amendment, point 5). States what netplay may do: resync, rejoin, same build only. Informed by spike S-P1 and Phase 3's S-N2. | S-P1 | Full-tier review. |
+| P2-01 | **ADR 0014: save states across processes and machines.** Closes ADR 0008 §10. Weighs §10 (a)–(d) and the stack-guard candidates (i)–(iv). Answers the per-process value audit and trust (ADR 0008 amendment, point 5). States what netplay may do: resync, rejoin, same build only. Informed by spike S-P1 and, if it is ready, Phase 3's S-N2; ADR 0014 does not wait for S-N2, and N64 states follow it under ADR 0013 rule 17. | S-P1 | Full-tier review. |
 | P2-02 | **ADR 0015: netplay protocol and lockstep.** netplay drafts it and architect approves. It covers the transport library, packet format and versioning, the handshake fields of §3.2, input delay, checkpoint hashes, the pause and disconnect states, the server API, signalling, the free host, and the privacy rule of O10. | — | Full-tier review. |
-| P2-03 | **ADR 0016: ruleset contract v1.** rules-engine drafts the option list. Covers changes to `ResolvedRuleset` (per-player starting stars, title-specific options, the canonical hash input), the removal of `smp` and `mpss` from `TitleId` (SR-5, batched here), and ruling R-4 (`kMaxPlayers` stays 4). Lands the headers. | P2-40 draft | Full-tier review. Core tests. |
+| P2-03 | **ADR 0016: ruleset contract v1.** rules-engine drafts the option list. Covers changes to `ResolvedRuleset` (per-player starting stars, title-specific options, the canonical hash input), the resolved ruleset in the replay header (ADR 0006 amendment, for O8), the removal of `smp` and `mpss` from `TitleId` (SR-5, batched here), and ruling R-4 (`kMaxPlayers` stays 4). Lands the headers. | P2-40 draft | Full-tier review. Core tests. |
 | P2-04 | Record D-1 to D-3 and SR-11 in `docs/PLAN.md` (§7, §9, §10) and the ADR 0008 §10 closure note once P2-01 is Accepted. | — | One qa round. |
 
 ### runtime-gc-wii (`runtimes/gc_wii/`, `adapters/mp4/`, `docs/titles/mp4.md`)
@@ -115,6 +117,7 @@ One owner each. "Test" says how the item is accepted. Items marked **(G2b)** wai
 | P2-10 | #111: ASan and bounds sweep of every party-eligible MP4 minigame. Real findings are patched under SR-6. | — | Sweep report in `mp4.md`. Closes #111 (gate G2c). |
 | P2-11 | **(G2b)** Build the ADR 0014 mechanism for MP4. Loading a state from another process gives a clean `Result` refusal or works, never a fail-fast. | P2-01 | qa's fresh-process round-trip test (P2-72). |
 | P2-12 | **MP4 rule hooks.** Game-module hooks and adapter mapping for each O7 option, with `readParty` confirmation, and an "unsupported" answer for anything that cannot be done. Hook rows in `mp4.md`. | P2-03 | `mp4_rule_hook_*` on the dump lane. Synthetic adapter tests in public CI. |
+| P2-14 | **Scripted human-seat input policy** for the dump lane: drives a human seat through board turns and minigames with seeded, deterministic input, for O2 and O3. | — | Dump lane: a 4-human-seat local party finishes. |
 | P2-13 | Path-independent module build: prefix maps, no time stamps, no host paths in the module or `build_id`. | — | O5 test, with asset-import. |
 
 ### asset-import (`asset-import/`)
@@ -131,7 +134,8 @@ One owner each. "Test" says how the item is accepted. Items marked **(G2b)** wai
 | P2-31 | Transport and packet layer: versioned, length-checked messages, and a parser that never trusts its input. | P2-30 | Unit tests. Fuzz target (P2-73). |
 | P2-32 | **Network simulator** (latency, jitter, loss, reordering, duplication, disconnects), designed with qa-reviewer. | — | Self-tests. Used by O2, O3, O6. |
 | P2-33 | **Lockstep engine** over `Session` (`FakeRuntime` first): input exchange, input delay from RTT, stall and wait accounting, checkpoint hashes every 60 frames, desync detection, pause on disconnect. | P2-31, P2-32 | `net_sim_fake_*` in public CI. Milestone NET-M1. |
-| P2-34 | Handshake and lobby protocol: the §3.2 checks, seats, ready, the host's ruleset and seed, start. | P2-20, P2-31 | Refusal tests (O4). |
+| P2-34 | Handshake and lobby protocol: the §3.2 checks, sending the host's save media, seats, ready, the host's ruleset and seed, start. | P2-20, P2-31 | Refusal tests (O4). |
+| P2-38 | Host-side session recording: the host writes the ADR 0006 replay (with the ruleset and save-media hash in the header) and each peer keeps its hash trail. | P2-03, P2-33 | O8: `--verify-replay` of an O2 host replay in a separate process. |
 | P2-35 | **(G2b)** Recovery and rejoin as ADR 0014 specifies. The host ends the session cleanly when recovery is not possible. | P2-01, P2-33 | O3, O6 tests. |
 | P2-36 | **Room-listing service** in `server/`: publish, heartbeat, list, join by code, endpoint exchange, expiry and rate limits. One process self-hosted. A deploy recipe for the free host chosen in ADR 0015. | P2-30 | Server tests and a fuzz job in CI. |
 | P2-37 | **NAT traversal client:** STUN against public servers, hole punching through the service, UPnP-IGD, and a manual port or direct address. A clear message when both NATs are symmetric (no TURN, D-3). | P2-31, P2-36 | Loopback tests. A manual internet test before O1. |
@@ -160,7 +164,7 @@ One owner each. "Test" says how the item is accepted. Items marked **(G2b)** wai
 |---|---|---|---|
 | P2-70 | CI jobs: `net_sim_fake_*` over at least 50 seeds and several network profiles, and the dump-lane runners for O2, O3 and O6. | P2-32, P2-33 | The jobs themselves. |
 | P2-71 | Phase 2 exit review against §4. | All | Verdict in this plan. |
-| P2-72 | The fresh-process save-state round-trip test (ADR 0008 amendment, point 3), at a frame with a suspended guarded function. | P2-11 | The test. |
+| P2-72 | The fresh-process save-state round-trip test (ADR 0008 amendment, point 3), at a frame with a suspended guarded function. Windows here; the Linux leg belongs to the Linux track (D-2). | P2-11 | The test. |
 | P2-73 | Fuzz jobs for the protocol parser and the server's request handling. Compliance rules for `server/` (no secrets, no keys). | P2-31, P2-36 | CI. |
 
 ## 6. Order, gates and milestones
@@ -169,13 +173,13 @@ One owner each. "Test" says how the item is accepted. Items marked **(G2b)** wai
 G2a (plan approved) ─┬─ P2-02/P2-30 ADR 0015 ─ P2-31 ─ P2-33 = NET-M1 ─ P2-34 ─ NET-M2 ─ P2-36, P2-37 = NET-M3 ─┐
                      ├─ S-P1 ─ P2-01 ADR 0014 = G2b ─ P2-11, P2-35 ───────────────────────────────────────────┤
                      ├─ P2-40 ─ P2-03 ADR 0016 ─ P2-12, P2-41, P2-42 = NET-M4 ─────────────────────────────────┤
-                     ├─ P2-10 (#111), P2-13 ─ P2-21 ─ P2-22 (O5) = G2c ─────────────────────────────────────────┤
+                     ├─ P2-10 (#111), P2-13 ─ P2-21 ─ P2-22 = G2c ─────────────────────────────────────────┤
                      └─ P2-32, P2-60..62, P2-50, P2-70, P2-73 ────────────────────────────────────────────────── O1, O2 = NET-M5 (exit) ─ P2-71
 ```
 
 - **G2a (plan approved):** everything that needs neither ADR 0014 nor a real internet session starts at once, in parallel (SR-1).
 - **G2b (ADR 0014 Accepted):** recovery, rejoin and any cross-process state load (P2-11, P2-35). ADR 0008 §10 forbids building desync recovery before this.
-- **G2c (#111 closed and O5 met):** the first MP4 session between two machines over the internet.
+- **G2c (#111 closed and P2-22 passes):** the first MP4 session between two machines over the internet.
 - **NET-M1:** two `FakeRuntime` peers in lockstep through the simulator, in public CI.
 - **NET-M2:** two MP4 peers on one PC (two processes) finish a party, on the dump lane.
 - **NET-M3:** two PCs find each other in the room browser and connect over the internet (`FakeRuntime` is fine).
@@ -211,7 +215,7 @@ The ADR is written after S-P1. My current leaning is to send raw states only bet
 | R2-5 | A desync source that was not visible locally (uninitialised memory, order of host callbacks, audio feeding game state) shows up only between machines. | Med / High | #111 before internet play. The O2 four-peer run. Checkpoint hashes every 60 frames and the deep-hash debug mode for bisecting (ADR 0008 §9). |
 | R2-6 | MP4 minigames feel bad at internet latency with input delay. | Med / Med | Measure in O1 and O2. Rollback stays out of scope unless this fails. |
 | R2-7 | Some rule hooks are hard to place in the game (minigame time limits, per-player handicaps). | Med / Low | Report as unsupported (O7). Never ignore silently. |
-| R2-8 | Four MP4 processes on one machine (O2) run out of memory or are too slow. | Low / Med | About 150 MiB arena each. Headless with the null renderer. |
+| R2-8 | Four MP4 processes on one machine (O2) run out of memory or are too slow. | Low / Med | About 130 MiB state each (ADR 0008), headless with the null renderer. |
 | R2-9 | Abuse of public room names, or exposure of players' addresses. | Med / Med | Short, filtered room names (U-1). Addresses shared only with peers that join. No accounts, no chat. |
 
 ## 10. Decisions
