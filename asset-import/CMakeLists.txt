@@ -6,6 +6,7 @@ add_library(mpt_asset_import
   src/gc_disc.cpp
   src/gclient_deps.cpp
   src/git_tree.cpp
+  src/handshake_identity.cpp
   src/importer.cpp
   src/known_dumps.cpp
   src/process.cpp
@@ -30,6 +31,7 @@ if(MPT_BUILD_TESTS)
   find_package(doctest CONFIG REQUIRED)
   add_executable(mpt_asset_import_tests
     tests/main.cpp
+    tests/test_handshake_identity.cpp
     tests/test_toolchain_pin.cpp)
   target_link_libraries(mpt_asset_import_tests PRIVATE mpt::asset_import doctest::doctest)
   target_compile_definitions(mpt_asset_import_tests PRIVATE
