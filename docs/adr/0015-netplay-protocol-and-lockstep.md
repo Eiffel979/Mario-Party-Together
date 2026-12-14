@@ -1,0 +1,238 @@
+# ADR 0015: Netplay protocol, lockstep, room-listing service and NAT traversal
+
+**Status:** Proposed (draft for architect review, full tier).
+Author: netplay, 2026-12-13 (P2-30 for P2-02, `docs/phases/phase-2.md`). Approved by: (pending, architect).
+
+## Context
+Phase 2 adds online play for MP4 (`docs/phases/phase-2.md` §1, §3). The rules this ADR has to fit:
+- **`Session` is not changed** (ruling R-1). Netplay drives `Session::step()` with complete `InputFrame`s, as the shell does, and never calls the runtime except through `Session` (O8).
+- **Host authority** (CLAUDE.md rule 5). The host chooses ruleset, seed, seats and input delay, and its trail is the truth.
+- **Determinism** (CLAUDE.md rule 4). Wall-clock time may be used by the network layer (timeouts, RTT), never to decide which frame an input applies to (plan §3.1).
+- **Free hosting only, no TURN relay** (user, D-3). **Windows-only exit**, and a peer on another platform is refused until E3c (D-2). **Room names are free text of up to 32 characters with a basic word filter, no chat** (U-1).
+- **Privacy** (O10): the server keeps only room metadata and public endpoints, drops them when a room closes, and a peer's address is shown only to peers that join its room.
+- **Limits** (ruling R-4): `kMaxPlayers` stays 4, no spectators and no video streaming in Phase 2. The protocol leaves room for both (§3.9).
+- **Recovery and rejoin wait for ADR 0014** (G2b, ruling R-3). This ADR defines the detection and the states; ADR 0014 fills in what "recover" sends.
+- **License** (ADR 0012 §2): every dependency must be GPL-3.0-compatible and gets a row in ADR 0012's table.
+
+## Decision
+
+### 1. Transport
+
+1. **Our own small UDP transport on the OS socket API** (Winsock 2 on Windows, BSD sockets elsewhere), in `net/`. One UDP socket per process carries everything: STUN, hole punching, the handshake and the session. Using one socket matters: the NAT mapping that STUN discovers and punching opens is the one the session then uses.
+2. **Encryption with libsodium** (ISC). The handshake is the **Noise NK** pattern (`Noise_NK_25519_ChaChaPoly_BLAKE2b`, Noise spec rev. 34) built from libsodium primitives (X25519, ChaCha20-Poly1305 IETF, BLAKE2b). It is checked against the published Noise test vectors for that suite. NK means the joiner knows the host's static public key in advance (from the invite code or the room listing, §5.3) and the host is authenticated; the joiner is anonymous at the crypto layer.
+   - **The host's static key is per room.** A host makes a fresh X25519 key pair when it opens a room and drops it when the room closes. No key is stored on disk or in the repository.
+   - **Every datagram after the handshake is encrypted and authenticated.** The cleartext header (§2.1) is the AEAD's associated data. The nonce is the 64-bit packet sequence number, which never repeats per direction and key. A receiver keeps a 1024-packet replay window (as WireGuard and DTLS do) and drops repeats and anything older.
+   - **Anti-amplification and state exhaustion.** The host answers a first handshake message from an unknown address with a stateless cookie (a keyed BLAKE2b MAC of the source address and a 2-minute time bucket, key made at room start) and allocates nothing until the joiner echoes it. The joiner's first message is padded so that no reply is larger than the request it answers.
+3. **Two delivery classes over one connection**, with acks in every packet (the latest received sequence plus a 32-bit bit field of the ones before it):
+   - **Unreliable, newest-wins:** inputs (with redundancy, §3.3), pings.
+   - **Reliable, ordered:** control, lobby and handshake messages, checkpoints, and **bulk transfers** (save media now; states under ADR 0014) split into chunks with a sliding window and a send-rate cap.
+4. **Datagram size:** at most 1200 bytes of UDP payload. That fits the IPv6 minimum MTU (1280) and the common tunnelled paths, so no path-MTU discovery is needed. Larger messages are fragmented by the reliable layer.
+5. **Seams for tests:** the transport talks to an `IDatagramSocket` and an injected monotonic clock. The real socket and `std::chrono::steady_clock` are one implementation; the network simulator (§8) and its virtual clock are the other. Every protocol test in public CI runs on the simulator.
+
+#### Alternatives considered for the transport (license check against GPL-3.0-only, ADR 0012 §2)
+| Option | License | Fit | Verdict |
+|---|---|---|---|
+| **Own UDP layer + libsodium** | ISC (libsodium) | Full control of the parser (fuzzed, O10), one socket for STUN, punching and session, encryption of every byte after the handshake. Costs: we write reliability, fragmentation and the Noise handshake (about 2–3 k lines with tests). | **Chosen.** |
+| ENet | MIT | Mature reliability and fragmentation, vcpkg port. No encryption, and no hook to encrypt outgoing datagrams without patching ENet (it calls `enet_socket_send` directly). | Rejected: encryption would need a fork. |
+| Valve GameNetworkingSockets | BSD-3-Clause; needs protobuf (BSD-3-Clause) and OpenSSL 3 (Apache-2.0) or libsodium | Encryption, reliability, and P2P through ICE with our own signalling. Heavy build on both CI OSes, owns the socket (STUN, UPnP and punching move inside it), a large parser surface we do not own. | Strongest alternative. Rejected for build weight and parser ownership; revisit if our reliability layer proves costly. |
+| yojimbo / netcode | BSD-3-Clause | Built for dedicated servers with connect tokens from a web backend, not for a player host behind NAT. | Rejected. |
+| DTLS (OpenSSL or mbedTLS) | Apache-2.0 | Encryption only, certificate handling for ephemeral hosts, no reliability. | Rejected. |
+| libjuice (ICE) | MPL-2.0 | Could replace our own punching in P2-37. MPL-2.0 is GPL-3.0-compatible through its secondary-license clause, but it is not on ADR 0012's list. | Not now. Needs an architect ruling if P2-37 wants it. |
+
+### 2. Packet format and versioning
+All integers are little-endian, as in ADR 0002 rule 1. `PadState` keeps its 32-byte wire layout.
+
+#### 2.1 Outer datagram
+| Field | Size | Notes |
+|---|---|---|
+| `magic` | 2 | `0x4D 0x54` ("MT"). STUN packets are told apart by RFC 8489's rules (first two bits 0 and the magic cookie `0x2112A442` at offset 4), so they share the socket. |
+| `wire_version` | 1 | Version of this outer framing and the crypto suite. Starts at 1. |
+| `type` | 1 | `hs_init`, `hs_cookie`, `hs_resp`, `data`, `punch`, `version_refused`. Unknown types are dropped. |
+| `conn_id` | 4 | Chosen by the receiver at handshake time; 0 in `hs_init` and `punch`. |
+| `seq` | 8 | Per-direction packet number, also the AEAD nonce. |
+| body | ≤ 1184 | Encrypted for `data`; handshake payload for `hs_*`. |
+| tag | 16 | Poly1305 tag, for `data` and the Noise messages. |
+
+A datagram shorter than its type's fixed size or longer than 1200 bytes is dropped before any parsing. A `wire_version` the host does not speak gets one `version_refused` (only after a valid cookie, never larger than the request) with the host's version, so the joiner can say "the host runs a different version".
+
+#### 2.2 Inside a `data` packet
+`ack u64`, `ack_bits u32`, then messages, each `msg_type u16`, `flags u8` (bit 0 reliable, bit 1 critical, bit 2 fragment), `length u16`, and the body. Reliable messages also carry `rel_seq u16`. A message's `length` must fit in what is left of the packet.
+
+#### 2.3 Versioning rules
+- **`wire_version`** changes for any change to §2.1, §2.2 or the crypto suite. No negotiation: both sides must be equal.
+- **`protocol_version` (major.minor, u16 each)** covers the message catalogue. It is the first field of `Hello` (§3.1). A different major is a refusal. A peer with a higher minor never sends a message type the other side's minor lacks. An unknown `msg_type` with the critical flag ends the connection with "protocol mismatch"; without it, the message is skipped.
+- **Message type numbers are never reused.** Ranges: 0x0001–0x00FF transport, 0x0100–0x01FF handshake and lobby, 0x0200–0x02FF lockstep, 0x0300–0x03FF recovery (ADR 0014), 0x0400–0x04FF reserved for streaming mode (§3.9), 0x0500–0x05FF moderation, 0xF000–0xFFFF debug builds only (refused in release builds).
+- `protocol_version` is independent of `kCoreContractVersion`, which is its own handshake field.
+
+#### 2.4 Parser rules (O4, O10)
+- A message is decoded from a bounded span. Every length is checked against what is left before it is read. No allocation is sized by a peer's value beyond a per-type cap (lobby messages 4 KiB, a reassembled reliable message 64 KiB, a bulk object at most its declared size, which is itself capped: save media 16 MiB; states are capped by ADR 0014).
+- Nothing reaches game state except a complete, validated `InputFrame` from the host (§3.3) and, under ADR 0014, a validated state. Malformed, truncated, replayed or oversized input is dropped and counted, never asserted on.
+- A decryption failure is dropped silently and counted. Repeated failures from one address are rate-limited, not answered.
+- The parser has a fuzz target in CI (P2-73) over the outer framing, the inner message stream and every message decoder.
+
+### 3. Session protocol
+
+#### 3.1 Handshake (§3.2 of the plan)
+After the Noise handshake the joiner sends `Hello`. The host compares each field with its own and answers `Welcome` or `Refuse`.
+
+| `Hello` field | Rule |
+|---|---|
+| `protocol_version` | Same major (§2.3). |
+| `app_version` | Same string: project version plus the source commit of the build. |
+| `core_contract_version` | Equal to the host's `kCoreContractVersion`. |
+| `platform` | OS and architecture, e.g. `windows-x64`. Must equal the host's while `kCrossPlatformNetplay` is false. It stays false until E3c is met; turning it on is an amendment to this ADR (D-2). |
+| `title` | The host's `TitleId` (`mp4` in Phase 2). |
+| `dump_sha256` | Equal to the host's (`VerifiedDump::sha256`). |
+| `build_id` | Equal to the host's module `build_id` (ADR 0009, covering pins, patches, recipe and toolchain). |
+| `unpinned` | Must be false. An `unpinned` build never joins (ADR 0009). The host refuses to open a room from an `unpinned` build too. |
+| `role` | `player` only in Phase 2 (`spectator` is reserved, R-4). |
+| `install_id` | A random 128-bit value made once per installation and stored locally. Used only for kick and ban in that room (§6). |
+| `room_password` | Present only if the room has one. Sent inside the encrypted channel. |
+
+`Refuse` carries a reason code, the field name, the host's value and the joiner's value, so the UI can say exactly what differs ("Your MP4 build differs from the host's: …"). Reason codes: `protocol`, `app_version`, `core_contract`, `platform`, `title`, `dump`, `build_id`, `unpinned`, `ruleset_hash`, `save_media_hash`, `password`, `room_full`, `banned`, `kicked`, `host_ending`, `malformed`. The UI shows the same checks before a join from the room browser, using the listing's fields (§5.2), so most refusals happen before any connection.
+
+#### 3.2 Lobby and session start
+1. `Welcome` gives the joiner a peer id. The host then sends `LobbyState` (seats, who is ready, measured pings, the ruleset summary) whenever it changes.
+2. Seats: up to `kMaxPlayers` (4). Each seat is `human(peer id, local pad index)`, `cpu` or `empty`. A peer may hold more than one human seat.
+3. **Start.** The host sends `StartSession`: the ruleset's canonical bytes and their hash (ADR 0016), the seed (`ResolvedRuleset::seed` and `RuntimeConfig::seed`), the seat table, `input_delay` (§3.4), `checkpoint_interval = 60`, and the save-media mode: `host_image` (size and SHA-256, the bytes follow as a bulk transfer) or `blank`.
+4. Each peer re-resolves the ruleset bytes locally (rules/), checks the hash, receives and hashes the save media, and loads it into a session-only store. It answers `Ready{ruleset_hash, save_media_hash}`. A peer whose hashes differ is refused with `ruleset_hash` or `save_media_hash` and never steps a frame (O4).
+5. **Save media is never written back** to the joiner's own saves. The session's save writes (`Session::takeSaveMedia`) go to the session store only and are discarded at the end. The host may keep its own writes as it does offline (ADR 0004).
+6. When every peer is ready the host sends `Go{start_frame = 0}`. Each peer starts `Session` with the agreed config and the save media.
+
+#### 3.3 Lockstep and input exchange
+- **Star topology through the host.** Peers send their own seats' inputs to the host. The host builds each frame's complete `InputFrame` and sends it to every peer as `ConfirmedInputs`. Only host↔peer pairs need a NAT path, and there is one source of truth for inputs. A peer steps frame *f* only when it holds the host's `InputFrame` for *f*; the host steps *f* when it has every human seat's input for *f*.
+- **What crosses the wire is `PadState`s**, never anything derived from local state. CPU and empty seats are all-released pads (plan §3.1).
+- **Redundancy:** each `Inputs` and `ConfirmedInputs` message carries every frame not yet acknowledged, up to 64 frames, so a lost packet costs nothing if the next one arrives. Encoding per frame and seat: one byte `0` (same as the previous frame) or `1` followed by the 32-byte `PadState`.
+- **Bounds:** a peer never sends input more than `input_delay + 64` frames ahead of the last confirmed frame; the host drops anything outside that window.
+- **Waiting:** when the next confirmed frame is missing, the frame waits; nothing is guessed. Waits are counted apart from frame-time stalls (`--stats`, O9). After 2 s of waiting the overlay says which peer is late.
+
+#### 3.4 Input delay
+- **A host-fixed session constant**, sent in `StartSession`. A local input sampled at local frame *t* applies to frame *t + D*.
+- The host picks *D* from the pings it measured in the lobby: `D = clamp(ceil((rtt_max + 2·jitter_max) / frame_period) , 2, 15)`, where `rtt_max` and `jitter_max` are the worst peer's median RTT and its RTT spread over the last 50 pings. The lobby shows *D* in frames and milliseconds before the start (O6). The host may override it within 1–15.
+- **Changes only at an announced frame.** The host sends `SetInputDelay{new_delay, effective_frame}` with `effective_frame` at least `old_delay + 30` frames after the last frame it confirmed. If *D* grows, the frames a peer skips are filled by repeating that peer's last pad; if it shrinks, the later of two samples for the same frame wins. Either way the host's `ConfirmedInputs` stays the truth. A peer's own RTT never changes the frame an input applies to.
+
+#### 3.5 Checkpoints and desync detection
+- After stepping a frame *f* with `f % 60 == 0`, every peer sends `Checkpoint{frame, stateHash()}` (reliable) to the host, and the host broadcasts its own hash for *f*.
+- **A mismatch is a desync**, detected at the first checkpoint at or after the divergence (at most 60 frames later, O3). The host broadcasts `Desync{frame, host_hash}`, and the session goes to `paused(desync)`.
+- **Until ADR 0014 is Accepted** (G2b), the only action after a desync is that the host ends the session cleanly (`ended(desync)`) with its replay saved. ADR 0014 defines what a resync sends (raw state or re-simulation from the host's input log) and when it is allowed.
+- **Debug aid:** debug builds may ask a peer for the deep hash of a frame (ADR 0008 §9) through a 0xF0xx message, to bisect a desync.
+
+#### 3.6 Session states, pause and disconnect
+```
+lobby ─▶ starting (StartSession, media transfer, Ready) ─▶ running ⇄ paused(reason) ─▶ ended(reason)
+```
+- **Liveness:** every connection sends at least one packet per 250 ms (a keep-alive if there is nothing else). RTT comes from ping/pong on the network layer's clock.
+- **Late peer:** nothing for 2 s: the overlay shows "waiting for <name>". The session is still `running`; frames wait.
+- **Lost peer:** nothing for 10 s, or a clean `Leave`: the host broadcasts `Pause{reason = peer_lost, seat}` and the session is `paused(peer_lost)` for everyone (O6). The host may end the session (`ended(host_ended)`), with its replay saved. Rejoin follows ADR 0014 once it is Accepted (P2-35).
+- **Lost host:** nothing from the host for 10 s: the peer goes to `ended(host_lost)`. **No host migration during a session in Phase 2.** If the host leaves the lobby, the room closes.
+- **Desync:** §3.5.
+- The game's own pause menu is ordinary input and does not change the session state.
+- Every transition is a reliable message from the host, applied at a frame boundary.
+
+#### 3.7 Replays and trails
+The host records an ordinary ADR 0006 replay from the `ConfirmedInputs` it steps (P2-38), and every peer keeps its own hash trail. This is unchanged by the protocol; the header fields are ADR 0016's.
+
+#### 3.8 Wall-clock rule
+The network layer reads a monotonic clock for timeouts, retransmits, pacing and RTT. Nothing it reads from that clock reaches `Session`: the only inputs to `Session` are the host's `InputFrame`s, and the only control is which frame is stepped next.
+
+#### 3.9 Room for later features
+- **Spectators** (R-4): `Hello.role = spectator` and a spectator receiving `ConfirmedInputs` without a seat. Not accepted in Phase 2.
+- **More than 4 seats:** the seat table carries its own count; any count above `kMaxPlayers` is refused today.
+- **Streaming mode** (PLAN §4 fallback): `StartSession.session_mode` is `lockstep = 0`; `stream = 1` and message range 0x0400 are reserved for video/audio frames from the host and inputs only from peers.
+
+### 4. NAT traversal and signalling
+1. **Candidates.** Each side gathers: its server-reflexive endpoint from public STUN (RFC 8489 Binding requests from the game socket), a UPnP-IGD mapping if the router offers one (P2-37), and a manually configured public address and port. A LAN candidate is exchanged only when the service sees both sides behind the same public address.
+2. **STUN servers** are a configurable list with public defaults (for example Google's and Cloudflare's). They see the player's address; that is unavoidable and stated in the settings text.
+3. **NAT type.** A client asks two STUN servers from the same socket. Different mapped ports mean endpoint-dependent mapping ("symmetric"). If both sides are symmetric and neither has UPnP or a manual port, the join is refused before punching with "Both networks block direct connections; forward a port on one side" (D-3: no TURN).
+4. **Punching.** The service gives both sides the other's candidates and a random 16-byte `punch_token` (§5.2). Both send `punch` datagrams carrying the token to every candidate every 50 ms for up to 10 s. A `punch` without the right token is ignored. The first candidate that answers is used for the Noise handshake.
+5. **No service needed:** a joiner can connect to `address:port` plus the host key fingerprint (the long invite form, §5.3), for manual port-forward and LAN play.
+
+### 5. Room-listing service (`server/`)
+
+#### 5.1 What it is
+A small HTTPS JSON API. It never runs a game, never relays game traffic, and holds only soft state: if it restarts, hosts re-publish when a heartbeat returns `404` and nothing else is lost. The reference implementation is a single C++ process in `server/` (self-hosted, tests and fuzzing). TLS is terminated by the hosting platform or by a reverse proxy in front of it; the process holds no certificate or key in the repository.
+
+#### 5.2 API v1
+All paths start with `/v1`. Requests and responses are JSON, at most 4 KiB, validated strictly (unknown fields rejected). Every response carries `api_version`.
+
+| Method and path | Who | Request | Response |
+|---|---|---|---|
+| `POST /v1/rooms` | host | `name`, `visibility` (`public` or `unlisted`), `title`, `ruleset_summary` (preset name and up to 8 short option strings), `seats` (total, humans, cpus, free), `app_version`, `protocol_version`, `platform`, `dump_sha256`, `build_id`, `region` (coarse, chosen by the host: `eu`, `na`, `sa`, `asia`, `oce`, `af`), `host_key` (X25519 public key), `password` (`null` or `{salt, verifier}`), `candidates` (host endpoints) | `room_id`, `invite_code`, `host_token`, `heartbeat_s`, `ttl_s` |
+| `POST /v1/rooms/{id}/heartbeat` | host (`host_token`) | `seats` | `204`, or `404` (re-publish) |
+| `DELETE /v1/rooms/{id}` | host | | `204` |
+| `GET /v1/rooms?title=&region=&app_version=` | anyone | | public rooms: `room_id`, `name`, `title`, `ruleset_summary`, `seats`, `region`, `app_version`, `protocol_version`, `platform`, `dump_sha256`, `build_id`, `password_required`, `age_s`. **No addresses.** |
+| `POST /v1/join` | joiner | `room_id` or `invite_code`, `verifier` (if the room has a password), `candidates` | `join_id`, `host_key`, host `candidates`, `punch_token` |
+| `GET /v1/rooms/{id}/events?after=n` | host (`host_token`) | long poll, held up to 25 s | join events: `join_id`, joiner `candidates`, `punch_token` |
+| `POST /v1/rooms/{id}/report` | anyone | `reason` (`name`, `cheating`, `other`) | `204` |
+
+- **Heartbeat every 15 s; a room expires 45 s after its last heartbeat** and is deleted at once on `DELETE`. Join events expire after 60 s.
+- **Invite codes** are 8 Crockford base32 characters (`ABCD-EFGH`), random, valid while the room lives.
+- **Join checks before joining:** the browser greys out rooms whose `title`, `dump_sha256`, `build_id`, `app_version`, `protocol_version` or `platform` differ from the local install, and says which. `ping` cannot be shown before a join without revealing the host's address (§7), so the browser shows `region`, and the lobby shows the measured ping after the join.
+- **Password rooms:** the host publishes a random salt and `verifier = BLAKE2b(salt ‖ password)`. A joiner sends its own verifier and gets the host's address only if it matches; the host checks the password again inside the encrypted channel. Room passwords are low-value and live only as long as the room.
+- **Rate limits per source address:** publish 5 per minute and at most 3 open rooms, join 20 per minute, list 60 per minute, report 10 per hour. Over the limit: `429`.
+- **Reports:** a room reported by 3 distinct addresses within its lifetime is hidden from the list (still joinable by code). Reporter addresses are kept only as keyed hashes (§7) for that count and are dropped with the room.
+
+#### 5.3 Host key distribution
+The listing and the join response carry the host's static key, so a joiner from the browser trusts the service for it. For private play, the **long invite form** `ABCD-EFGH-<fingerprint>` (the first 80 bits of BLAKE2b of the key, base32) lets the joiner verify the key without trusting the service, and works with a direct address too. The UI shows the short form by default and offers the long form under "copy secure invite".
+
+#### 5.4 Room names (U-1)
+Up to 32 Unicode scalar values after NFC normalization and trimming. No control characters, no bidirectional overrides, no zero-width characters. A basic word filter: the name is NFKC-case-folded, separators removed, and common look-alike digits and symbols mapped to letters, then matched against a short blocked list kept in `server/` (also shipped to clients for an early check). The service is the authority: a rejected name gets `422 name_rejected` and the host is asked for another. No chat, no other free text anywhere in the protocol.
+
+#### 5.5 Free hosting options (for user decision U-2)
+D-3: free only. The user creates any account; netplay never does. Facts as checked on 2026-12-13; free tiers change, so the chosen option is re-checked before O1.
+
+| Option | Free limits that matter | Runs our C++ server as is | Card for sign-up | Always on | Notes |
+|---|---|---|---|---|---|
+| **Cloudflare Workers + Durable Objects (SQLite)** | 100,000 requests per day; SQLite-backed Durable Objects are on the free plan (since 2025-04), 5 GB storage per account; limits reset daily at 00:00 UTC and fail closed when exceeded. | No: Workers run JavaScript/TypeScript (or Wasm). Needs a second implementation of §5.2 (small: about 7 endpoints). | No | Yes, no cold start | HTTPS and DDoS protection included. Long polls count as one request each. Inbound UDP is not possible, and none is needed (§4). |
+| Render free web service | 750 instance hours per workspace per month; spins down after 15 min without traffic, about 1 min to wake; the file system is lost on spin-down. | Yes (container). | Check at sign-up | No | Soft state (§5.1) survives restarts, but the first publish after an idle spell waits about a minute. |
+| Google Cloud e2-micro (Always Free) | One e2-micro VM per month in certain US regions; small free egress. | Yes | Yes | Yes | We patch the OS and set up TLS (Caddy and a domain or an IP certificate). US-only location is fine for a listing service. |
+| Oracle Cloud Always Free | Ampere A1 limits were reportedly reduced in 2026 (about 2 OCPU, 12 GB). Idle instances (95th-percentile CPU under 20 % over 7 days) may be reclaimed. | Yes | Yes | At risk | A listing service is idle by nature, so reclamation is a real risk. |
+| Fly.io | No free allowance for new organizations (as far as known; verify). | Yes | Yes | — | Not free: excluded under D-3. |
+| Self-hosted on the user's PC | Free. | Yes | No | Only while the PC is on | A port-forward exposes the user's home address to every client. Cloudflare Tunnel avoids that but needs a Cloudflare account. Allowed for tests now; counts for O1 only if U-2 says so. |
+
+**Recommendation for U-2:** Cloudflare Workers with a Durable Object for the room list. It is the only option that is always on, free without a card, and has no server to patch. The C++ process stays the reference and the self-hosted service; both are checked by one HTTP conformance suite in `server/tests/` that runs against any base URL. If the user prefers one implementation only, the second choice is Google Cloud's e2-micro running the C++ server.
+
+### 6. Moderation
+- **Kick:** the host removes a peer (`Kicked`, then close). Allowed in the lobby; during a session it is the same as a lost peer (§3.6).
+- **Ban:** kick plus a room-local ban of that `install_id` and source address for the room's lifetime. Nothing is shared with the service.
+- **Room password:** §5.2 and §3.1.
+- **Report:** §5.2.
+
+### 7. Privacy (O10)
+1. **The service stores only** room metadata (§5.2), the host's and pending joiners' public candidates, and rate-limit counters. Room data and candidates are deleted when the room closes or expires; join events after 60 s.
+2. **Addresses are given out only by `POST /v1/join`**, to a joiner who named the room (by id or code) and, for a password room, gave the right verifier. The host learns a joiner's address only from that joiner's join event. `GET /v1/rooms` never contains an address.
+3. **Rate-limit and report state** keys source addresses by a keyed hash. The key is random per process start and never stored; counters are dropped after 1 hour.
+4. **No request logs with addresses.** The C++ server logs counts and errors only. Hosted platforms' own access logs are documented in the deploy recipe, with how to turn them off or shorten them where the platform allows.
+5. **No secrets in the repository.** Host tokens, cookie keys and hash keys are random at runtime. Deploy settings come from the platform's environment, not from committed files (qa compliance rule, P2-73).
+6. **Clients** reveal their address to the STUN servers they use and, by joining, to the host and service. LAN addresses are exchanged only under §4.1's same-network rule.
+
+### 8. Network simulator (P2-32)
+`net/` contains a deterministic network simulator used by every netplay test (`net_sim_*`, O2, O3, O6):
+- Virtual time in microseconds; the test advances it. No wall clock and no threads.
+- Directed links between endpoints with: base latency, jitter, random loss and Gilbert–Elliott burst loss, extra-delay reordering, duplication, an MTU, an optional bandwidth cap, and scheduled outages (a link, an endpoint, or a partition) for disconnect tests.
+- Its own integer PRNG (SplitMix64 seeding xoshiro256**), so a seed gives the same delivery trace on every OS and compiler. The tests pin a trace hash.
+- Named profiles for CI (`lan`, `o2` = 100 ms RTT, 20 ms jitter, 2 % loss with reordering and duplication, `o6` = 150 ms RTT, `bad`).
+
+### 9. Dependencies (rows for ADR 0012's table when each lands)
+| Dependency | Where | License | Used by |
+|---|---|---|---|
+| libsodium | vcpkg `libsodium` | ISC | `net/` crypto (P2-31) |
+| miniupnpc | vcpkg `miniupnpc` | BSD-3-Clause | UPnP-IGD (P2-37) |
+| cpp-httplib | vcpkg `cpp-httplib` | MIT | `server/` reference process (P2-36) |
+| HTTPS client for the app | WinHTTP (Windows system library, GPL-3.0 §1 system library exception) now; libcurl (`curl` license, MIT-style, needs an ADR 0012 list entry) when Linux joins | — | listing client (P2-36/P2-37) |
+| nlohmann-json | already a dependency | MIT | `server/` and the listing client |
+
+## Consequences
+- `net/` owns a reliability layer and a Noise handshake. Both are small but security-relevant: qa's fuzz jobs (P2-73) and the Noise test vectors are the guard.
+- Netplay is a layer above `Session`. Nothing in `core/` changes.
+- A desync before ADR 0014 ends the session cleanly instead of recovering. That is enough for NET-M1 and NET-M2 and is replaced in P2-35.
+- Peers on two symmetric NATs cannot play without a port-forward (D-3).
+- If U-2 picks Cloudflare, the API has two implementations held together by one conformance suite.
+- Ping is not shown in the room browser before a join; region is.
+
+## Open questions for architect
+1. **Second implementation of the listing API** (TypeScript for Cloudflare Workers) under `server/worker/`: acceptable in this repository, and acceptable as TypeScript? It needs a Node or Wrangler toolchain in CI for its tests.
+2. **HTTPS client:** WinHTTP now and libcurl later, or libcurl now (needs the `curl` license added to ADR 0012's list)?
+3. **Root build changes:** `add_subdirectory(net)` and later `add_subdirectory(server)` in the root `CMakeLists.txt`, and `libsodium`, `miniupnpc`, `cpp-httplib` in `vcpkg.json` when P2-31, P2-36 and P2-37 land.
+4. **`app_version` source:** the project version plus the source commit, as proposed, or a version stamp the build already produces?
+5. **Who owns the blocked-word list** for room names (netplay in `server/`, or frontend-ui as UI text)?
