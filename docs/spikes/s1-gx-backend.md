@@ -165,5 +165,5 @@ These checks run inside the remaining S1 time-box. Synthetic data only, no dump.
 ## 11. Housekeeping
 
 - No prototype code is committed. The probe and the survey script stayed in the scratchpad. `runtimes/gc_wii/spike/` was not needed.
-- `docs/titles/mp4.md` is updated: §1 (aurora's status), §8 (m415 copy read) and the S1 line under "Sections still to fill".
+- `docs/titles/mp4.md` is updated: §1 (aurora's status), §8 (m415 copy read) and the S1 entry, now in §26.1.
 - Requests for architect (root files): add `abseil`, `xxhash`, `fmt`, `libpng`, `sqlite3`, `zstd` and `tracy` to `vcpkg.json` when P1-14 starts (G-a), and **only under fallback (c)** the `sdl3` `vulkan` feature. Request for qa-reviewer: once `external/` is gitignored (P1-20e1), make the compliance scanner also reject a Dawn source tree.
