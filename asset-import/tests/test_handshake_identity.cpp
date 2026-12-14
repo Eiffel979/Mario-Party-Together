@@ -176,6 +176,37 @@ TEST_CASE("an unpinned build never joins, even an identical one") {
   CHECK(contains(describe_mismatch(IdentityMismatch::local_unpinned, local, peer), "Your game build"));
 }
 
+TEST_CASE("peer-supplied text is escaped and capped in messages") {
+  HandshakeIdentity peer = identity();
+  peer.build_id = std::string("mp4-\x1b[2J\n\r\0evil", 15) + "\xff\x7f";
+  peer.platform = std::string(500, 'w');
+  peer.dump_sha256 = std::string("\x01\x02") + std::string(62, 'c');
+  const std::string build = describe_mismatch(IdentityMismatch::build_id, identity(), peer);
+  CHECK(contains(build, "mp4-\\x1b[2J\\x0a\\x0d\\x00evil\\xff\\x7f"));
+  const std::string platform = describe_mismatch(IdentityMismatch::platform, identity(), peer);
+  CHECK(contains(platform, std::string(61, 'w') + "..."));
+  CHECK_FALSE(contains(platform, std::string(62, 'w')));
+  const std::string dump = describe_mismatch(IdentityMismatch::dump, identity(), peer);
+  CHECK(contains(dump, "\\x01\\x02cccccccccc"));
+  // A long run of escapes is cut between escapes, never inside one, within 64 characters.
+  peer.build_id = std::string(100, '\x01');
+  const std::string cut = describe_mismatch(IdentityMismatch::peer_unpinned, identity(), peer);
+  const std::size_t start = cut.find('(') + 1;
+  const std::string field = cut.substr(start, cut.find(")") - start);
+  CHECK(field.size() <= 64);
+  CHECK(field == [] {
+    std::string expected;
+    for (int i = 0; i < 15; ++i) expected += "\\x01";
+    return expected + "...";
+  }());
+  for (const std::string& message : {build, platform, dump, cut}) {
+    for (const char c : message) {
+      const auto byte = static_cast<unsigned char>(c);
+      CHECK((byte >= 0x20 && byte < 0x7F));
+    }
+  }
+}
+
 TEST_CASE("every mismatch is reported, not only the first") {
   const HandshakeIdentity peer{TitleId::mp5, kDumpB, "mp5-1", "linux-x86_64", true};
   CHECK(compare_identities(identity(), peer).size() == 5);

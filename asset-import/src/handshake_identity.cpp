@@ -2,6 +2,7 @@
 
 #include <fstream>
 #include <iterator>
+#include <vector>
 
 #include "mpt/asset_import/build.h"
 
@@ -29,7 +30,37 @@ bool is_plain_id(std::string_view text) {
   return true;
 }
 
-std::string short_hash(const std::string& sha256) { return sha256.substr(0, 12); }
+// Text from the wire goes into a message for the player: printable ASCII is kept, every other
+// byte becomes "\xNN", and the result is capped at kMaxShownChars (ending in "..." when cut,
+// never inside an escape). Defence in depth: netplay's parser validates fields first.
+constexpr std::size_t kMaxShownChars = 64;
+
+std::string shown(std::string_view text, std::size_t max_chars = kMaxShownChars) {
+  static constexpr char kHex[] = "0123456789abcdef";
+  std::vector<std::string> pieces;  // one per input byte, so a cut never splits an escape
+  std::size_t total = 0;
+  for (const char c : text) {
+    const auto byte = static_cast<unsigned char>(c);
+    if (byte >= 0x20 && byte < 0x7F) {
+      pieces.emplace_back(1, c);
+    } else {
+      pieces.push_back(std::string("\\x") + kHex[byte >> 4] + kHex[byte & 0xF]);
+    }
+    total += pieces.back().size();
+  }
+  std::string out;
+  if (total <= max_chars) {
+    for (const std::string& piece : pieces) out += piece;
+    return out;
+  }
+  for (const std::string& piece : pieces) {
+    if (out.size() + piece.size() > max_chars - 3) break;
+    out += piece;
+  }
+  return out + "...";
+}
+
+std::string short_hash(const std::string& sha256) { return shown(std::string_view(sha256).substr(0, 12)); }
 
 }  // namespace
 
@@ -109,10 +140,10 @@ std::string describe_mismatch(IdentityMismatch mismatch, const HandshakeIdentity
                               const HandshakeIdentity& peer) {
   switch (mismatch) {
     case IdentityMismatch::local_unpinned:
-      return "Your game build (" + local.build_id +
+      return "Your game build (" + shown(local.build_id) +
              ") is a developer build from unpinned sources, and those never play online.";
     case IdentityMismatch::peer_unpinned:
-      return "The other player's game build (" + peer.build_id +
+      return "The other player's game build (" + shown(peer.build_id) +
              ") is a developer build from unpinned sources, and those never play online.";
     case IdentityMismatch::title:
       return "The other player is running " + std::string(to_string(peer.title)) + ", and you are running " +
@@ -121,10 +152,10 @@ std::string describe_mismatch(IdentityMismatch mismatch, const HandshakeIdentity
       return "The other player's game dump (" + short_hash(peer.dump_sha256) + ") differs from yours (" +
              short_hash(local.dump_sha256) + "). Both players need the same region and revision.";
     case IdentityMismatch::build_id:
-      return "The other player's game build (" + peer.build_id + ") differs from yours (" + local.build_id +
-             "). Both players need the same app version and the same LLVM version.";
+      return "The other player's game build (" + shown(peer.build_id) + ") differs from yours (" +
+             shown(local.build_id) + "). Both players need the same app version and the same LLVM version.";
     case IdentityMismatch::platform:
-      return "The other player is on " + peer.platform + " and you are on " + local.platform +
+      return "The other player is on " + shown(peer.platform) + " and you are on " + shown(local.platform) +
              ". Online play needs the same platform for now.";
   }
   return "The other player's game does not match yours.";

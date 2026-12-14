@@ -65,6 +65,8 @@ std::vector<IdentityMismatch> compare_identities(const HandshakeIdentity& local,
 // A message for the player that names the mismatch, e.g. "The other player's game build
 // (mp4-1111111111111111) differs from yours (mp4-2222222222222222). Both players need the
 // same app version and the same LLVM version." Dump hashes are shortened to 12 characters.
+// Text from either identity is shown safely: bytes outside printable ASCII become "\xNN",
+// and each field is capped at 64 characters (ending in "..." when cut).
 std::string describe_mismatch(IdentityMismatch mismatch, const HandshakeIdentity& local,
                               const HandshakeIdentity& peer);
 
