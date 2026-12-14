@@ -1,6 +1,6 @@
 # Phase 2 plan: online play and rulesets (MP4)
 
-**Status:** Draft for the user's approval (U-0, §10). The user's kickoff decisions D-1 to D-3 (2026-12-13) are already folded in.
+**Status:** Approved by the user, 2026-12-13 (U-0, §10). Gate G2a is met. The kickoff decisions D-1 to D-3 and the room-name decision U-1 are recorded in §10.
 **Author:** architect, 2026-12-13.
 **Baseline:** `main` at `7b71fe7` (Phase 1 closed on Windows, PR #143).
 **Parallel tracks (SR-1):** Phase 3 (N64) keeps running alongside. It consumes three things from this phase: the netplay stack, the ruleset schema and ADR 0014. The Linux items carried over from Phase 1 are a separate track that starts when WSL2 is installed (§2, D-2).
@@ -28,7 +28,7 @@ From `docs/PLAN.md` §7, with the exit amended by D-1:
 - Rollback netcode. Lockstep with input delay first (PLAN §4). Rollback is reconsidered only if O1 or O2 show it is needed.
 - Video-streaming mode (the PLAN §4 fallback).
 - Spectators, more than 4 seats, and more than 4 peers. `kMaxPlayers` stays 4 (§10, ruling R-4).
-- Free-text chat, voice and accounts. Room names are short, filtered text (§10, U-1).
+- Free-text chat, voice and accounts. Room names are short, filtered free text (user, U-1).
 - Other titles. N64 netplay is Phase 3's X1 and uses this phase's stack unchanged.
 - Cross-title rulesets and `launchMinigame` (Phase 5).
 - Bundling a compiler or any other end-user delivery path. Phase 2 testers are still developers who install the pinned LLVM themselves (ADR 0009, D1).
@@ -216,7 +216,7 @@ The ADR is written after S-P1. My current leaning is to send raw states only bet
 | R2-6 | MP4 minigames feel bad at internet latency with input delay. | Med / Med | Measure in O1 and O2. Rollback stays out of scope unless this fails. |
 | R2-7 | Some rule hooks are hard to place in the game (minigame time limits, per-player handicaps). | Med / Low | Report as unsupported (O7). Never ignore silently. |
 | R2-8 | Four MP4 processes on one machine (O2) run out of memory or are too slow. | Low / Med | About 130 MiB state each (ADR 0008), headless with the null renderer. |
-| R2-9 | Abuse of public room names, or exposure of players' addresses. | Med / Med | Short, filtered room names (U-1). Addresses shared only with peers that join. No accounts, no chat. |
+| R2-9 | Abuse of public room names, or exposure of players' addresses. | Med / Med | Free-text room names of up to 32 characters with a basic word filter (user, U-1). Addresses shared only with peers that join. No accounts, no chat. |
 
 ## 10. Decisions
 
@@ -235,9 +235,13 @@ The ADR is written after S-P1. My current leaning is to send raw states only bet
 - **R-5:** the `TitleId` cleanup for SR-5 (removing `smp` and `mpss`) is batched into ADR 0016.
 - **R-6:** testers still install the pinned LLVM themselves (ADR 0009, D1). Bundling a toolchain waits for the release decision.
 
+### Decided by the user (2026-12-13, on the plan)
+| # | Question | Decision |
+|---|---|---|
+| U-0 | Approve this plan. | **Approved.** |
+| U-1 | Room names in the public browser. | **Free text, up to 32 characters, with a basic word filter.** No chat. |
+
 ### Open: for the user
 | # | Question | Recommendation |
 |---|---|---|
-| U-0 | Approve this plan. | — |
-| U-1 | Room names in the public browser: free text, or no names? | **Short free text (up to 32 characters) with a basic word filter.** No chat. The alternative is generated names only ("Room 4821"), which avoids abuse entirely but is less friendly. |
 | U-2 | The free host for the room-listing service. You would create the account (Claude never does). | **Decide after ADR 0015,** which compares free options. Until then, the service runs on your PC for tests. |

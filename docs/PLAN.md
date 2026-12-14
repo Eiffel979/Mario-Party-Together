@@ -163,7 +163,7 @@ Each phase gets a plan in `docs/phases/phase-<N>.md`, written by `architect` bef
 | Phase | Plan | Status |
 |---|---|---|
 | 1 | [phase-1.md](phases/phase-1.md) | **Complete on Windows** (P1-22 exit review, 2026-12-13, PR #143). E1–E11 met on Windows; Linux parts are a separate track (SR-2, SR-11). |
-| 2 | [phase-2.md](phases/phase-2.md) | Draft, 2026-12-13. The user's kickoff decisions D-1 to D-3 are recorded (phase plan §10); awaiting approval (U-0). ADRs 0014–0016 to write. |
+| 2 | [phase-2.md](phases/phase-2.md) | Approved by the user 2026-12-13 (U-0; D-1 to D-3 and U-1 in phase plan §10). Gate G2a met. ADRs 0014–0016 to write. |
 | 3 | [phase-3.md](phases/phase-3.md) | Approved by the user 2026-12-01 (all recommendations accepted, phase plan §10). Gate G3a met (S-N1 may start); G3b follows ADR 0013's acceptance. Parallel track (SR-1). Adopts runtime-n64's research ([feasibility note](phases/phase-3-feasibility.md)). ADR 0012 Accepted, ADR 0013 Proposed. |
 
 ## 10. Project-wide user decisions
