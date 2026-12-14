@@ -35,6 +35,7 @@ enum TraceKind : std::uint64_t {
   kTraceDroppedMtu = 4,
   kTraceDroppedQueue = 5,
   kTraceDroppedOutage = 6,
+  kTraceDroppedUplinkQueue = 7,
 };
 
 }  // namespace
@@ -74,18 +75,32 @@ std::optional<LinkProfile> profileByName(std::string_view name) {
     p.reorder_ppm = 30'000;
     p.reorder_extra_us = 50'000;
     p.duplicate_ppm = 20'000;
-    p.bandwidth_bps = 2'000'000;
-    p.queue_limit_us = 200'000;
-    return p;
+    return p;  // its 2 Mbit/s bottleneck is the endpoint's uplink: uplinkProfileByName
   }
   return std::nullopt;
+}
+
+std::optional<UplinkProfile> uplinkProfileByName(std::string_view name) {
+  if (!profileByName(name)) return std::nullopt;
+  UplinkProfile u;
+  if (name == "bad") {
+    u.bandwidth_bps = 2'000'000;
+    u.queue_limit_us = 200'000;
+  }
+  return u;
 }
 
 NetworkSim::NetworkSim(std::uint64_t seed) : seed_(seed) {}
 
 EndpointId NetworkSim::addEndpoint() {
   endpoints_.emplace_back();
+  endpoints_.back().uplink = default_uplink_;
   return static_cast<EndpointId>(endpoints_.size());
+}
+
+void NetworkSim::setUplink(EndpointId endpoint, const UplinkProfile& uplink) {
+  if (!known(endpoint)) return;
+  endpoints_[endpoint - 1].uplink = uplink;
 }
 
 NetworkSim::Link& NetworkSim::link(EndpointId from, EndpointId to) {
@@ -205,18 +220,30 @@ bool NetworkSim::send(EndpointId from, EndpointId to, std::span<const std::byte>
     return true;
   }
 
-  // Serialization on the sender's side. A datagram lost later still used the uplink.
+  // Serialization: first the sender's shared uplink, then the link's own bottleneck. A
+  // datagram lost later still used both.
+  const std::uint64_t bits = static_cast<std::uint64_t>(payload.size()) * 8;
+  auto txTime = [bits](std::uint64_t bps) { return (bits * kSecond + bps - 1) / bps; };
   SimTime depart = now_;
+  Endpoint& sender = endpoints_[from - 1];
+  if (sender.uplink.bandwidth_bps != 0) {
+    const SimTime start = std::max(depart, sender.uplink_next_free);
+    if (sender.uplink.queue_limit_us != 0 && start - depart > sender.uplink.queue_limit_us) {
+      l.stats.dropped_uplink_queue++;
+      trace(kTraceDroppedUplinkQueue, d, now_);
+      return true;
+    }
+    sender.uplink_next_free = start + txTime(sender.uplink.bandwidth_bps);
+    depart = sender.uplink_next_free;
+  }
   if (p.bandwidth_bps != 0) {
-    const SimTime start = std::max(now_, l.next_free);
-    if (p.queue_limit_us != 0 && start - now_ > p.queue_limit_us) {
+    const SimTime start = std::max(depart, l.next_free);
+    if (p.queue_limit_us != 0 && start - depart > p.queue_limit_us) {
       l.stats.dropped_queue++;
       trace(kTraceDroppedQueue, d, now_);
       return true;
     }
-    const std::uint64_t bits = static_cast<std::uint64_t>(payload.size()) * 8;
-    const SimTime tx = (bits * kSecond + p.bandwidth_bps - 1) / p.bandwidth_bps;
-    l.next_free = start + tx;
+    l.next_free = start + txTime(p.bandwidth_bps);
     depart = l.next_free;
   }
 
@@ -326,6 +353,7 @@ LinkStats NetworkSim::totalStats() const {
     total.lost_burst += s.lost_burst;
     total.dropped_mtu += s.dropped_mtu;
     total.dropped_queue += s.dropped_queue;
+    total.dropped_uplink_queue += s.dropped_uplink_queue;
     total.dropped_outage += s.dropped_outage;
     total.duplicated += s.duplicated;
     total.reordered += s.reordered;

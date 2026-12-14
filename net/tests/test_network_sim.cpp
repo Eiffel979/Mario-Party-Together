@@ -325,6 +325,45 @@ TEST_CASE("a bandwidth cap serializes datagrams and tail-drops past the queue li
   CHECK(sim.stats(a, b).dropped_queue == 2);
 }
 
+TEST_CASE("an endpoint's uplink is one queue shared by all of its links") {
+  NetworkSim sim(18);
+  const EndpointId a = sim.addEndpoint();
+  const EndpointId b = sim.addEndpoint();
+  const EndpointId c = sim.addEndpoint();
+  sim.setUplink(a, UplinkProfile{1'000'000, 20'000});  // 1000 bytes take 8 ms
+  // Alternate between two links. A per-link cap would deliver at 8, 8, 16, 16 ms; the shared
+  // uplink serializes all of them.
+  sim.send(a, b, numbered(0, 1000));
+  sim.send(a, c, numbered(1, 1000));
+  sim.send(a, b, numbered(2, 1000));
+  sim.send(a, c, numbered(3, 1000));  // would wait 24 ms: over the limit
+  sim.send(b, c, numbered(4, 1000));  // b's uplink is unlimited
+  sim.advanceBy(kSecond);
+  auto to_b = drain(sim, b);
+  auto to_c = drain(sim, c);
+  REQUIRE(to_b.size() == 2);
+  REQUIRE(to_c.size() == 2);
+  CHECK(to_b[0].delivered_at == 8'000);
+  CHECK(to_c[0].delivered_at == 0);  // from b
+  CHECK(to_c[1].delivered_at == 16'000);
+  CHECK(to_b[1].delivered_at == 24'000);
+  CHECK(sim.stats(a, c).dropped_uplink_queue == 1);
+  CHECK(sim.stats(a, b).dropped_uplink_queue == 0);
+  CHECK(sim.totalStats().dropped_queue == 0);
+}
+
+TEST_CASE("setDefaultUplink applies to endpoints added afterwards") {
+  NetworkSim sim(19);
+  const EndpointId a = sim.addEndpoint();
+  sim.setDefaultUplink(UplinkProfile{1'000'000, 0});
+  const EndpointId b = sim.addEndpoint();
+  sim.send(a, b, numbered(0, 1000));
+  sim.send(b, a, numbered(1, 1000));
+  sim.advanceBy(kSecond);
+  CHECK(sim.receive(b)->delivered_at == 0);
+  CHECK(sim.receive(a)->delivered_at == 8'000);
+}
+
 TEST_CASE("a link outage drops what is sent during it and what lands during it") {
   NetworkSim sim(13);
   const EndpointId a = sim.addEndpoint();
@@ -451,6 +490,10 @@ TEST_CASE("profileByName knows the CI profiles") {
   CHECK(o2->loss_ppm == 20'000);         // 2 %
   CHECK(o2->reorder_ppm > 0);
   CHECK(o2->duplicate_ppm > 0);
+  CHECK(uplinkProfileByName("nope") == std::nullopt);
+  CHECK(uplinkProfileByName("o2")->bandwidth_bps == 0);
+  CHECK(uplinkProfileByName("bad")->bandwidth_bps == 2'000'000);
+  CHECK(profileByName("bad")->bandwidth_bps == 0);  // bad's bottleneck is the shared uplink
   const auto o6 = profileByName("o6");
   REQUIRE(o6);
   CHECK(2 * o6->latency_us == 150'000);
@@ -480,6 +523,7 @@ namespace {
 std::uint64_t starTrace(std::uint64_t seed, const char* profile, bool extra_traffic = false) {
   NetworkSim sim(seed);
   sim.setDefaultProfile(*profileByName(profile));
+  sim.setDefaultUplink(*uplinkProfileByName(profile));
   const EndpointId host = sim.addEndpoint();
   std::array<EndpointId, 3> peers{sim.addEndpoint(), sim.addEndpoint(), sim.addEndpoint()};
   const EndpointId bystander = sim.addEndpoint();
@@ -499,7 +543,8 @@ std::uint64_t starTrace(std::uint64_t seed, const char* profile, bool extra_traf
   for (EndpointId p : peers) {
     for (const auto& [from, to] : {std::pair{p, host}, std::pair{host, p}}) {
       const LinkStats s = sim.stats(from, to);
-      for (std::uint64_t v : {s.delivered, s.lost_random, s.lost_burst, s.dropped_queue, s.duplicated, s.reordered}) {
+      for (std::uint64_t v : {s.delivered, s.lost_random, s.lost_burst, s.dropped_queue, s.dropped_uplink_queue,
+                              s.duplicated, s.reordered}) {
         h = h * 0x100000001B3ull ^ v;
       }
     }
@@ -571,5 +616,5 @@ TEST_CASE("link seeds do not collide across seeds and endpoint pairs") {
 TEST_CASE("pinned trace: the o2 star run is identical on every platform") {
   // If this changes, the simulator's behaviour changed: every seeded netplay test result
   // changes with it. Update the value only together with a note in the commit message.
-  CHECK(starTrace(20261213, "o2") == 0x51CB6BB8C2F2BF0Cull);
+  CHECK(starTrace(20261213, "o2") == 0xA9DC0FD17D1D4A6Eull);
 }

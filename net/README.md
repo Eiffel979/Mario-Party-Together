@@ -14,7 +14,10 @@ Every netplay test runs on it, in public CI and on the dump lane (O2, O3, O6).
   wall clock and nothing runs on another thread.
 - **Directed links** with a `LinkProfile`: latency, jitter (triangular, ±`jitter_us`), FIFO or
   not, random loss, Gilbert–Elliott burst loss, reordering by extra delay, duplication, MTU,
-  bandwidth with a tail-drop queue limit.
+  and an optional per-link bottleneck (`bandwidth_bps`, its own tail-drop queue per link).
+- **Per-endpoint uplink** (`UplinkProfile`): one send queue shared by all of an endpoint's
+  outgoing links, like a home upload, with its own tail-drop limit. A datagram goes through
+  the sender's uplink first, then through its link's bottleneck, if any.
 - **Outages**: per link, per endpoint, partitions between groups, and `disconnect` /
   `reconnect`. A datagram is lost if its path is down when it is sent or when it is due, so a
   disconnect also loses what is in flight.

@@ -55,18 +55,28 @@ struct LinkProfile {
   // A duplicated datagram is delivered twice; the copy gets its own jitter.
   std::uint32_t duplicate_ppm = 0;
   std::uint32_t mtu = 0;  // largest payload in bytes; larger datagrams are dropped. 0: no limit
-  // Serialization at bandwidth_bps bits per second: a datagram leaves the sender when the
-  // previous one has finished. 0: unlimited.
+  // A bottleneck on this path only: serialization at bandwidth_bps bits per second, with its
+  // own queue per link. For the sender's access link, shared by all of its links, use the
+  // endpoint's UplinkProfile instead. 0: unlimited.
   std::uint64_t bandwidth_bps = 0;
-  // With a bandwidth cap: drop a datagram that would wait longer than this in the send queue
-  // (tail drop). 0: unlimited queue.
+  // With a bandwidth cap: drop a datagram that would wait longer than this in the link's
+  // queue (tail drop). 0: unlimited queue.
   std::uint32_t queue_limit_us = 0;
+};
+
+// An endpoint's uplink: one send queue shared by every link from that endpoint, like a home
+// upload. A datagram is serialized here first, then by its link's own bandwidth_bps, if any.
+struct UplinkProfile {
+  std::uint64_t bandwidth_bps = 0;   // 0: unlimited
+  std::uint32_t queue_limit_us = 0;  // tail drop past this wait; 0: unlimited queue
 };
 
 // Named profiles for CI (ADR 0015 §8): "perfect", "lan", "o2", "o6", "bad". The values are
 // per direction. "o2" (100 ms RTT, 20 ms jitter) is 50 ms each way with a triangular
 // variation of +/- 20 ms per direction; "o6" is "o2" at 75 ms each way (150 ms RTT).
 std::optional<LinkProfile> profileByName(std::string_view name);
+// The uplink that goes with each named profile: unlimited except "bad" (2 Mbit/s, 200 ms queue).
+std::optional<UplinkProfile> uplinkProfileByName(std::string_view name);
 
 struct Datagram {
   EndpointId from = 0;
@@ -84,7 +94,8 @@ struct LinkStats {
   std::uint64_t lost_random = 0;  // loss_ppm
   std::uint64_t lost_burst = 0;   // Gilbert-Elliott bad state
   std::uint64_t dropped_mtu = 0;
-  std::uint64_t dropped_queue = 0;
+  std::uint64_t dropped_queue = 0;         // the link's own queue (LinkProfile::queue_limit_us)
+  std::uint64_t dropped_uplink_queue = 0;  // the sender's shared uplink queue
   std::uint64_t dropped_outage = 0;  // link or endpoint down at send or delivery time
   std::uint64_t duplicated = 0;      // extra copies created
   std::uint64_t reordered = 0;       // delivered after a datagram sent later on this link
@@ -103,6 +114,10 @@ class NetworkSim {
   // Sets one direction. Keeps the link's PRNG, burst state and statistics.
   void setLink(EndpointId from, EndpointId to, const LinkProfile& profile);
   void setLinkBoth(EndpointId a, EndpointId b, const LinkProfile& profile);
+  // The uplink for endpoints added afterwards; existing endpoints keep theirs.
+  void setDefaultUplink(const UplinkProfile& uplink) { default_uplink_ = uplink; }
+  // Sets one endpoint's uplink. Keeps what is already queued on it.
+  void setUplink(EndpointId endpoint, const UplinkProfile& uplink);
 
   // Outages: a datagram is dropped if its link or either endpoint is down when it is sent
   // or when it is due for delivery, so a disconnect also loses what is in flight.
@@ -159,6 +174,8 @@ class NetworkSim {
     LinkStats stats{};
   };
   struct Endpoint {
+    UplinkProfile uplink{};
+    SimTime uplink_next_free = 0;  // when the shared send queue is empty again
     bool connected = true;
     std::vector<Window> outages;
     std::queue<Datagram> inbox;
@@ -188,6 +205,7 @@ class NetworkSim {
   std::uint64_t seed_;
   SimTime now_ = 0;
   LinkProfile default_profile_{};
+  UplinkProfile default_uplink_{};
   std::vector<Endpoint> endpoints_;  // index id - 1
   std::map<LinkKey, Link> links_;
   std::priority_queue<InFlight, std::vector<InFlight>, LaterFirst> in_flight_;
