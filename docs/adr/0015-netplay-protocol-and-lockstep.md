@@ -37,7 +37,7 @@ Phase 2 adds online play for MP4 (`docs/phases/phase-2.md` §1, §3). The rules 
 | Valve GameNetworkingSockets | BSD-3-Clause; needs protobuf (BSD-3-Clause) and OpenSSL 3 (Apache-2.0) or libsodium | Encryption, reliability, and P2P through ICE with our own signalling. Heavy build on both CI OSes, owns the socket (STUN, UPnP and punching move inside it), a large parser surface we do not own. | Strongest alternative. Rejected for build weight and parser ownership; revisit if our reliability layer proves costly. |
 | yojimbo / netcode | BSD-3-Clause | Built for dedicated servers with connect tokens from a web backend, not for a player host behind NAT. | Rejected. |
 | DTLS (OpenSSL or mbedTLS) | Apache-2.0 | Encryption only, certificate handling for ephemeral hosts, no reliability. | Rejected. |
-| libjuice (ICE) | MPL-2.0 | Could replace our own punching in P2-37. MPL-2.0 is GPL-3.0-compatible through its secondary-license clause, but it is not on ADR 0012's list. | Not now. Needs an architect ruling if P2-37 wants it. |
+| libjuice (ICE) | MPL-2.0 | Could replace our own punching in P2-37. MPL-2.0 is GPL-3.0-compatible through its secondary-license clause, but it is not on ADR 0012's list. | Not used (architect, R15-1): we have our own STUN and punching (§4). |
 
 ### 2. Packet format and versioning
 All integers are little-endian, as in ADR 0002 rule 1. `PadState` keeps its 32-byte wire layout.
@@ -213,13 +213,16 @@ D-3: free only. The user creates any account; netplay never does. Facts as check
 - Its own integer PRNG (SplitMix64 seeding xoshiro256**), so a seed gives the same delivery trace on every OS and compiler. The tests pin a trace hash.
 - Named profiles for CI (`lan`, `o2` = 100 ms RTT, 20 ms jitter, 2 % loss with reordering and duplication, `o6` = 150 ms RTT, `bad`).
 
-### 9. Dependencies (rows for ADR 0012's table when each lands)
-| Dependency | Where | License | Used by |
+### 9. Dependencies
+Each dependency is added to `vcpkg.json` only in the PR that first uses it, and that PR drafts its row in ADR 0012's table for architect's approval (R15-1). The root `CMakeLists.txt` builds `net/` already (`add_subdirectory(net)`); `server/` is added with P2-36.
+
+| Dependency | Lands with | License | Used by |
 |---|---|---|---|
-| libsodium | vcpkg `libsodium` | ISC | `net/` crypto (P2-31) |
-| miniupnpc | vcpkg `miniupnpc` | BSD-3-Clause | UPnP-IGD (P2-37) |
-| cpp-httplib | vcpkg `cpp-httplib` | MIT | `server/` reference process (P2-36) |
-| HTTPS client for the app | WinHTTP (Windows system library, GPL-3.0 §1 system library exception) now; libcurl (`curl` license, MIT-style, needs an ADR 0012 list entry) when Linux joins | — | listing client (P2-36/P2-37) |
+| libsodium | P2-31 (vcpkg `libsodium`) | ISC | `net/` crypto |
+| cpp-httplib | P2-36 (vcpkg `cpp-httplib`) | MIT | `server/` reference process |
+| miniupnpc | P2-37 (vcpkg `miniupnpc`) | BSD-3-Clause | UPnP-IGD |
+| WinHTTP | P2-36/P2-37 | Windows system library (GPL-3.0 §1 system library exception); no new dependency | the app's HTTPS client for the listing service, on Windows (R15-3) |
+| libcurl | the Linux track | curl license (GPL-compatible); its own ADR 0012 row then | the app's HTTPS client on Linux (R15-3) |
 | nlohmann-json | already a dependency | MIT | `server/` and the listing client |
 
 ## Consequences
