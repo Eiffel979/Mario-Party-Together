@@ -1805,7 +1805,43 @@ E3, E4, E6 and E9 rerun after PR #135 on `main` `83a679a`: RelWithDebInfo clang-
 - **E9.** `--conformance` (null): 0 problems, runtime status ok, hash coverage 72 of 72 targets, exit 0.
 - **#134, the Dawn exit code 2170.** Dawn is torn down during module unload: `shutdown_module` calls `FreeLibrary`, and the module's static destructors release the last Dawn objects. DXGI reports that as `DXGI_ERROR_INVALID_CALL` (0x887A0001) and, only when a debugger is attached, raises it as the noncontinuable exception 0x087A. `--supervise` is the lane's debugger and answered every first-chance exception with `DBG_EXCEPTION_NOT_HANDLED`, which turned it into a fatal exit. The same 600-frame Dawn boot exited 2170 under `--supervise` and 0 without it, with the same frame 600 hash. No Windows or driver update was installed on 2026-12-01 or 12-02 (only Defender definitions and Store apps; the GPU driver is from 2026-10-15). Fixed in `tests/dump_lane/supervise.h` (25841e6): the supervisor continues a first-chance 0x087A whose first parameter is a DXGI code and reports how many it continued. Possible follow-up: tear Dawn down before `FreeLibrary` in `shutdown_module`, so no DXGI call happens at unload.
 
-## Sections still to fill (P1-18)
-- Spike S1 result and the pinned GX backend version (P1-12). **Reported:** `docs/spikes/s1-gx-backend.md`. Recommendation: aurora GX/MTX on Dawn at `514339438178ef2bed1b14e5149d90ece0c6e0cc`, with a host shim, a null backend and a small patch set. A gate runs at the start of P1-14. Folded into ADR 0007 §6 (Accepted). GX surface measured on Party Board's sources: 131 distinct entry points, 104 implemented by aurora at the pin, one real gap (`GXSetZTexture`, m419), no `GD*` calls.
-- Hash manifest. Starting areas: RNGs (§7), `GWSystem`/`GWPlayer`/`GWPlayerCfg`/game stats, HuPrc process list, object manager, overlay history, pad state, data-dir cache and ARAM map, MusyX sequencer and voice state, CARD/save media, virtual clock.
-- Known issues and the E2 input coverage table. The E1 sign-off checklist is §22. The E7 reference-machine specs live in the Phase 1 plan's D7 table.
+## 26. Hash manifest and known issues (P1-18)
+
+### 26.1 Hash manifest
+
+`state_hash` (ADR 0008 §8) is defined part by part in §20, "State hash": `fields`, `sdk`, `symbols` (every game-core and REL global by symbol, which covers `GWSystem`, `GWPlayer`, `GWPlayerCfg`, `GWGameStat`, the HuPrc process list, the object manager and overlay history) and `memory` (allocated heap blocks and RAM). The debug entry `debug_hash_items` (§20, "Debug entries") lists every part with its size and digest. Where each item is documented:
+
+| Item | Section |
+|---|---|
+| RNGs and the virtual clock | §7 |
+| GX state the game reads back (projection, viewport) | §8; §20, "Results with the GX readback and patch 0041" |
+| Heaps, ARAM ownership and what the hash covers, save states | §11 |
+| SDK core state (the `sdk` part; I/O, card and save-state layout) | §14 |
+| SDK audio engine and AI registers | §15 |
+| MusyX sequencer and voice state | §17 |
+| Parts, canonicalization rules and cost | §20, "State hash" |
+
+Current reference hashes (after PR #135; §25.4, "Hashes re-recorded"):
+
+| Run | Hash |
+|---|---|
+| M1 seed 1, frame 10,000 | `afc6fb39e43a0332` |
+| M1 seed 2, frame 10,000 | `15a8c9200e503f16` |
+| M4-01 replay (seed 1, 233,820 frames, 3,897 checkpoints), last hash | `695a1cd52febdda6` |
+| Gate lane seed 1, final at frame 233,770 | `4b49a572ff08d286` |
+| Gate lane seed 2, final at frame 272,240 | `f72ce878cd2170de` |
+
+Spike S1 (the GX backend, P1-12) is done: `docs/spikes/s1-gx-backend.md`, folded into ADR 0007 §6. The E2 input coverage table is §18, the E1 sign-off checklist is §22, and the E7 reference machine is the Phase 1 plan's D7 table.
+
+### 26.2 Known issues
+
+Open MP4 issues at Phase 1 exit. Only #111 gates anything: it is a Phase 2 entry gate for netplay. The rest do not block.
+
+- [#108](https://github.com/Eiffel979/Mario-Party-Together/issues/108): Right Oar Left lamp light pools look flat instead of rippling. Non-blocking.
+- [#109](https://github.com/Eiffel979/Mario-Party-Together/issues/109): Revers-a-Bomb seating fallback order is reversed on little-endian PCs. Non-blocking.
+- [#111](https://github.com/Eiffel979/Mario-Party-Together/issues/111): ASan/bounds sweep of every MP4 minigame before netplay testing. **Phase 2 netplay entry gate.**
+- [#112](https://github.com/Eiffel979/Mario-Party-Together/issues/112): debug game builds can abort on aurora's MTX zero-vector asserts. Non-blocking.
+- [#113](https://github.com/Eiffel979/Mario-Party-Together/issues/113): controller rumble support. Non-blocking.
+- [#114](https://github.com/Eiffel979/Mario-Party-Together/issues/114): the shader cache is rebuilt after every module build, and the first use of a pipeline hitches. Non-blocking (ruling E7-WARM).
+- [#115](https://github.com/Eiffel979/Mario-Party-Together/issues/115): worktree builds don't protect the main checkout (`MPT_REPO_ROOT`). Non-blocking.
+- [#137](https://github.com/Eiffel979/Mario-Party-Together/issues/137): follow-ups from #134 (Dawn teardown order, supervisor tests, paths in crash reports). Non-blocking.
