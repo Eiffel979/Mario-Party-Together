@@ -78,7 +78,7 @@ After the Noise handshake the joiner sends `Hello`. The host compares each field
 | `Hello` field | Rule |
 |---|---|
 | `protocol_version` | Same major (§2.3). |
-| `app_version` | Same string: project version plus the source commit of the build. |
+| `app_version` | Same string. It is the project version plus the full source commit hash, stamped at configure time, with a `-dirty` suffix for a build from a tree with uncommitted changes (R15-4). A `-dirty` build joins and hosts by invite code only (§5.2). |
 | `core_contract_version` | Equal to the host's `kCoreContractVersion`. |
 | `platform` | OS and architecture, e.g. `windows-x64`. Must equal the host's while `kCrossPlatformNetplay` is false. It stays false until E3c is met; turning it on is an amendment to this ADR (D-2). |
 | `title` | The host's `TitleId` (`mp4` in Phase 2). |
@@ -165,6 +165,7 @@ All paths start with `/v1`. Requests and responses are JSON, at most 4 KiB, vali
 | `GET /v1/rooms/{id}/events?after=n` | host (`host_token`) | long poll, held up to 25 s | join events: `join_id`, joiner `candidates`, `punch_token` |
 | `POST /v1/rooms/{id}/report` | anyone | `reason` (`name`, `cheating`, `other`) | `204` |
 
+- **`-dirty` builds are never listed** (R15-4): the service refuses `visibility = public` from an `app_version` ending in `-dirty` (`422 dirty_build`), and the client does not offer it. `unlisted` rooms (invite code) are allowed.
 - **Heartbeat every 15 s; a room expires 45 s after its last heartbeat** and is deleted at once on `DELETE`. Join events expire after 60 s.
 - **Invite codes** are 8 Crockford base32 characters (`ABCD-EFGH`), random, valid while the room lives.
 - **Join checks before joining:** the browser greys out rooms whose `title`, `dump_sha256`, `build_id`, `app_version`, `protocol_version` or `platform` differ from the local install, and says which. `ping` cannot be shown before a join without revealing the host's address (§7), so the browser shows `region`, and the lobby shows the measured ping after the join.
@@ -176,7 +177,7 @@ All paths start with `/v1`. Requests and responses are JSON, at most 4 KiB, vali
 The listing and the join response carry the host's static key, so a joiner from the browser trusts the service for it. For private play, the **long invite form** `ABCD-EFGH-<fingerprint>` (the first 80 bits of BLAKE2b of the key, base32) lets the joiner verify the key without trusting the service, and works with a direct address too. The UI shows the short form by default and offers the long form under "copy secure invite".
 
 #### 5.4 Room names (U-1)
-Up to 32 Unicode scalar values after NFC normalization and trimming. No control characters, no bidirectional overrides, no zero-width characters. A basic word filter: the name is NFKC-case-folded, separators removed, and common look-alike digits and symbols mapped to letters, then matched against a short blocked list kept in `server/` (also shipped to clients for an early check). The service is the authority: a rejected name gets `422 name_rejected` and the host is asked for another. No chat, no other free text anywhere in the protocol.
+Up to 32 Unicode scalar values after NFC normalization and trimming. No control characters, no bidirectional overrides, no zero-width characters. A basic word filter: the name is NFKC-case-folded, separators removed, and common look-alike digits and symbols mapped to letters, then matched against a short blocked list kept in `server/` and owned by netplay (R15-5). Only the service holds and enforces the list; there is no client-side copy. A rejected name gets `422 name_rejected`, and the UI shows that refusal and asks the host for another name. No chat, no other free text anywhere in the protocol.
 
 #### 5.5 Free hosting options (for user decision U-2)
 D-3: free only. The user creates any account; netplay never does. Facts as checked on 2026-12-13; free tiers change, so the chosen option is re-checked before O1.
@@ -190,7 +191,9 @@ D-3: free only. The user creates any account; netplay never does. Facts as check
 | Fly.io | No free allowance for new organizations (as far as known; verify). | Yes | Yes | — | Not free: excluded under D-3. |
 | Self-hosted on the user's PC | Free. | Yes | No | Only while the PC is on | A port-forward exposes the user's home address to every client. Cloudflare Tunnel avoids that but needs a Cloudflare account. Allowed for tests now; counts for O1 only if U-2 says so. |
 
-**Recommendation for U-2:** Cloudflare Workers with a Durable Object for the room list. It is the only option that is always on, free without a card, and has no server to patch. The C++ process stays the reference and the self-hosted service; both are checked by one HTTP conformance suite in `server/tests/` that runs against any base URL. If the user prefers one implementation only, the second choice is Google Cloud's e2-micro running the C++ server.
+**Recommendation for U-2:** Cloudflare Workers with a Durable Object for the room list. It is the only option that is always on, free without a card, and has no server to patch. If the user prefers one implementation only, the second choice is Google Cloud's e2-micro running the C++ server.
+
+**Implementations (R15-2).** Until U-2 is decided, only the C++ reference server is built (P2-36). A TypeScript Worker in `server/worker/` is written only if the user chooses Cloudflare; a Node job in CI is then acceptable, and one HTTP conformance suite in `server/tests/`, run against any base URL, tests both implementations.
 
 ### 6. Moderation
 - **Kick:** the host removes a peer (`Kicked`, then close). Allowed in the lobby; during a session it is the same as a lost peer (§3.6).
