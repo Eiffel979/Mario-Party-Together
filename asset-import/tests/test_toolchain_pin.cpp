@@ -206,6 +206,32 @@ TEST_CASE("BuildCache refuses another revision of the pinned version and records
   CHECK(parsed->toolchain.revision == kRevision);
 }
 
+TEST_CASE("a version-2 manifest without a toolchain revision loads with an empty revision") {
+  BuildManifest m;
+  m.key = std::string(64, 'c');
+  m.recipe = "pinned";
+  m.recipe_version = 1;
+  m.runtime_build_version = "pinned-1";
+  m.dump_sha256 = std::string(64, 'a');
+  m.game_version = "SYNTH01_00";
+  m.toolchain = {"clang", "22.1.3", "x86_64-synthetic-none", kRevision};
+  std::string json = m.to_json();
+  // Drop the revision field, as a manifest written before it existed has none.
+  const std::string field = "\"revision\": \"" + kRevision + "\"";
+  const std::size_t at = json.find(field);
+  REQUIRE(at != std::string::npos);
+  const std::size_t comma = json.rfind(',', at);
+  REQUIRE(comma != std::string::npos);
+  json.erase(comma, at + field.size() - comma);
+  REQUIRE(json.find("revision") == std::string::npos);
+  REQUIRE(contains(json, "\"manifest_version\": 2"));
+  std::string error;
+  const auto parsed = BuildManifest::parse(json, error);
+  REQUIRE_MESSAGE(parsed.has_value(), error);
+  CHECK(parsed->toolchain.revision.empty());
+  CHECK(parsed->toolchain.version == "22.1.3");
+}
+
 TEST_CASE("a recipe without a pin accepts any version") {
   CacheFixture f("no_pin");
   f.recipe.pin.reset();
