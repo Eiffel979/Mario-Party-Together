@@ -1,7 +1,18 @@
 # ADR 0016: Ruleset contract v1, `TitleId` cleanup, `kMaxPlayers` ruling
 
 **Status:** Proposed (draft option list, for architect)
-Author: rules-engine, 2026-12-13 (P2-40 draft of the option list). To be completed and decided by architect under P2-03, which lands the headers. This draft changes no file in `core/`.
+Author: rules-engine, 2026-12-13 (P2-40 draft of the option list), updated the same day with architect's first rulings (below). To be completed and decided by architect under P2-03, which lands the headers. This draft changes no file in `core/`.
+
+## Rulings so far (architect, 2026-12-13)
+| # | Question | Ruling |
+|---|---|---|
+| A-1 | Seed in the hash (option 5) | **Yes.** The hash covers the resolved ruleset, seed included, as implemented. |
+| A-2 | Where the codec lives (option 5) | **Core.** The canonical encoder and decoder move into `core/`, handwritten with no JSON dependency, because the Session config and the replay header both need them. The API is option 5's. architect lands the headers under P2-03. Until then `rules/` keeps the codec behind the same API. |
+| A-3 | Read-back of star cost, bonus stars and the pool (option 10) | **Accepted:** the dump lane's debug party read, not `PartySnapshot`. |
+| A-4 | CPU difficulty | **Out of P2-12.** Unsupported in Phase 2, with its reason. |
+| A-5 | Versioning (option 8, 6, 11) | `kCoreContractVersion` stays 1. `kResolvedRulesetVersion` starts at 1. Replay format v1 is the ADR 0006 amendment. `TitleId` values 10 and 11 stay reserved and are never reused. |
+| A-6 | Root build change for `rules/` | Approved (commit `9a8e8b4`); json-schema-validator is in ADR 0012's licence table. |
+| A-7 | MP4 time limit, ranges and defaults, Bowser's Gnarly Party unlock, pool rules | Routed to runtime-gc-wii with P2-12. The values stay marked `unconfirmed` in `rules/titles/mp4.json` until then and are corrected there if wrong. |
 
 ## Context
 `ResolvedRuleset` (`core/include/mpt/core/ruleset.h`) is the contract between `rules/` and the adapters. It was written in Phase 0 and holds one value per option for all players: board, turn count, starting coins, star cost, starting stars, bonus stars on or off, a minigame time limit in frames, and a minigame pool. Phase 2 needs more than that (`docs/phases/phase-2.md` P2-03, O7, O8):
@@ -57,7 +68,7 @@ std::vector<TitleOption> title_options{};  // sorted by key, unique keys
 | `excluded_spaces` | `std::vector<ContentId>` (sorted, kind `space`) | `spaces.exclude` |
 | `cpu_difficulty` | `std::optional<std::array<CpuLevel, kMaxPlayers>>`, `CpuLevel` = easy, normal, hard, very_hard | `cpu.difficulty` |
 
-None is needed by MP4 in Phase 2 (its capability rows say `unsupported`). They are listed so that Phase 3 (MP1-3) does not need another core change. architect may defer any of them; the resolver keeps refusing them with a `contract` error until they exist.
+None is needed by MP4 in Phase 2 (its capability rows say `unsupported`; CPU difficulty is out of Phase 2 by ruling A-4). They are listed so that Phase 3 (MP1-3) does not need another core change. architect may defer any of them; the resolver keeps refusing them with a `contract` error until they exist.
 
 ### 4. Where capability flags live
 **Proposal.** Keep them as data in `rules/titles/<id>.json` (one row per option, `supported` with the hook or `unsupported` with the reason), with a test per adapter that cross-checks the title data against the adapter (`rules/tests/test_mp4_catalog.cpp` does this for MP4's content). The editor and the room browser need capabilities without booting a game, and `ITitleAdapter` lives only on a running runtime.
@@ -69,9 +80,27 @@ None is needed by MP4 in Phase 2 (its capability rows say `unsupported`). They a
 ### 5. Canonical hash input
 **Proposal.** The hash covers the **resolved** ruleset, not the ruleset file: the title, every `ResolvedRuleset` field and its `seed`. Resolution depends on the host's installed titles, so two peers resolving the same file could differ. The host resolves once and sends the canonical bytes; peers parse them and never resolve themselves.
 
-The bytes are the format `rules/` implements today (`rules/include/mpt/rules/canonical.h`): one JSON object, keys in byte order, no whitespace, decimal integers, the seed as 16 lowercase hex digits, unset fields omitted, lists sorted and unique, `"format":"mpt.resolved_ruleset"` and a `"version"` that names the struct version (0 now, 1 after this ADR). The hash is SHA-256 of the bytes (core's `Sha256`). No floats appear in the struct, and none may be added. The parser refuses any input that is not byte-for-byte canonical.
+The bytes are the format `rules/` implements today: one JSON object, keys in byte order, no whitespace, non-negative decimal integers, the seed as 16 lowercase hex digits, unset fields omitted, lists sorted and unique, `"format":"mpt.resolved_ruleset"` and `"version":kResolvedRulesetVersion` (1, ruling A-5). The hash is SHA-256 of the bytes (core's `Sha256`). No floats appear in the struct, and none may be added. The decoder refuses any input that is not byte-for-byte canonical, and anything over 64 KiB.
 
-**Where the codec lives.** `--verify-replay` rebuilds a `SessionConfig` from the header (`session_config_for`), so core must decode the bytes. Proposal: move the encoder and decoder into core next to `ResolvedRuleset` (`encode_canonical`, `decode_canonical`), and `rules/` uses them. The JSON is simple enough to write without nlohmann in core. Until then `rules/` owns it.
+**Where the codec lives (ruling A-2: core).** `--verify-replay` rebuilds a `SessionConfig` from the header (`session_config_for`), so core must decode the bytes. The API for `core/include/mpt/core/ruleset.h`:
+
+```cpp
+inline constexpr std::uint32_t kResolvedRulesetVersion = 1;
+inline constexpr std::size_t kMaxCanonicalRulesetBytes = 64 * 1024;
+
+// A resolved ruleset with the one title it was resolved for.
+struct TitledRuleset {
+  TitleId title = TitleId::mp1;
+  ResolvedRuleset rules{};
+};
+
+std::string encode_canonical_ruleset(const TitledRuleset& ruleset);  // covers the seed
+// Refuses anything that is not exactly canonical, so one ruleset never has two accepted encodings.
+std::variant<TitledRuleset, Result> decode_canonical_ruleset(std::string_view bytes);
+Sha256Digest canonical_ruleset_digest(const TitledRuleset& ruleset);  // SHA-256 of the bytes
+```
+
+The implementation is handwritten (a reader for exactly the subset the encoder writes, then a re-encode that must match the input byte for byte) and depends on core only. It lives today in `rules/include/mpt/rules/canonical.h` and `rules/src/canonical.cpp`, declared in namespace `mpt` with these names, so moving it changes the include path and nothing else. `rules::Resolution` is an alias of `TitledRuleset`. `rules/tests/test_canonical.cpp` pins the bytes and digest of a sample and moves with it. `SessionConfig` carries the `TitledRuleset` (its title must equal the session's title).
 
 *Alternatives.* (a) Hash the ruleset file's compact JSON. Then two peers with different installed titles agree on a hash but play different sessions. (b) Leave the seed out, so one ruleset has one hash across sessions (nicer for display). The seed is a separate handshake field anyway, but a hash that does not cover it does not cover a random board draw either. (c) A binary encoding. Smaller, but not readable in a replay dump and no simpler to keep canonical.
 
@@ -85,32 +114,31 @@ The bytes are the format `rules/` implements today (`rules/include/mpt/rules/can
 - `seed` stays as documented (derived by the host from the session seed). The board draw in `rules/` uses `DeterministicRng(seed ^ "rulesbrd")`.
 
 ### 8. A version number for the struct
-**Proposal.** `inline constexpr std::uint32_t kResolvedRulesetVersion = 1;` in `ruleset.h`, written into the canonical bytes. The v1 fields are additive: `kCoreContractVersion` stays 1 (as ADR 0011 did), unless architect prefers a bump because adapters must now refuse the new fields they cannot do.
+**Ruling A-5.** `kResolvedRulesetVersion = 1` in `ruleset.h`, written into the canonical bytes; `rules/` already writes 1. The v1 fields are additive, absent meaning unset, so bytes written before they land stay valid v1 bytes. `kCoreContractVersion` stays 1 (as ADR 0011 did).
 
 ### 9. Single title per resolved ruleset
 **Proposal.** v1 stays single-title. Mixed pools (Phase 5) get their own resolved type for the Party Director, not more fields here. Until then `rules/` refuses a ruleset with more than one installed title (`cross_title`), which is the capability flag Phase 5 will lift.
 
 ### 10. Confirming hooks through `readParty` (O7)
-`PartySnapshot` reports turns, coins, stars and the board, so those hooks can be confirmed by `readParty`. Star cost, bonus stars and the pool are not in the snapshot. **Options:** (a) the dump-lane hook tests read them through the module's debug party read, outside the core contract; (b) add optional read-back fields to `PartySnapshot`. Proposal: (a) for Phase 2; it needs no core change. To decide with runtime-gc-wii (P2-12).
+`PartySnapshot` reports turns, coins, stars and the board, so those hooks can be confirmed by `readParty`. Star cost, bonus stars and the pool are not in the snapshot. **Ruling A-3:** the dump-lane hook tests (`mp4_rule_hook_*`) read them through the module's debug party read, outside the core contract. `PartySnapshot` does not change. (Rejected: optional read-back fields in `PartySnapshot`.)
 
 ### 11. `TitleId` cleanup (SR-5, ruling R-5)
-**Proposal.** Remove `smp` and `mpss` from `TitleId`, `kAllTitles` (size 10) and `parse_title_id`. Values 10 and 11 stay reserved and are never reused, because `TitleId` values appear in save states and handshakes. The ruleset schema v1 already accepts only `mp1`-`mp10`.
+**Proposal.** Remove `smp` and `mpss` from `TitleId`, `kAllTitles` (size 10) and `parse_title_id`. Values 10 and 11 stay reserved and are never reused (ruling A-5), because `TitleId` values appear in save states and handshakes. The ruleset schema v1 already accepts only `mp1`-`mp10`.
 
 ### 12. `kMaxPlayers` (ruling R-4)
 **Proposal.** Record R-4: `kMaxPlayers` stays 4. Every per-seat array in the ruleset file and in `ResolvedRuleset` has exactly `kMaxPlayers` entries. Spectators are not seats and never appear in a ruleset.
 
 ## Open questions
-1. **Seed in the hash** (option 5): include it (proposed) or not.
-2. **Codec in core** (option 5): move the canonical encoder and decoder into core under this ADR (proposed), or let the replay tools link `rules/`.
-3. **MP4 time limits** (R2-7): `minigame_time_limit` is `unsupported` in `rules/titles/mp4.json` until P2-12 says whether a hook exists. Is MP4's minigame frame rate 60 in every minigame (ADR 0003)?
-4. **MP4 ranges** in `rules/titles/mp4.json` need runtime-gc-wii's confirmation from the decomp: turns 10-50 in steps of 5 (the game's own menu), starting coins 0-999, star cost 0-999, starting stars 0-99, and the defaults (20 turns, 10 coins, star cost 20, bonus stars on). Can the hook allow turn counts outside the menu's steps?
-5. **Bowser's Gnarly Party** is locked on a fresh save (boot flag, `docs/titles/mp4.md`). `rules/titles/mp4.json` marks it `unlock_required`. Does the board hook start a party on it regardless, or must the ruleset also unlock it (a title option, option 2)? The built-in presets leave it out until this is answered.
-6. **Pool rules for MP4**: `rules/` requires one minigame each of 4p, 1v3, 2v2, battle and bowser, and refuses to drop Reversal of Fortune and the two Story rows, which board events launch by name. runtime-gc-wii to confirm against the board code.
-7. **Read-back** of star cost, bonus stars and the pool (option 10).
-8. **Per-seat CPU difficulty** for MP4: the game sets a level per CPU; is it in scope for P2-12 (it needs field 3)?
+Questions 1, 2, 7 and 8 of the first draft are decided (A-1 to A-4). Still open:
+1. **MP4 values** (routed to runtime-gc-wii with P2-12, ruling A-7), all marked `unconfirmed` in `rules/titles/mp4.json`:
+   - the time-limit hook (R2-7; `minigame_time_limit` is `unsupported` until then), and whether every minigame runs at 60 frames per second (ADR 0003);
+   - the ranges and defaults: turns 10-50 in steps of 5, starting coins 0-999, star cost 0-999, starting stars 0-99, defaults of 20 turns, 10 coins, star cost 20 and bonus stars on; and whether the hook allows turn counts outside the menu's steps;
+   - Bowser's Gnarly Party (`unlock_required`): does the board hook start a party on it on a fresh save, or does the ruleset also need an unlock (a title option, option 2)? The presets leave it out until then;
+   - the pool rules: one each of 4p, 1v3, 2v2, battle and bowser, and the three minigames board events launch by name (`"excludable": false`).
+2. **Options 1-4, 6, 7, 9, 11, 12** await architect's decision under P2-03.
 
 ## Consequences (if accepted as proposed)
-- `core/include/mpt/core/ruleset.h` gains the v1 fields, `kResolvedRulesetVersion` and the canonical codec; `rules/` drops its `contract` errors for the fields that land.
+- `core/include/mpt/core/ruleset.h` gains the v1 fields, `kResolvedRulesetVersion`, `TitledRuleset` and the canonical codec (moved from `rules/` with its tests); `rules/` drops its `contract` errors for the fields that land.
 - ADR 0006 gets the replay-header amendment (format version 1).
 - `Mp4Adapter::applyRuleset` refuses every v1 field it cannot do, with a reason.
 - `TitleId` loses `smp` and `mpss`.
