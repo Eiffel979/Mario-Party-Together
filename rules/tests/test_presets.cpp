@@ -37,7 +37,7 @@ TEST_CASE("Mario Party 4 Only is the title's defaults") {
   Resolution defaults;
   defaults.title = TitleId::mp4;
   defaults.rules.seed = 5;
-  CHECK(canonical_bytes(*out.resolution) == canonical_bytes(defaults));
+  CHECK(encode_canonical_ruleset(*out.resolution) == encode_canonical_ruleset(defaults));
 }
 
 TEST_CASE("the custom MP4 presets change at least three options or the pool") {

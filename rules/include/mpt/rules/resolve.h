@@ -8,16 +8,15 @@
 
 #include "mpt/core/ruleset.h"
 #include "mpt/core/title_id.h"
+#include "mpt/rules/canonical.h"
 #include "mpt/rules/diagnostic.h"
 #include "mpt/rules/ruleset.h"
 #include "mpt/rules/title_rules.h"
 
 namespace mpt::rules {
 
-struct Resolution {
-  TitleId title = TitleId::mp1;
-  ResolvedRuleset rules{};
-};
+// The title and the core ResolvedRuleset for one session (the type ADR 0016 moves into core).
+using Resolution = TitledRuleset;
 
 struct ResolveOutcome {
   std::optional<Resolution> resolution{};  // set when diagnostics has no error
