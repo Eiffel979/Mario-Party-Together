@@ -117,8 +117,8 @@ One owner each. "Test" says how the item is accepted. Items marked **(G2b)** wai
 | P2-10 | #111: ASan and bounds sweep of every party-eligible MP4 minigame. Real findings are patched under SR-6. | — | Sweep report in `mp4.md`. Closes #111 (gate G2c). |
 | P2-11 | **(G2b)** Build the ADR 0014 mechanism for MP4. Loading a state from another process gives a clean `Result` refusal or works, never a fail-fast. | P2-01 | qa's fresh-process round-trip test (P2-72). |
 | P2-12 | **MP4 rule hooks.** Game-module hooks and adapter mapping for each O7 option, with `readParty` confirmation, and an "unsupported" answer for anything that cannot be done. Hook rows in `mp4.md`. | P2-03 | `mp4_rule_hook_*` on the dump lane. Synthetic adapter tests in public CI. |
-| P2-14 | **Scripted human-seat input policy** for the dump lane: drives a human seat through board turns and minigames with seeded, deterministic input, for O2 and O3. | — | Dump lane: a 4-human-seat local party finishes. |
 | P2-13 | Path-independent module build: prefix maps, no time stamps, no host paths in the module or `build_id`. | — | O5 test, with asset-import. |
+| P2-14 | **Scripted human-seat input policy** for the dump lane: drives a human seat through board turns and minigames with seeded, deterministic input, for O2 and O3. | — | Dump lane: a 4-human-seat local party finishes. |
 
 ### asset-import (`asset-import/`)
 | # | Item | Depends on | Test |
@@ -173,7 +173,7 @@ One owner each. "Test" says how the item is accepted. Items marked **(G2b)** wai
 G2a (plan approved) ─┬─ P2-02/P2-30 ADR 0015 ─ P2-31 ─ P2-33 = NET-M1 ─ P2-34 ─ NET-M2 ─ P2-36, P2-37 = NET-M3 ─┐
                      ├─ S-P1 ─ P2-01 ADR 0014 = G2b ─ P2-11, P2-35 ───────────────────────────────────────────┤
                      ├─ P2-40 ─ P2-03 ADR 0016 ─ P2-12, P2-41, P2-42 = NET-M4 ─────────────────────────────────┤
-                     ├─ P2-10 (#111), P2-13 ─ P2-21 ─ P2-22 = G2c ─────────────────────────────────────────┤
+                     ├─ P2-10 (#111), P2-13 ─ P2-21 ─ P2-22 = G2c; P2-14 (O2, O3) ─────────────────────────────────────────┤
                      └─ P2-32, P2-60..62, P2-50, P2-70, P2-73 ────────────────────────────────────────────────── O1, O2 = NET-M5 (exit) ─ P2-71
 ```
 
