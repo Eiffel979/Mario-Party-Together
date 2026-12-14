@@ -1,6 +1,6 @@
 # ADR 0015: Netplay protocol, lockstep, room-listing service and NAT traversal
 
-**Status:** Proposed (draft for architect review, full tier).
+**Status:** Proposed. Architect's rulings R15-1 to R15-6 (2026-12-13) are folded in; waiting for qa-reviewer's full-tier review.
 Author: netplay, 2026-12-13 (P2-30 for P2-02, `docs/phases/phase-2.md`). Approved by: (pending, architect).
 
 ## Context
@@ -236,9 +236,10 @@ Each dependency is added to `vcpkg.json` only in the PR that first uses it, and 
 - If U-2 picks Cloudflare, the API has two implementations held together by one conformance suite.
 - Ping is not shown in the room browser before a join; region is.
 
-## Open questions for architect
-1. **Second implementation of the listing API** (TypeScript for Cloudflare Workers) under `server/worker/`: acceptable in this repository, and acceptable as TypeScript? It needs a Node or Wrangler toolchain in CI for its tests.
-2. **HTTPS client:** WinHTTP now and libcurl later, or libcurl now (needs the `curl` license added to ADR 0012's list)?
-3. **Root build changes:** `add_subdirectory(net)` and later `add_subdirectory(server)` in the root `CMakeLists.txt`, and `libsodium`, `miniupnpc`, `cpp-httplib` in `vcpkg.json` when P2-31, P2-36 and P2-37 land.
-4. **`app_version` source:** the project version plus the source commit, as proposed, or a version stamp the build already produces?
-5. **Who owns the blocked-word list** for room names (netplay in `server/`, or frontend-ui as UI text)?
+## Architect rulings (2026-12-13)
+- **R15-1 Dependencies.** The root `add_subdirectory(net)` stays as committed. Each dependency is added only in the PR that first uses it: libsodium with P2-31, cpp-httplib with P2-36, miniupnpc with P2-37. Each PR drafts its ADR 0012 row for architect's approval. libjuice is not used (§1, §9).
+- **R15-2 Worker.** A TypeScript Worker in `server/worker/` only if the user chooses Cloudflare for U-2, then with a Node CI job and the shared conformance suite. Until then, the C++ reference server only (§5.5).
+- **R15-3 HTTPS client.** WinHTTP now (system library, no new dependency). libcurl comes with the Linux track, with its own ADR 0012 row (§9).
+- **R15-4 `app_version`.** Project version plus the full source commit hash, stamped at configure time. A build from a dirty tree gets `-dirty`, joins by invite code only and is never listed publicly (§3.1, §5.2).
+- **R15-5 Blocked words.** Netplay's list in `server/`, enforced by the service only. The UI shows the service's refusal; no client copy (§5.4).
+- **R15-6 Confirmed as drafted:** star topology through the host (§3.3); before ADR 0014, a desync ends the session cleanly with the replay saved (§3.5); no host migration (§3.6); no ping in the room browser (§5.2); spectators, more than 4 seats and streaming are reserved in the protocol and refused (§3.9).
