@@ -1,6 +1,6 @@
 # ADR 0015: Netplay protocol, lockstep, room-listing service and NAT traversal
 
-**Status:** Proposed. Architect's rulings R15-1 to R15-6 (2026-12-13), the rulings on qa's full-tier review, R15-7 to R15-16, and the final rulings R15-17 to R15-25 (2026-12-15) are folded in, as is the user's decision U-2. Ready for architect's acceptance.
+**Status:** Accepted (architect, 2026-12-15) after qa-reviewer's full-tier review and re-check. Rulings R15-1 to R15-25 and the user's decision U-2 are folded in. The values netplay chose last (a 5 s Durable Object check in the lobby, one per request during a session, a 60 s attest token sharing the 20/min join limit) are accepted. The Cloudflare limits marked unverified in §5.5 are measured or settled in P2-36.
 Author: netplay, 2026-12-13 (P2-30 for P2-02, `docs/phases/phase-2.md`). Approved by: (pending, architect).
 
 ## Context
