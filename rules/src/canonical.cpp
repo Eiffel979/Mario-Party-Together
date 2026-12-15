@@ -7,23 +7,25 @@
 #include <span>
 #include <vector>
 
+#include "canonical_io.h"
 #include "mpt/core/content_id.h"
 
 namespace mpt {
 namespace {
 
-// Content IDs and title IDs are [a-z0-9_.] only (ContentId::parse), so no string needs escaping.
-void key(std::string& out, const char* k) {
-  if (out.size() > 1) out += ',';
-  out += '"';
-  out += k;
-  out += "\":";
+using namespace canonical_io;
+
+// Error messages never echo more than this much of a peer's input.
+constexpr std::size_t kMaxEcho = 64;
+
+std::string echo(std::string_view s) {
+  return s.size() <= kMaxEcho ? std::string(s) : std::string(s.substr(0, kMaxEcho)) + "...";
 }
 
-void str(std::string& out, std::string_view s) {
-  out += '"';
-  out += s;
-  out += '"';
+void key(std::string& out, const char* k) {
+  if (out.size() > 1) out += ',';
+  write_string(out, k);
+  out += ':';
 }
 
 std::string hex16(std::uint64_t v) {
@@ -36,154 +38,88 @@ std::string hex16(std::uint64_t v) {
   return s;
 }
 
-// A reader for the subset of JSON the encoder writes: an object of string keys whose values are
-// strings of [a-z0-9_.], non-negative integers, true/false, or arrays of such strings. Anything else
-// fails. Canonical form (order, sorting, no duplicates) is checked afterwards by re-encoding.
-class Reader {
- public:
-  explicit Reader(std::string_view in) : in_(in) {}
+// mp1-mp10. smp and mpss are leaving TitleId (ADR 0016 option 11) and are refused now.
+bool project_title(TitleId t) { return static_cast<unsigned>(t) <= static_cast<unsigned>(TitleId::mp10); }
 
-  bool eat(char c) {
-    if (pos_ < in_.size() && in_[pos_] == c) {
-      ++pos_;
-      return true;
-    }
-    return false;
-  }
-  bool at_end() const { return pos_ == in_.size(); }
-  bool peek(char c) const { return pos_ < in_.size() && in_[pos_] == c; }
-
-  std::optional<std::string> string() {
-    if (!eat('"')) return std::nullopt;
-    const std::size_t start = pos_;
-    while (pos_ < in_.size() && in_[pos_] != '"') {
-      const char c = in_[pos_];
-      const bool ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '.';
-      if (!ok) return std::nullopt;
-      ++pos_;
-    }
-    if (!eat('"')) return std::nullopt;
-    return std::string(in_.substr(start, pos_ - start - 1));
-  }
-
-  // 0 to 9999999 (seven digits), no sign, no leading zero.
-  std::optional<std::int64_t> integer() {
-    const std::size_t start = pos_;
-    std::int64_t v = 0;
-    while (pos_ < in_.size() && in_[pos_] >= '0' && in_[pos_] <= '9') {
-      if (pos_ - start == 7) return std::nullopt;
-      v = v * 10 + (in_[pos_] - '0');
-      ++pos_;
-    }
-    if (pos_ == start || (in_[start] == '0' && pos_ - start > 1)) return std::nullopt;
-    return v;
-  }
-
-  std::optional<bool> boolean() {
-    if (in_.substr(pos_, 4) == "true") {
-      pos_ += 4;
-      return true;
-    }
-    if (in_.substr(pos_, 5) == "false") {
-      pos_ += 5;
-      return false;
-    }
-    return std::nullopt;
-  }
-
-  std::optional<std::vector<std::string>> strings() {
-    if (!eat('[')) return std::nullopt;
-    std::vector<std::string> out;
-    if (eat(']')) return out;
-    do {
-      std::optional<std::string> s = string();
-      if (!s) return std::nullopt;
-      out.push_back(std::move(*s));
-    } while (eat(','));
-    if (!eat(']')) return std::nullopt;
-    return out;
-  }
-
- private:
-  std::string_view in_;
-  std::size_t pos_ = 0;
-};
-
-std::optional<std::int32_t> small(const std::optional<std::int64_t>& v) {
-  if (!v || *v > 1000000) return std::nullopt;
-  return static_cast<std::int32_t>(*v);
+bool id_of(const ContentId& id, TitleId title, std::string_view kind) {
+  return id.title() == title && id.kind() == kind && plain_string(id.str(), kMaxIdChars);
 }
 
-std::optional<ContentId> content(const std::optional<std::string>& text, TitleId title, std::string_view kind) {
-  if (!text) return std::nullopt;
-  std::optional<ContentId> id = ContentId::parse(*text);
-  if (!id || id->title() != title || id->kind() != kind) return std::nullopt;
-  return id;
-}
+bool count_ok(std::int64_t v, std::int64_t min) { return v >= min && v <= kMaxCanonicalCount; }
 
 }  // namespace
 
-std::string encode_canonical_ruleset(const TitledRuleset& ruleset) {
+std::variant<std::string, Result> encode_canonical_ruleset(const TitledRuleset& ruleset) {
   const ResolvedRuleset& r = ruleset.rules;
-  std::vector<std::string> pool;
-  for (const MinigameId& m : r.minigame_pool) pool.push_back(m.str());
-  std::sort(pool.begin(), pool.end());
-  pool.erase(std::unique(pool.begin(), pool.end()), pool.end());
+  if (!project_title(ruleset.title)) return Result::failure("not a project title (mp1-mp10)");
+  if (r.board && !id_of(*r.board, ruleset.title, "board")) return Result::failure("board is not a board of the ruleset's title");
+  for (std::size_t i = 0; i < r.minigame_pool.size(); ++i) {
+    if (!id_of(r.minigame_pool[i], ruleset.title, "minigame"))
+      return Result::failure("minigame pool holds an ID that is not a minigame of the ruleset's title");
+    if (i > 0 && !(r.minigame_pool[i - 1].str() < r.minigame_pool[i].str()))
+      return Result::failure("minigame pool is not sorted without duplicates");
+  }
+  if (r.minigame_time_limit_frames && !count_ok(*r.minigame_time_limit_frames, 1))
+    return Result::failure("minigame time limit is out of range");
+  if (r.turn_count && !count_ok(*r.turn_count, 1)) return Result::failure("turn count is out of range");
+  if (r.star_cost && !count_ok(*r.star_cost, 0)) return Result::failure("star cost is out of range");
+  if (r.starting_coins && !count_ok(*r.starting_coins, 0)) return Result::failure("starting coins are out of range");
+  if (r.starting_stars && !count_ok(*r.starting_stars, 0)) return Result::failure("starting stars are out of range");
 
   // Keys in byte order.
   std::string out = "{";
   if (r.board) {
     key(out, "board");
-    str(out, r.board->str());
+    write_string(out, r.board->str());
   }
   if (r.bonus_stars) {
     key(out, "bonus_stars");
     out += *r.bonus_stars ? "true" : "false";
   }
   key(out, "format");
-  str(out, "mpt.resolved_ruleset");
-  if (!pool.empty()) {
+  write_string(out, "mpt.resolved_ruleset");
+  if (!r.minigame_pool.empty()) {
     key(out, "minigame_pool");
     out += '[';
-    for (std::size_t i = 0; i < pool.size(); ++i) {
+    for (std::size_t i = 0; i < r.minigame_pool.size(); ++i) {
       if (i > 0) out += ',';
-      str(out, pool[i]);
+      write_string(out, r.minigame_pool[i].str());
     }
     out += ']';
   }
   if (r.minigame_time_limit_frames) {
     key(out, "minigame_time_limit_frames");
-    out += std::to_string(*r.minigame_time_limit_frames);
+    write_int(out, *r.minigame_time_limit_frames);
   }
   key(out, "seed");
-  str(out, hex16(r.seed));
+  write_string(out, hex16(r.seed));
   if (r.star_cost) {
     key(out, "star_cost");
-    out += std::to_string(*r.star_cost);
+    write_int(out, *r.star_cost);
   }
   if (r.starting_coins) {
     key(out, "starting_coins");
-    out += std::to_string(*r.starting_coins);
+    write_int(out, *r.starting_coins);
   }
   if (r.starting_stars) {
     key(out, "starting_stars");
-    out += std::to_string(*r.starting_stars);
+    write_int(out, *r.starting_stars);
   }
   key(out, "title");
-  str(out, to_string(ruleset.title));
+  write_string(out, to_string(ruleset.title));
   if (r.turn_count) {
     key(out, "turn_count");
-    out += std::to_string(*r.turn_count);
+    write_int(out, *r.turn_count);
   }
   key(out, "version");
-  out += std::to_string(kResolvedRulesetVersion);
+  write_int(out, kResolvedRulesetVersion);
   out += '}';
+  if (out.size() > kMaxCanonicalRulesetBytes) return Result::failure("resolved ruleset is too large");
   return out;
 }
 
-Sha256Digest canonical_ruleset_digest(const TitledRuleset& ruleset) {
-  const std::string bytes = encode_canonical_ruleset(ruleset);
-  return Sha256::of(std::as_bytes(std::span<const char>(bytes.data(), bytes.size())));
+Sha256Digest canonical_ruleset_digest(std::string_view canonical_bytes) {
+  return Sha256::of(std::as_bytes(std::span<const char>(canonical_bytes.data(), canonical_bytes.size())));
 }
 
 std::variant<TitledRuleset, Result> decode_canonical_ruleset(std::string_view bytes) {
@@ -200,23 +136,23 @@ std::variant<TitledRuleset, Result> decode_canonical_ruleset(std::string_view by
   while (!in.peek('}')) {
     if (!first && !in.eat(',')) return Result::failure("resolved ruleset is malformed");
     first = false;
-    const std::optional<std::string> k = in.string();
+    const std::optional<std::string> k = in.string(kMaxIdChars);
     if (!k || !in.eat(':')) return Result::failure("resolved ruleset is malformed");
     bool ok = true;
-    if (*k == "board" && !board) ok = (board = in.string()).has_value();
+    if (*k == "board" && !board) ok = (board = in.string(kMaxIdChars)).has_value();
     else if (*k == "bonus_stars" && !bonus_stars) ok = (bonus_stars = in.boolean()).has_value();
-    else if (*k == "format" && !format) ok = (format = in.string()).has_value();
-    else if (*k == "minigame_pool" && !pool) ok = (pool = in.strings()).has_value();
+    else if (*k == "format" && !format) ok = (format = in.string(kMaxIdChars)).has_value();
+    else if (*k == "minigame_pool" && !pool) ok = (pool = in.strings(kMaxIdChars)).has_value();
     else if (*k == "minigame_time_limit_frames" && !time_limit) ok = (time_limit = in.integer()).has_value();
-    else if (*k == "seed" && !seed) ok = (seed = in.string()).has_value();
+    else if (*k == "seed" && !seed) ok = (seed = in.string(16)).has_value();
     else if (*k == "star_cost" && !star_cost) ok = (star_cost = in.integer()).has_value();
     else if (*k == "starting_coins" && !starting_coins) ok = (starting_coins = in.integer()).has_value();
     else if (*k == "starting_stars" && !starting_stars) ok = (starting_stars = in.integer()).has_value();
-    else if (*k == "title" && !title) ok = (title = in.string()).has_value();
+    else if (*k == "title" && !title) ok = (title = in.string(kMaxIdChars)).has_value();
     else if (*k == "turn_count" && !turn_count) ok = (turn_count = in.integer()).has_value();
     else if (*k == "version" && !version) ok = (version = in.integer()).has_value();
-    else return Result::failure("resolved ruleset has an unknown or repeated key '" + *k + "'");
-    if (!ok) return Result::failure("resolved ruleset has a bad value for '" + *k + "'");
+    else return Result::failure("resolved ruleset has an unknown or repeated key '" + echo(*k) + "'");
+    if (!ok) return Result::failure("resolved ruleset has a bad value for '" + echo(*k) + "'");
   }
   if (!in.eat('}') || !in.at_end()) return Result::failure("resolved ruleset is malformed");
 
@@ -224,7 +160,7 @@ std::variant<TitledRuleset, Result> decode_canonical_ruleset(std::string_view by
   if (!version || *version != kResolvedRulesetVersion) return Result::failure("unsupported resolved ruleset version");
   if (!title) return Result::failure("resolved ruleset names no title");
   const std::optional<TitleId> t = parse_title_id(*title);
-  if (!t) return Result::failure("resolved ruleset names an unknown title");
+  if (!t || !project_title(*t)) return Result::failure("resolved ruleset names an unknown title");
   TitledRuleset out;
   out.title = *t;
 
@@ -235,35 +171,32 @@ std::variant<TitledRuleset, Result> decode_canonical_ruleset(std::string_view by
     out.rules.seed = (out.rules.seed << 4) | static_cast<std::uint64_t>(c <= '9' ? c - '0' : c - 'a' + 10);
   }
   if (board) {
-    out.rules.board = content(board, out.title, "board");
+    out.rules.board = ContentId::parse(*board);
     if (!out.rules.board) return Result::failure("resolved ruleset has a bad board");
   }
   out.rules.bonus_stars = bonus_stars;
   if (pool) {
     for (const std::string& m : *pool) {
-      std::optional<ContentId> id = content(m, out.title, "minigame");
+      std::optional<ContentId> id = ContentId::parse(m);
       if (!id) return Result::failure("resolved ruleset has a bad minigame");
       out.rules.minigame_pool.push_back(*id);
     }
   }
-  if (time_limit) {
-    const std::optional<std::int32_t> v = small(time_limit);
-    if (!v || *v == 0) return Result::failure("resolved ruleset has a bad time limit");
-    out.rules.minigame_time_limit_frames = static_cast<std::uint32_t>(*v);
-  }
-  const std::pair<const std::optional<std::int64_t>*, std::optional<std::int32_t> ResolvedRuleset::*> ints[] = {
-      {&star_cost, &ResolvedRuleset::star_cost},
-      {&starting_coins, &ResolvedRuleset::starting_coins},
-      {&starting_stars, &ResolvedRuleset::starting_stars},
-      {&turn_count, &ResolvedRuleset::turn_count},
+  // Out-of-range values are refused by the re-encode below; only the narrowing needs a check here.
+  auto narrow = [](const std::optional<std::int64_t>& v) -> std::optional<std::int32_t> {
+    if (!v) return std::nullopt;
+    return static_cast<std::int32_t>(std::clamp<std::int64_t>(*v, -1, kMaxCanonicalCount + 1));
   };
-  for (const auto& [value, field] : ints) {
-    if (!*value) continue;
-    out.rules.*field = small(*value);
-    if (!(out.rules.*field)) return Result::failure("resolved ruleset has an integer out of range");
-  }
-  // Order of keys, sorting and uniqueness of the pool, and every other detail of form.
-  if (encode_canonical_ruleset(out) != bytes) return Result::failure("resolved ruleset is not in canonical form");
+  if (time_limit) out.rules.minigame_time_limit_frames = static_cast<std::uint32_t>(std::max<std::int32_t>(*narrow(time_limit), 0));
+  out.rules.star_cost = narrow(star_cost);
+  out.rules.starting_coins = narrow(starting_coins);
+  out.rules.starting_stars = narrow(starting_stars);
+  out.rules.turn_count = narrow(turn_count);
+
+  // Every rule of form and range: the struct must encode, and to exactly these bytes.
+  std::variant<std::string, Result> again = encode_canonical_ruleset(out);
+  if (const Result* bad = std::get_if<Result>(&again)) return Result::failure("resolved ruleset refused: " + bad->error());
+  if (std::get<std::string>(again) != bytes) return Result::failure("resolved ruleset is not in canonical form");
   return out;
 }
 

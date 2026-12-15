@@ -10,6 +10,7 @@
 #include <string_view>
 #include <vector>
 
+#include "mpt/rules/canonical.h"
 #include "mpt/rules/diagnostic.h"
 #include "mpt/rules/resolve.h"
 #include "mpt/rules/ruleset.h"
@@ -74,6 +75,24 @@ inline bool has_code(const Diagnostics& d, std::string_view code, std::string_vi
   for (const Diagnostic& x : d)
     if (x.code == code && (path.empty() || x.path == path)) return true;
   return false;
+}
+
+inline bool same(const TitledRuleset& a, const TitledRuleset& b) {
+  const ResolvedRuleset& x = a.rules;
+  const ResolvedRuleset& y = b.rules;
+  return a.title == b.title && x.seed == y.seed && x.board == y.board && x.turn_count == y.turn_count &&
+         x.starting_coins == y.starting_coins && x.star_cost == y.star_cost && x.starting_stars == y.starting_stars &&
+         x.bonus_stars == y.bonus_stars && x.minigame_time_limit_frames == y.minigame_time_limit_frames &&
+         x.minigame_pool == y.minigame_pool;
+}
+
+// ADR 0016 ruling D-1: every resolver output encodes, and decoding gives back the same value.
+inline void check_round_trip(const TitledRuleset& r) {
+  std::variant<std::string, Result> bytes = encode_canonical_ruleset(r);
+  if (const Result* bad = std::get_if<Result>(&bytes)) FAIL("encode refused a resolver output: " << bad->error());
+  std::variant<TitledRuleset, Result> back = decode_canonical_ruleset(std::get<std::string>(bytes));
+  if (const Result* bad = std::get_if<Result>(&back)) FAIL("decode refused an encoding: " << bad->error());
+  CHECK(same(std::get<TitledRuleset>(back), r));
 }
 
 inline std::string dump(const Diagnostics& d) {

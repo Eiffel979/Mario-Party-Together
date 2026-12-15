@@ -34,6 +34,7 @@ add_library(mpt_rules STATIC
   include/mpt/rules/ruleset.h
   include/mpt/rules/title_rules.h
   src/canonical.cpp
+  src/canonical_io.h
   src/embedded.h
   src/presets.cpp
   src/resolve.cpp
@@ -54,12 +55,15 @@ if(MPT_BUILD_TESTS)
   add_executable(mpt_rules_tests
     tests/main.cpp
     tests/test_canonical.cpp
+    tests/test_canonical_io.cpp
     tests/test_presets.cpp
     tests/test_resolve.cpp
     tests/test_schema.cpp
     tests/test_title_rules.cpp
   )
   target_link_libraries(mpt_rules_tests PRIVATE mpt::rules doctest::doctest)
+  # canonical_io.h is internal to the codec; its tests read it directly.
+  target_include_directories(mpt_rules_tests PRIVATE src)
   target_compile_definitions(mpt_rules_tests PRIVATE
     MPT_RULES_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
     "MPT_RULES_DATA=\"${_mpt_rules_data_arg}\"")

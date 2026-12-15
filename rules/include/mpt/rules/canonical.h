@@ -31,8 +31,10 @@ namespace mpt {
 
 // ADR 0016: starts at 1 and names the ResolvedRuleset layout. kCoreContractVersion is unchanged.
 inline constexpr std::uint32_t kResolvedRulesetVersion = 1;
-// Decoding refuses anything larger.
+// Encoding and decoding refuse anything larger.
 inline constexpr std::size_t kMaxCanonicalRulesetBytes = 64 * 1024;
+// Counts (turns, coins, stars, star cost) are 0 to this, turn_count and the time limit 1 to this.
+inline constexpr std::int64_t kMaxCanonicalCount = 9'999'999;
 
 // A resolved ruleset with the one title it was resolved for.
 struct TitledRuleset {
@@ -40,11 +42,15 @@ struct TitledRuleset {
   ResolvedRuleset rules{};
 };
 
-// The seed is covered (ADR 0016 ruling 1).
-std::string encode_canonical_ruleset(const TitledRuleset& ruleset);
+// The canonical bytes, covering the seed (ADR 0016 ruling A-1). Refuses (ruling D-1) any value that
+// is not already canonical, instead of normalising it: a title outside mp1-mp10, a board or minigame
+// ID of another title or kind, a minigame pool that is not sorted or has duplicates, a count outside
+// its range, or bytes over kMaxCanonicalRulesetBytes. So whenever it succeeds,
+// decode_canonical_ruleset(bytes) gives back exactly `ruleset`.
+std::variant<std::string, Result> encode_canonical_ruleset(const TitledRuleset& ruleset);
 // Refuses anything that is not exactly canonical, so one ruleset never has two accepted encodings.
 std::variant<TitledRuleset, Result> decode_canonical_ruleset(std::string_view bytes);
-// SHA-256 of encode_canonical_ruleset.
-Sha256Digest canonical_ruleset_digest(const TitledRuleset& ruleset);
+// SHA-256 of canonical bytes (the output of encode_canonical_ruleset).
+Sha256Digest canonical_ruleset_digest(std::string_view canonical_bytes);
 
 }  // namespace mpt
