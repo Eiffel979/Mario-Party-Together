@@ -34,13 +34,14 @@ TEST_CASE("Mario Party 4 Only is the title's defaults") {
   const std::vector<TitleId> installed = {TitleId::mp4};
   ResolveOutcome out = resolve_ruleset(only->ruleset, builtin_title_rules(), installed, 5);
   REQUIRE(out.resolution);
+  check_round_trip(*out.resolution);
   Resolution defaults;
   defaults.title = TitleId::mp4;
   defaults.rules.seed = 5;
-  CHECK(encode_canonical_ruleset(*out.resolution) == encode_canonical_ruleset(defaults));
+  CHECK(std::get<std::string>(encode_canonical_ruleset(*out.resolution)) == std::get<std::string>(encode_canonical_ruleset(defaults)));
 }
 
-TEST_CASE("the custom MP4 presets change at least three options or the pool") {
+TEST_CASE("the custom MP4 presets set at least three options") {
   const std::vector<TitleId> installed = {TitleId::mp4};
   for (const Preset& p : builtin_presets()) {
     if (p.id == "mp4_only") continue;
@@ -52,7 +53,8 @@ TEST_CASE("the custom MP4 presets change at least three options or the pool") {
     const int set = int(r.board.has_value()) + int(r.turn_count.has_value()) + int(r.starting_coins.has_value()) +
                     int(r.star_cost.has_value()) + int(r.starting_stars.has_value()) + int(r.bonus_stars.has_value()) +
                     int(!r.minigame_pool.empty());
-    CHECK(set >= 2);
+    CHECK(set >= 3);  // O1 needs a custom ruleset with three non-default options
+    check_round_trip(*out.resolution);
   }
 }
 
