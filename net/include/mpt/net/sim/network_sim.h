@@ -7,7 +7,8 @@
 //   nothing runs on another thread.
 // - Endpoints exchange datagrams over directed links. Each link has its own LinkProfile and
 //   its own PRNG, derived from the simulator seed and the link's endpoints, so traffic on one
-//   link never changes what happens on another.
+//   link never changes what happens on another, unless the two links share a capped uplink
+//   (UplinkProfile): then they share one send queue and delay each other.
 // - The same seed and the same sequence of calls give the same deliveries on every platform.
 //   traceHash() summarizes them so tests can pin a trace.
 

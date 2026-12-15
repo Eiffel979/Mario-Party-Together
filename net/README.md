@@ -24,7 +24,8 @@ Every netplay test runs on it, in public CI and on the dump lane (O2, O3, O6).
   but one that starts and ends while it is in flight does not, so after a short disconnect
   stale datagrams still arrive, as on a real path. `disconnect` also clears the inbox.
 - **Reproducible**: each link has its own xoshiro256** PRNG derived from the seed and its
-  endpoints, so traffic on one link never changes another, and a seed gives the same trace on
+  endpoints, so traffic on one link never changes another unless the two share a capped
+  uplink (they then share its send queue), and a seed gives the same trace on
   every platform. `traceHash()` summarizes the deliveries and drops; a test pins one trace.
 - **Profiles** for CI, all values per direction: `perfect`, `lan`, `o2` (100 ms RTT, so 50 ms
   each way; "20 ms jitter" means a triangular delay variation of ±20 ms per direction around
