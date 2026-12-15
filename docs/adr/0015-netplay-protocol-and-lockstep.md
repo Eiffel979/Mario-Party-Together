@@ -1,6 +1,6 @@
 # ADR 0015: Netplay protocol, lockstep, room-listing service and NAT traversal
 
-**Status:** Proposed. Architect's rulings R15-1 to R15-6 (2026-12-13) and the rulings on qa's full-tier review, R15-7 to R15-16 (2026-12-15), are folded in, as is the user's decision U-2. Waiting for architect's acceptance and qa's re-check of the changed parts.
+**Status:** Proposed. Architect's rulings R15-1 to R15-6 (2026-12-13), the rulings on qa's full-tier review, R15-7 to R15-16, and the final rulings R15-17 to R15-25 (2026-12-15) are folded in, as is the user's decision U-2. Ready for architect's acceptance.
 Author: netplay, 2026-12-13 (P2-30 for P2-02, `docs/phases/phase-2.md`). Approved by: (pending, architect).
 
 ## Context
@@ -187,11 +187,12 @@ All paths start with `/v1`. Requests and responses are JSON, at most 4 KiB, vali
 
 - **`-dirty` builds are never listed** (R15-4): the service refuses `visibility = public` from an `app_version` ending in `-dirty` (`422 dirty_build`), and the client does not offer it. `unlisted` rooms (invite code) are allowed.
 - **Heartbeat (R15-15):** the host keeps one events long poll open at all times; there is no separate heartbeat endpoint. Starting an events request refreshes the room. **A room expires when no events request has started for 45 s**, and is deleted at once on `DELETE`. Join events expire after 60 s.
+- **Where the long poll waits (R15-23):** in the stateless Worker, never inside the Durable Object. The Worker asks the Durable Object for new events when the request starts and then every 5 s while the room is in the lobby; while a session runs (the host sets `state: running` with `PATCH`), it asks only at the start. The Durable Object answers each check at once and never holds a request open, because a request it holds keeps it active and billed for duration (§5.5). Join latency is at most 5 s in the lobby and 25 s during a session (rejoin, ADR 0014).
 - **The room browser refreshes on request or every 30 s while it is open**, not faster, to stay inside the free tier (§5.5).
 - **Invite codes** are 8 Crockford base32 characters (`ABCD-EFGH`), random, valid while the room lives.
 - **Join checks before joining:** the browser greys out rooms whose `title`, `dump_sha256`, `build_id`, `app_version`, `protocol_version` or `platform` differ from the local install, and says which. `ping` cannot be shown before a join without revealing the host's address (§7), so the browser shows `region`, and the lobby shows the measured ping after the join.
 - **Password rooms:** the host publishes a random salt and `verifier = BLAKE2b(salt ‖ password)`. The salt is public (`password_salt` in the listing and in the invite lookup); the verifier never leaves the service. A joiner reads the salt, computes and sends its own verifier, and gets the host's address only if it matches; the host checks the password again inside the encrypted channel. Room passwords are low-value and live only as long as the room.
-- **Rate limits per source address:** publish 5 per minute and at most 3 open rooms, join and invite lookup 20 per minute together, list 60 per minute, report 10 per hour. Over the limit: `429`.
+- **Rate limits per source address:** publish 5 per minute and at most 3 open rooms, join, invite lookup and attest 20 per minute together, list 60 per minute, report 10 per hour. Over the limit: `429`.
 - **Reports:** a room reported by 3 distinct addresses within its lifetime is hidden from the list (still joinable by code). Reporter addresses are kept only as keyed hashes (§7) for that count and are dropped with the room.
 
 #### 5.3 Host key distribution
@@ -203,14 +204,20 @@ Up to 32 Unicode scalar values after NFC normalization and trimming. No control 
 #### 5.5 Hosting: Cloudflare Workers with Durable Objects (user decision U-2)
 **Decided by the user (U-2): Cloudflare Workers with Durable Objects.** The user has created the account.
 - **Deployment** is a GitHub Actions job that uses a scoped Cloudflare API token and the account ID, which the user stores as repository secrets. **Agents never see, request or handle the token**; the job reads it only from the secrets. Nothing about the account other than what the job needs is committed.
+  - **The deploy job runs only on pushes to `main`**, in a GitHub environment with a protection rule (the user approves each deployment), so no branch, pull request or fork can deploy or read the secrets (R15-24).
+  - **The account ID is never in `wrangler.toml`**; the job passes it from the secret. The compliance scanner looks for Cloudflare API token patterns anywhere and for an `account_id` key in `wrangler.toml`; that scanner change is qa's (P2-73).
 - **The Worker and the deploy job are P2-36**, built after this ADR is accepted (R15-2).
-- **Capacity on the free tier** (R15-15): about 100,000 Worker requests a day, and the same again for Durable Object requests (each listing request reaches the Durable Object once). One room open for a 90-minute party uses about 220 events requests (one per 25 s) plus a few for publish, seat changes and close. A joiner's browsing at one refresh per 30 s uses about 120 an hour. That is roughly **250–300 parties a day** before the daily limit, ample for Phase 2. When the limit is hit, requests fail until 00:00 UTC; invites by direct address (§4.5) keep working.
+- **Free-plan limits** (checked 2026-12-15; Cloudflare's [Workers limits](https://developers.cloudflare.com/workers/platform/limits/) page, modified 2026-11-25, and [Durable Objects pricing](https://developers.cloudflare.com/durable-objects/platform/pricing/) page, modified 2026-12-11):
+  - Workers: 100,000 requests a day, 10 ms CPU per request, no wall-clock limit for an HTTP request, and time spent waiting on I/O does not count as CPU. *Not verified:* that a timer wait (`setTimeout`) inside a long poll is treated like I/O wait; the page names network and storage waits only. P2-36 measures it.
+  - Durable Objects: 100,000 requests a day and 13,000 GB-s of duration a day (about 104,000 s at the 128 MB an object is billed for), 5 million rows read and 100,000 rows written a day. Duration is wall-clock time while the object runs or sits in memory unable to hibernate; idle objects that can hibernate are not billed; **pending I/O keeps an object active for up to 15 minutes**. Limits reset at 00:00 UTC, and an exceeded limit makes further operations fail.
+  - **Why the wait is in the Worker (R15-23):** a long poll held inside the Durable Object would keep it active for the whole 25 s. One room open all day would then cost about 10,800 GB-s, most of the daily 13,000, for a single room.
+- **Capacity (R15-23, corrected).** One party, counted generously: a 10-minute lobby (24 events requests, each with 5 Durable Object checks: 24 Worker and 120 Durable Object requests), a 90-minute session (216 events requests with one check each), about 10 requests for publish, seat changes, joins, invite lookups and close, and 10 minutes of browsing by the joiner at one refresh per 30 s (20 more). That is about 270 Worker and 370 Durable Object requests, so **the Durable Object request limit binds at roughly 270 parties a day**. Duration does not bind if each Durable Object request keeps the object active for under about 1 s (370 s a party, against 104,000 s a day). *Not verified:* how long an object stays billable after answering a request; P2-36 measures it from the dashboard. When a limit is hit, requests fail until 00:00 UTC; invites by direct address (§4.5) keep working.
 
 The comparison that led to U-2 (D-3: free only; the user creates any account, netplay never does; facts as checked on 2026-12-13, re-checked before O1):
 
 | Option | Free limits that matter | Runs our C++ server as is | Card for sign-up | Always on | Notes |
 |---|---|---|---|---|---|
-| **Cloudflare Workers + Durable Objects (SQLite)** (chosen) | 100,000 requests per day (about 250–300 parties a day, see above); SQLite-backed Durable Objects are on the free plan (since 2025-04), 5 GB storage per account; limits reset daily at 00:00 UTC and fail closed when exceeded. | No: Workers run JavaScript/TypeScript (or Wasm). Needs a second implementation of §5.2 (small: about 7 endpoints). | No | Yes, no cold start | HTTPS and DDoS protection included. Long polls count as one request each. Inbound UDP is not possible, and none is needed (§4). |
+| **Cloudflare Workers + Durable Objects (SQLite)** (chosen) | 100,000 Worker and 100,000 Durable Object requests per day (about 270 parties a day, see above); SQLite-backed Durable Objects are on the free plan (since 2025-04), 5 GB storage per account; limits reset daily at 00:00 UTC and fail closed when exceeded. | No: Workers run JavaScript/TypeScript (or Wasm). Needs a second implementation of §5.2 (small: about 7 endpoints). | No | Yes, no cold start | HTTPS and DDoS protection included. Long polls count as one request each. Inbound UDP is not possible, and none is needed (§4). |
 | Render free web service | 750 instance hours per workspace per month (one always-on instance); spins down after 15 min without traffic, about 1 min to wake; the file system is lost on spin-down. Requests are not counted, so capacity is CPU-bound. | Yes (container). | Check at sign-up | No | Soft state (§5.1) survives restarts, but the first publish after an idle spell waits about a minute. |
 | Google Cloud e2-micro (Always Free) | One e2-micro VM per month in certain US regions; small free egress. | Yes | Yes | Yes | We patch the OS and set up TLS (Caddy and a domain or an IP certificate). US-only location is fine for a listing service. |
 | Oracle Cloud Always Free | Ampere A1 limits were reportedly reduced in 2026 (about 2 OCPU, 12 GB). Idle instances (95th-percentile CPU under 20 % over 7 days) may be reclaimed. | Yes | Yes | At risk | A listing service is idle by nature, so reclamation is a real risk. |
@@ -231,7 +238,7 @@ Netplay recommended Cloudflare because it is the only option that is always on, 
 1. **The service stores only** room metadata (§5.2), the host's and pending joiners' public candidates, and rate-limit counters. Room data and candidates are deleted when the room closes or expires; join events after 60 s.
 2. **Addresses are given out only by `POST /v1/join`**, to a joiner who named the room (by id or code) and, for a password room, gave the right verifier. The host learns a joiner's address only from that joiner's join event. `GET /v1/rooms` never contains an address.
 3. **Rate-limit and report state** keys source addresses by a keyed hash. The key is random per process start and never stored; counters are dropped after 1 hour.
-   - **Architect's reading of O10 (R15-12):** these keyed-hash counters are allowed, but they live in memory only, never in durable storage, for at most 1 hour. In the Cloudflare Worker (U-2) the equivalent is Durable Object state with a 1-hour expiry (an alarm that deletes it), and a hash key that the object makes at random and never exports.
+   - **Architect's reading of O10 (R15-12, reworded by R15-25):** these keyed-hash counters are allowed, but they live in memory only, never in durable storage, for at most 1 hour. In the Cloudflare Worker (U-2) they are **an in-memory counter map inside the Durable Object**, keyed by a hash key that the object makes at random and never exports, pruned after 1 hour, and **simply lost if the object is evicted**. Nothing is written to the object's SQLite storage.
 4. **No host message ever carries one peer's address to another peer** (R15-12). With the star topology (§3.3) peers never need each other's address; `LobbyState`, `StartSession` and every other host message carry seats, peer ids and pings only.
 5. **No request logs with addresses.** The C++ server logs counts and errors only. Hosted platforms' own access logs are documented in the deploy recipe, with how to turn them off or shorten them where the platform allows.
 6. **No secrets in the repository.** Host tokens, cookie keys and hash keys are random at runtime. Deploy settings come from the platform's environment, not from committed files (qa compliance rule, P2-73).
@@ -265,7 +272,7 @@ Each dependency is added to `vcpkg.json` only in the PR that first uses it, and 
 - A desync before ADR 0014 ends the session cleanly instead of recovering. That is enough for NET-M1 and NET-M2 and is replaced in P2-35.
 - Peers on two symmetric NATs cannot play without a port-forward (D-3).
 - The API has two implementations (the Cloudflare Worker players use, U-2, and the C++ reference), held together by one conformance suite.
-- The free tier caps the service at roughly 250–300 parties a day (§5.5).
+- The free tier caps the service at roughly 270 parties a day, bound by Durable Object requests (§5.5).
 - Ping is not shown in the room browser before a join; region is.
 
 ## Architect rulings (2026-12-13)
@@ -282,11 +289,23 @@ Each dependency is added to `vcpkg.json` only in the PR that first uses it, and 
 - **R15-9 Trust in the host's bytes (A3).** Public rooms use blank save media; `host_image` only in invite and password rooms, with a notice; peers range-check the host's values; the ruleset decoder is fuzzed (§2.4, §3.2, Consequences).
 - **R15-10 Listing (A4).** `password_salt` in the listing and in the invite lookup; `DELETE` needs `host_token` (§5.2).
 - **R15-11 `app_version` stamping (A5).** Stamped at build time by a command that re-reads git; no `.git` means `-dirty` (§3.1).
-- **R15-12 Privacy (A6).** A per-room `peer_tag` replaces `install_id`; O10's hashed counters live in memory only, keyed, for at most 1 hour (a Durable Object with an expiry in the Worker); no host message carries one peer's address to another (§3.1, §7).
+- **R15-12 Privacy (A6).** A per-room `peer_tag` replaces `install_id`; O10's hashed counters live in memory only, keyed, for at most 1 hour (in the Worker: an in-memory map in the Durable Object, lost on eviction, R15-25); no host message carries one peer's address to another (§3.1, §7).
 - **R15-13 Abuse limits (A7).** At most 4 candidates per side; reflexive candidates must match the request's source IP (manual and LAN exempt); half-open handshakes capped per address and per host; the previous cookie bucket is accepted (§1.2, §4.1).
 - **R15-14 Lockstep details (A8).** Seat labels, no player names; `effective_frame` is the first frame of the new delay; at most 2 checkpoint intervals past a missing checkpoint; catch-up at up to 2 frames per tick; CPU and empty seats match the offline shell's pads (§3.2–§3.6).
 - **R15-15 Heartbeat and capacity (A9).** The events long poll is the heartbeat; the free-tier capacity is stated (§5.2, §5.5).
 - **R15-16 O2 jitter.** "20 ms jitter" is a per-direction delay variation, triangular over ±20 ms (§8).
+
+## Final rulings before acceptance (architect, 2026-12-15)
+- **R15-17 Input delay range.** 2–15 everywhere; the host never picks 1; peers check `SetInputDelay.new_delay` too. Growing the delay repeats *D_new − D_old* samples, shrinking it drops *D_old − D_new* (§3.4).
+- **R15-18 Newest input.** A second input datagram ending at the newest frame follows when the oldest unacknowledged frames fill the first; P2-33 is accepted with a `net_sim_fake_*` run at `o6` with 4 changing seats (§3.3).
+- **R15-19 Reassembly timeout.** 10 s from the last fragment received; closes with `timeout`, not `malformed` (§2.2).
+- **R15-20 Half-open cap.** A full cap evicts the oldest half-open handshake instead of ignoring new ones (§1.2).
+- **R15-21 Visibility.** Decided by how the peer joined (browser: public, blank media only; invite code or direct address: private), never by the host's claim (§3.2).
+- **R15-22 Address families.** The source-IP check covers only candidates of the request's family; the other family is attested over a v4-only or v6-only route (§4.1).
+- **R15-23 Long poll and capacity.** The long poll waits in the stateless Worker, not in the Durable Object; capacity is about 270 parties a day, bound by Durable Object requests, with sources and unverified points marked (§5.2, §5.5).
+- **R15-24 Deploy job.** Pushes to `main` only, behind a GitHub environment protection rule; the scanner checks for Cloudflare tokens and an `account_id` in `wrangler.toml` (qa) (§5.5).
+- **R15-25 O10 wording.** An in-memory, keyed counter map in the Durable Object, lost if the object is evicted (§7).
+- Docs: links are independent unless they share a capped uplink (§8, `net/`).
 
 ## User decision
 - **U-2 (2026-12-15): Cloudflare Workers with Durable Objects.** The user created the account. Deployment is a GitHub Actions job using a scoped API token and the account ID that the user stores as repository secrets; agents never see, request or handle the token. The Worker and the deploy job are built in P2-36, after this ADR is accepted (§5.5).
