@@ -19,11 +19,15 @@ listed there.
 ## The flow
 
 1. `parse_ruleset(text)`: JSON syntax, then the schema, then the checks the schema cannot express
-   (control characters in names). Gives a typed `Ruleset`.
+   (control characters in names). Gives a typed `Ruleset`. Input from peers or disk is untrusted: files
+   over 64 KiB, nesting deeper than 16 levels and strings over 1024 bytes are refused before anything
+   reads them, and no input throws.
 2. `validate_ruleset(ruleset, builtin_title_rules())`: everything `resolve_ruleset` checks, as if every
    title with rules were installed. The editor and the preset tests use it.
 3. On the host, `resolve_ruleset(ruleset, builtin_title_rules(), installed, seed)`: gives a
-   `Resolution` (title + core `ResolvedRuleset`) for one session, or errors.
+   `Resolution` (title + core `ResolvedRuleset`) for one session, or errors. It re-checks the limits
+   the schema states, because the editor builds `Ruleset` values in code, and it refuses any result
+   that does not encode.
 4. The host sends `encode_canonical_ruleset(resolution)` to every peer. Peers read it with
    `decode_canonical_ruleset` and compare `canonical_ruleset_digest` in the handshake. The same bytes go
    in the replay header (ADR 0006 format v1, ADR 0016).
@@ -45,7 +49,8 @@ for showing a ruleset to peers in the lobby before it is resolved.
 
 Diagnostic codes: `json`, `schema`, `text`, `not_installed` (warning), `no_title`, `no_title_rules`,
 `cross_title`, `unsupported`, `contract`, `out_of_range`, `unknown_content`, `wrong_title`,
-`not_eligible`, `not_excludable`, `unknown_tag`, `pool`, `board`, `conflict`. Each carries a JSON
+`not_eligible`, `not_excludable`, `unknown_tag`, `no_such_type` (warning: an excluded type the title
+does not have), `pool`, `board`, `conflict`. Each carries a JSON
 pointer into the ruleset file.
 
 ## Options and the hooks they need (the hook contract)
@@ -98,7 +103,10 @@ rulesets that mean the same pool have the same hash. The resolved pool is sorted
 
 Minigame types: `4p`, `1v3`, `2v2`, `battle`, `duel`, `bowser`, and `special` (launched by a board
 event outside the roulette). MP4's tags: `analog_trigger` (needs an analog L or R), `rapid_press`,
-`fortune`, `story`, `item_game`, `extra_room` (from `docs/titles/mp4.md` §12 and §18).
+`fortune`, `story`, `item_game`, `extra_room` (from `docs/titles/mp4.md` §12 and §18). Types, tags and
+party eligibility are marked unconfirmed too: `rapid_press` is on The Great Deflate only, the one
+minigame `docs/titles/mp4.md` documents as reading the press rate. Other candidates (Domination,
+Balloon of Doom, Bowser Wrestling, Take a Breather) wait for runtime-gc-wii's check.
 
 ## Boards
 
@@ -109,7 +117,9 @@ seed and the set of boards, never on the order the file lists them in. Boards wi
 
 ## Canonical bytes and hash
 
-`encode_canonical_ruleset` writes one JSON object by hand: keys in byte order, no whitespace, integers in
+`encode_canonical_ruleset` refuses a value that is not already canonical (an unsorted or duplicate
+pool, a count out of range, an ID of another title or kind, a title outside mp1-mp10, more than
+64 KiB), so decoding what it writes always gives the same value back. It writes one JSON object by hand: keys in byte order, no whitespace, integers in
 decimal, the seed as 16 lowercase hex digits, unset fields omitted, the pool sorted and deduplicated,
 with `"format":"mpt.resolved_ruleset"` and `"version":1` (`kResolvedRulesetVersion`). The seed is
 covered (ADR 0016). The hash is
