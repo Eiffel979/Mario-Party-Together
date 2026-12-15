@@ -85,7 +85,7 @@ After the Noise handshake the joiner sends `Hello`. The host compares each field
 | `Hello` field | Rule |
 |---|---|
 | `protocol_version` | Same major (§2.3). |
-| `app_version` | Same string. It is the project version plus the full source commit hash, stamped at configure time, with a `-dirty` suffix for a build from a tree with uncommitted changes (R15-4). A `-dirty` build joins and hosts by invite code only (§5.2). |
+| `app_version` | Same string. It is the project version plus the full source commit hash, with a `-dirty` suffix for a build from a tree with uncommitted changes (R15-4). **It is stamped at build time** by a custom command that re-reads git on every build, so a commit or an edit after configuring is never missed. A build with no `.git` (for example from a source archive) counts as `-dirty` (R15-11). A `-dirty` build joins and hosts by invite code only (§5.2). |
 | `core_contract_version` | Equal to the host's `kCoreContractVersion`. |
 | `platform` | OS and architecture, e.g. `windows-x64`. Must equal the host's while `kCrossPlatformNetplay` is false. It stays false until E3c is met; turning it on is an amendment to this ADR (D-2). |
 | `title` | The host's `TitleId` (`mp4` in Phase 2). |
@@ -93,7 +93,7 @@ After the Noise handshake the joiner sends `Hello`. The host compares each field
 | `build_id` | Equal to the host's module `build_id` (ADR 0009, covering pins, patches, recipe and toolchain). |
 | `unpinned` | Must be false. An `unpinned` build never joins (ADR 0009). The host refuses to open a room from an `unpinned` build too. |
 | `role` | `player` only in Phase 2 (`spectator` is reserved, R-4). |
-| `install_id` | A random 128-bit value made once per installation and stored locally. Used only for kick and ban in that room (§6). |
+| `peer_tag` | `BLAKE2b-128(key = local_secret, message = host static key)` (R15-12). `local_secret` is 32 random bytes made once per installation, stored locally and never sent. The tag is stable for one room, so a ban holds if the peer comes back, but tags for two rooms cannot be linked to each other or to the installation. Used only for kick and ban in that room (§6). |
 | `room_password` | Present only if the room has one. Sent inside the encrypted channel. |
 
 `Refuse` carries a reason code, the field name, the host's value and the joiner's value, so the UI can say exactly what differs ("Your MP4 build differs from the host's: …"). Reason codes: `protocol`, `app_version`, `core_contract`, `platform`, `title`, `dump`, `build_id`, `unpinned`, `ruleset_hash`, `save_media_hash`, `password`, `room_full`, `banned`, `kicked`, `host_ending`, `malformed`, and from the peer's side `host_values` (§3.2). The UI shows the same checks before a join from the room browser, using the listing's fields (§5.2), so most refusals happen before any connection.
@@ -213,7 +213,7 @@ Netplay recommended Cloudflare because it is the only option that is always on, 
 
 ### 6. Moderation
 - **Kick:** the host removes a peer (`Kicked`, then close). Allowed in the lobby; during a session it is the same as a lost peer (§3.6).
-- **Ban:** kick plus a room-local ban of that `install_id` and source address for the room's lifetime. Nothing is shared with the service.
+- **Ban:** kick plus a room-local ban of that `peer_tag` (§3.1) and source address for the room's lifetime. Nothing is shared with the service.
 - **Room password:** §5.2 and §3.1.
 - **Report:** §5.2.
 
@@ -221,9 +221,11 @@ Netplay recommended Cloudflare because it is the only option that is always on, 
 1. **The service stores only** room metadata (§5.2), the host's and pending joiners' public candidates, and rate-limit counters. Room data and candidates are deleted when the room closes or expires; join events after 60 s.
 2. **Addresses are given out only by `POST /v1/join`**, to a joiner who named the room (by id or code) and, for a password room, gave the right verifier. The host learns a joiner's address only from that joiner's join event. `GET /v1/rooms` never contains an address.
 3. **Rate-limit and report state** keys source addresses by a keyed hash. The key is random per process start and never stored; counters are dropped after 1 hour.
-4. **No request logs with addresses.** The C++ server logs counts and errors only. Hosted platforms' own access logs are documented in the deploy recipe, with how to turn them off or shorten them where the platform allows.
-5. **No secrets in the repository.** Host tokens, cookie keys and hash keys are random at runtime. Deploy settings come from the platform's environment, not from committed files (qa compliance rule, P2-73).
-6. **Clients** reveal their address to the STUN servers they use and, by joining, to the host and service. LAN addresses are exchanged only under §4.1's same-network rule.
+   - **Architect's reading of O10 (R15-12):** these keyed-hash counters are allowed, but they live in memory only, never in durable storage, for at most 1 hour. In the Cloudflare Worker (U-2) the equivalent is Durable Object state with a 1-hour expiry (an alarm that deletes it), and a hash key that the object makes at random and never exports.
+4. **No host message ever carries one peer's address to another peer** (R15-12). With the star topology (§3.3) peers never need each other's address; `LobbyState`, `StartSession` and every other host message carry seats, peer ids and pings only.
+5. **No request logs with addresses.** The C++ server logs counts and errors only. Hosted platforms' own access logs are documented in the deploy recipe, with how to turn them off or shorten them where the platform allows.
+6. **No secrets in the repository.** Host tokens, cookie keys and hash keys are random at runtime. Deploy settings come from the platform's environment, not from committed files (qa compliance rule, P2-73).
+7. **Clients** reveal their address to the STUN servers they use and, by joining, to the host and service. LAN addresses are exchanged only under §4.1's same-network rule.
 
 ### 8. Network simulator (P2-32)
 `net/` contains a deterministic network simulator used by every netplay test (`net_sim_*`, O2, O3, O6):
