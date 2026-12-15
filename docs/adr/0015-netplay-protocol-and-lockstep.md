@@ -102,6 +102,7 @@ After the Noise handshake the joiner sends `Hello`. The host compares each field
 #### 3.2 Lobby and session start
 1. `Welcome` gives the joiner a peer id. The host then sends `LobbyState` (seats, who is ready, measured pings, the ruleset summary) whenever it changes.
 2. Seats: up to `kMaxPlayers` (4). Each seat is `human(peer id, local pad index)`, `cpu` or `empty`. A peer may hold more than one human seat.
+   - **No player names in Phase 2** (R15-14). Seats are shown by label only: "Player 2" and the seat's character. The room name is the only free text in the protocol (§5.4).
 3. **Start.** The host sends `StartSession`: the ruleset's canonical bytes and their hash (ADR 0016), the seed (`ResolvedRuleset::seed` and `RuntimeConfig::seed`), the seat table, `input_delay` (§3.4), `checkpoint_interval = 60`, and the save-media mode: `host_image` (size and SHA-256, the bytes follow as a bulk transfer) or `blank`.
    - **Public rooms always use `blank`** (R15-9). `host_image` is allowed only in unlisted rooms (invite code) and password rooms, where the joiner chose this host. Before such a joiner is ready, the lobby says that the session runs on the host's save, not the joiner's.
 4. **Each peer checks the host's values before anything else** (R15-9): `input_delay` within 2–15, `checkpoint_interval == 60`, a seat count of at most `kMaxPlayers`, `session_mode == lockstep`, `host_image` only outside public rooms, and a save-media size within its cap (§2.4). Any other value is refused by the peer with `HostRefused{reason, field}` (reason `host_values`), and the peer leaves. A peer never trusts the host's values for safety, only for game state.
@@ -111,18 +112,20 @@ After the Noise handshake the joiner sends `Hello`. The host compares each field
 
 #### 3.3 Lockstep and input exchange
 - **Star topology through the host.** Peers send their own seats' inputs to the host. The host builds each frame's complete `InputFrame` and sends it to every peer as `ConfirmedInputs`. Only host↔peer pairs need a NAT path, and there is one source of truth for inputs. A peer steps frame *f* only when it holds the host's `InputFrame` for *f*; the host steps *f* when it has every human seat's input for *f*.
-- **What crosses the wire is `PadState`s**, never anything derived from local state. CPU and empty seats are all-released pads (plan §3.1).
+- **What crosses the wire is `PadState`s**, never anything derived from local state. CPU and empty seats get all-released pads (plan §3.1) whose fields, **`connected` included, equal what the offline shell produces** for that seat type, so an online party and its offline replay step identical `InputFrame`s (R15-14).
 - **Redundancy (R15-7):** each `Inputs` and `ConfirmedInputs` message starts at the **oldest frame not yet acknowledged** and carries as many consecutive frames as fit in one datagram (at most 64), so a lost packet costs nothing if the next one arrives. The message holds `first_frame u64`, `frame_count u8` and a seat mask, then per frame and seat either one byte `0` (same as the previous frame **in this message**) or `1` followed by the 32-byte `PadState`. **The first frame of every message is sent in full** (a `1` for every seat), so a message never depends on another message as its delta base and can be decoded alone.
 - **Bounds:** a peer never sends input more than `input_delay + 64` frames ahead of the last confirmed frame; the host drops anything outside that window.
-- **Waiting:** when the next confirmed frame is missing, the frame waits; nothing is guessed. Waits are counted apart from frame-time stalls (`--stats`, O9). After 2 s of waiting the overlay says which peer is late.
+- **Waiting:** when the next confirmed frame is missing, the frame waits; nothing is guessed. Waits are counted apart from frame-time stalls (`--stats`, O9). After 2 s of waiting the overlay says which seat is late.
+- **Catch-up (R15-14):** a peer that holds more than one confirmed frame it has not stepped (it fell behind, for example after a stall) steps **up to 2 frames per pacer tick** until it is level, presenting only the last. This changes only when frames are stepped, never their inputs, so determinism is unaffected.
 
 #### 3.4 Input delay
 - **A host-fixed session constant**, sent in `StartSession`. A local input sampled at local frame *t* applies to frame *t + D*.
 - The host picks *D* from the pings it measured in the lobby: `D = clamp(ceil((rtt_max + 2·jitter_max) / frame_period) , 2, 15)`, where `rtt_max` and `jitter_max` are the worst peer's median RTT and its RTT spread over the last 50 pings. The lobby shows *D* in frames and milliseconds before the start (O6). The host may override it within 1–15.
-- **Changes only at an announced frame.** The host sends `SetInputDelay{new_delay, effective_frame}` with `effective_frame` at least `old_delay + 30` frames after the last frame it confirmed. If *D* grows, the frames a peer skips are filled by repeating that peer's last pad; if it shrinks, the later of two samples for the same frame wins. Either way the host's `ConfirmedInputs` stays the truth. A peer's own RTT never changes the frame an input applies to.
+- **Changes only at an announced frame.** The host sends `SetInputDelay{new_delay, effective_frame}` with `effective_frame` at least `old_delay + 30` frames after the last frame it confirmed. **`effective_frame` is the first frame the new delay applies to** (R15-14): frame *f* takes the input sampled at local frame *f − D_old* if *f* < `effective_frame`, and *f − D_new* otherwise. If *D* grows, the frames a peer skips are filled by repeating that peer's last pad; if it shrinks, the later of two samples for the same frame wins. Either way the host's `ConfirmedInputs` stays the truth. A peer's own RTT never changes the frame an input applies to.
 
 #### 3.5 Checkpoints and desync detection
 - After stepping a frame *f* with `f % 60 == 0`, every peer sends `Checkpoint{frame, stateHash()}` (reliable) to the host, and the host broadcasts its own hash for *f*.
+- **Missing checkpoints hold the session back** (R15-14): the host never confirms a frame more than 2 checkpoint intervals (120 frames) past a checkpoint for which any peer's hash has not arrived. Detection can therefore not fall further behind than that, even when a peer's checkpoint messages are lost or delayed.
 - **A mismatch is a desync**, detected at the first checkpoint at or after the divergence (at most 60 frames later, O3). The host broadcasts `Desync{frame, host_hash}`, and the session goes to `paused(desync)`.
 - **Until ADR 0014 is Accepted** (G2b), the only action after a desync is that the host ends the session cleanly (`ended(desync)`) with its replay saved. ADR 0014 defines what a resync sends (raw state or re-simulation from the host's input log) and when it is allowed.
 - **Debug aid:** debug builds may ask a peer for the deep hash of a frame (ADR 0008 §9) through a 0xF0xx message, to bisect a desync.
@@ -132,7 +135,7 @@ After the Noise handshake the joiner sends `Hello`. The host compares each field
 lobby ─▶ starting (StartSession, media transfer, Ready) ─▶ running ⇄ paused(reason) ─▶ ended(reason)
 ```
 - **Liveness:** every connection sends at least one packet per 250 ms (a keep-alive if there is nothing else). RTT comes from ping/pong on the network layer's clock.
-- **Late peer:** nothing for 2 s: the overlay shows "waiting for <name>". The session is still `running`; frames wait.
+- **Late peer:** nothing for 2 s: the overlay shows "waiting for Player *n*" (seat labels, no names). The session is still `running`; frames wait.
 - **Lost peer:** nothing for 10 s, or a clean `Leave`: the host broadcasts `Pause{reason = peer_lost, seat}` and the session is `paused(peer_lost)` for everyone (O6). The host may end the session (`ended(host_ended)`), with its replay saved. Rejoin follows ADR 0014 once it is Accepted (P2-35).
 - **Lost host:** nothing from the host for 10 s: the peer goes to `ended(host_lost)`. **No host migration during a session in Phase 2.** If the host leaves the lobby, the room closes.
 - **Desync:** §3.5.
