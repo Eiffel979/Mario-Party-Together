@@ -121,4 +121,35 @@ TEST_CASE("text and syntax errors") {
   CHECK(has_code(too_long.diagnostics, "schema"));
 }
 
+TEST_CASE("hostile input is refused, never a crash (qa B-1)") {
+  const std::string head = R"({"format":"mpt.ruleset","version":1,"name":"T","titles":["mp4"])";
+  struct Case {
+    const char* what;
+    std::string json;
+  };
+  const Case cases[] = {
+      {"number overflow at the top", R"({"x":1e400})"},
+      {"number overflow in an option", head + R"(,"length":{"turns":1e400}})"},
+      {"huge integer", head + R"(,"length":{"turns":123456789012345678901234567890}})"},
+      {"10000 levels deep", head + R"(,"description":)" + std::string(10000, '[') + std::string(10000, ']') + "}"},
+      {"17 levels deep", head + R"(,"description":)" + std::string(16, '[') + std::string(16, ']') + "}"},
+      {"too large", head + R"(,"description":")" + std::string(kMaxRulesetBytes, 'a') + R"("})"},
+      {"long string", head + R"(,"boards":{"pool":["mp4.board.)" + std::string(60000, 'a') + R"("],"selection":"fixed"}})"},
+      {"long key", head + R"(,")" + std::string(5000, 'k') + R"(":1})"},
+  };
+  for (const Case& c : cases) {
+    INFO(c.what);
+    ParseOutcome out;
+    CHECK_NOTHROW(out = parse_ruleset(c.json));
+    CHECK_FALSE(out.ruleset);
+    CHECK(has_errors(out.diagnostics));
+  }
+  // Nesting a legitimate file needs (root, minigames, include, ids) is far below the limit.
+  CHECK(parse_ruleset(head + R"(,"minigames":{"include":{"ids":["mp4.minigame.manta_rings"]}}})").ruleset.has_value());
+  ParseOutcome deep = parse_ruleset(head + R"(,"description":)" + std::string(10000, '[') + std::string(10000, ']') + "}");
+  CHECK(deep.diagnostics.at(0).message.find("nested deeper") != std::string::npos);
+  ParseOutcome large = parse_ruleset(std::string(kMaxRulesetBytes + 1, ' '));
+  CHECK(large.diagnostics.at(0).message.find("too large") != std::string::npos);
+}
+
 }  // namespace mpt::rules::test

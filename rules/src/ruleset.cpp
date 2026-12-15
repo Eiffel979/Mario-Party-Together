@@ -209,23 +209,52 @@ std::string_view ruleset_schema_v1() {
 
 ParseOutcome parse_ruleset(std::string_view json_text) {
   ParseOutcome out;
+  // Ruleset files come from peers and from disk: refuse sizes, depths and string lengths no valid
+  // file has before anything (the schema validator's regexes included) sees them.
+  if (json_text.size() > kMaxRulesetBytes) {
+    out.diagnostics.push_back({Severity::error, "json", "",
+                               "too large: " + std::to_string(json_text.size()) + " bytes, the limit is " +
+                                   std::to_string(kMaxRulesetBytes)});
+    return out;
+  }
+  struct Refused {
+    std::string why;
+  };
+  const json::parser_callback_t guard = [](int depth, json::parse_event_t event, json& parsed) -> bool {
+    if ((event == json::parse_event_t::object_start || event == json::parse_event_t::array_start) && depth >= kMaxRulesetDepth)
+      throw Refused{"nested deeper than " + std::to_string(kMaxRulesetDepth) + " levels"};
+    if ((event == json::parse_event_t::key || event == json::parse_event_t::value) && parsed.is_string() &&
+        parsed.get_ref<const std::string&>().size() > kMaxRulesetStringBytes)
+      throw Refused{"a string is longer than " + std::to_string(kMaxRulesetStringBytes) + " bytes"};
+    return true;
+  };
   json doc;
   try {
-    doc = json::parse(json_text.begin(), json_text.end());
-  } catch (const json::parse_error& e) {
+    doc = json::parse(json_text.begin(), json_text.end(), guard);
+  } catch (const Refused& e) {
+    out.diagnostics.push_back({Severity::error, "json", "", "refused: " + e.why});
+    return out;
+  } catch (const json::exception& e) {
     out.diagnostics.push_back({Severity::error, "json", "", std::string("not valid JSON: ") + e.what()});
     return out;
   }
-  Collector collector(out.diagnostics);
-  validator().validate(doc, collector);
-  if (has_errors(out.diagnostics)) return out;
+  try {
+    Collector collector(out.diagnostics);
+    validator().validate(doc, collector);
+    if (has_errors(out.diagnostics)) return out;
 
-  for (const char* key : {"name", "description"}) {
-    if (doc.contains(key) && has_control_character(doc[key].get<std::string>()))
-      out.diagnostics.push_back({Severity::error, "text", std::string("/") + key, "must not contain control characters"});
+    for (const char* key : {"name", "description"}) {
+      if (doc.contains(key) && has_control_character(doc[key].get<std::string>()))
+        out.diagnostics.push_back({Severity::error, "text", std::string("/") + key, "must not contain control characters"});
+    }
+    if (has_errors(out.diagnostics)) return out;
+    out.ruleset = ruleset_from(doc);
+  } catch (const std::exception& e) {
+    // A value the schema let through but the typed reader cannot hold (for example a number out of
+    // range). Never a crash: the file is refused.
+    out.ruleset.reset();
+    out.diagnostics.push_back({Severity::error, "schema", "", std::string("cannot be read: ") + e.what()});
   }
-  if (has_errors(out.diagnostics)) return out;
-  out.ruleset = ruleset_from(doc);
   return out;
 }
 

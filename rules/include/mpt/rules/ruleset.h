@@ -3,6 +3,7 @@
 #pragma once
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -16,6 +17,10 @@
 namespace mpt::rules {
 
 inline constexpr std::int32_t kRulesetFormatVersion = 1;
+// parse_ruleset refuses larger files, deeper nesting and longer strings before reading them.
+inline constexpr std::size_t kMaxRulesetBytes = 64 * 1024;
+inline constexpr int kMaxRulesetDepth = 16;
+inline constexpr std::size_t kMaxRulesetStringBytes = 1024;
 
 enum class MinigameType : unsigned char { four_player, one_vs_three, two_vs_two, battle, duel, bowser, special };
 std::string_view to_string(MinigameType type);  // the schema's names: "4p", "1v3", ...
