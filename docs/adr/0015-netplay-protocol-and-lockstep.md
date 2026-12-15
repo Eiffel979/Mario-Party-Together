@@ -50,13 +50,20 @@ All integers are little-endian, as in ADR 0002 rule 1. `PadState` keeps its 32-b
 | `type` | 1 | `hs_init`, `hs_cookie`, `hs_resp`, `data`, `punch`, `version_refused`. Unknown types are dropped. |
 | `conn_id` | 4 | Chosen by the receiver at handshake time; 0 in `hs_init` and `punch`. |
 | `seq` | 8 | Per-direction packet number, also the AEAD nonce. |
-| body | ≤ 1184 | Encrypted for `data`; handshake payload for `hs_*`. |
+| body | ≤ 1168 | Encrypted for `data`; handshake payload for `hs_*`. 16 bytes of header, at most 1168 of body and the 16-byte tag make the 1200-byte maximum (R15-8). |
 | tag | 16 | Poly1305 tag, for `data` and the Noise messages. |
 
 A datagram shorter than its type's fixed size or longer than 1200 bytes is dropped before any parsing. A `wire_version` the host does not speak gets one `version_refused` (only after a valid cookie, never larger than the request) with the host's version, so the joiner can say "the host runs a different version".
 
 #### 2.2 Inside a `data` packet
 `ack u64`, `ack_bits u32`, then messages, each `msg_type u16`, `flags u8` (bit 0 reliable, bit 1 critical, bit 2 fragment), `length u16`, and the body. Reliable messages also carry `rel_seq u16`. A message's `length` must fit in what is left of the packet.
+
+**Fragments (R15-8).** Only reliable messages are fragmented. A fragment carries, before its body, `frag_msg_id u16` (per connection, increasing), `frag_index u16` and `frag_count u16`. Rules:
+- `2 ≤ frag_count ≤ 64` and `frag_index < frag_count`; every fragment of one message has the same `msg_type`, `flags` and `frag_count`; the reassembled message is at most 64 KiB (§2.4).
+- **At most 4 reassemblies in progress per connection.** A fragment that would start a fifth is a protocol error.
+- **Reassembly timeout: 10 s** from a message's first fragment. The reliable layer resends lost fragments, so a correct peer always completes in time; a timeout is a protocol error.
+- A protocol error closes the connection with `malformed`. Buffers are freed at once.
+- Bulk transfers (§1.3) are not fragments: they are chunked by the application into pieces that each fit one datagram.
 
 #### 2.3 Versioning rules
 - **`wire_version`** changes for any change to §2.1, §2.2 or the crypto suite. No negotiation: both sides must be equal.
@@ -102,7 +109,7 @@ After the Noise handshake the joiner sends `Hello`. The host compares each field
 #### 3.3 Lockstep and input exchange
 - **Star topology through the host.** Peers send their own seats' inputs to the host. The host builds each frame's complete `InputFrame` and sends it to every peer as `ConfirmedInputs`. Only host↔peer pairs need a NAT path, and there is one source of truth for inputs. A peer steps frame *f* only when it holds the host's `InputFrame` for *f*; the host steps *f* when it has every human seat's input for *f*.
 - **What crosses the wire is `PadState`s**, never anything derived from local state. CPU and empty seats are all-released pads (plan §3.1).
-- **Redundancy:** each `Inputs` and `ConfirmedInputs` message carries every frame not yet acknowledged, up to 64 frames, so a lost packet costs nothing if the next one arrives. Encoding per frame and seat: one byte `0` (same as the previous frame) or `1` followed by the 32-byte `PadState`.
+- **Redundancy (R15-7):** each `Inputs` and `ConfirmedInputs` message starts at the **oldest frame not yet acknowledged** and carries as many consecutive frames as fit in one datagram (at most 64), so a lost packet costs nothing if the next one arrives. The message holds `first_frame u64`, `frame_count u8` and a seat mask, then per frame and seat either one byte `0` (same as the previous frame **in this message**) or `1` followed by the 32-byte `PadState`. **The first frame of every message is sent in full** (a `1` for every seat), so a message never depends on another message as its delta base and can be decoded alone.
 - **Bounds:** a peer never sends input more than `input_delay + 64` frames ahead of the last confirmed frame; the host drops anything outside that window.
 - **Waiting:** when the next confirmed frame is missing, the frame waits; nothing is guessed. Waits are counted apart from frame-time stalls (`--stats`, O9). After 2 s of waiting the overlay says which peer is late.
 
