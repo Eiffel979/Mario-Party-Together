@@ -5,7 +5,8 @@
   "frame_rate": 60,
   "unconfirmed": {
     "owner": "runtime-gc-wii, P2-12",
-    "fields": ["frame_rate", "length", "defaults", "limits", "pool_required_types", "excludable", "unlock_required"]
+    "fields": ["frame_rate", "length", "defaults", "limits", "pool_required_types", "type", "tags", "party_eligible",
+               "excludable", "unlock_required"]
   },
   "length": {
     "unit": "turns",
