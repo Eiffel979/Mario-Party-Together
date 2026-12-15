@@ -1,8 +1,8 @@
 # net/: online play (owner: netplay, ADR 0015).
 #
-# mpt_net_sim  deterministic network simulator (ADR 0015 §8, P2-32): virtual time, seeded
-#              per-link PRNG, no sockets, no wall clock, no threads. Plain C++20, no
-#              dependencies, so every netplay test in public CI can run on it.
+# mpt_net_sim   deterministic network simulator (ADR 0015 §8, P2-32): virtual time, seeded
+#               per-link PRNG, no sockets, no wall clock, no threads. Plain C++20, no
+#               dependencies, so every netplay test in public CI can run on it.
 
 add_library(mpt_net_sim
   src/sim/network_sim.cpp
@@ -10,6 +10,17 @@ add_library(mpt_net_sim
 add_library(mpt::net_sim ALIAS mpt_net_sim)
 target_include_directories(mpt_net_sim PUBLIC include)
 mpt_set_warnings(mpt_net_sim)
+
+# mpt_net_wire  netplay wire format (ADR 0015 §2): outer datagram framing, the inner message
+#               stream, fragment reassembly and the replay window. No crypto, no sockets: every
+#               parser takes a bounded span and never trusts it (§2.4).
+add_library(mpt_net_wire
+  src/wire/messages.cpp
+  src/wire/packet.cpp
+)
+add_library(mpt::net_wire ALIAS mpt_net_wire)
+target_include_directories(mpt_net_wire PUBLIC include)
+mpt_set_warnings(mpt_net_wire)
 
 if(MPT_BUILD_TESTS)
   find_package(doctest CONFIG REQUIRED)
@@ -23,4 +34,13 @@ if(MPT_BUILD_TESTS)
   target_link_libraries(mpt_net_sim_tests PRIVATE mpt::net_sim doctest::doctest)
   mpt_set_warnings(mpt_net_sim_tests)
   add_test(NAME net_sim_selftest COMMAND mpt_net_sim_tests)
+
+  add_executable(mpt_net_wire_tests
+    tests/main.cpp
+    tests/test_wire_packet.cpp
+    tests/test_wire_messages.cpp
+  )
+  target_link_libraries(mpt_net_wire_tests PRIVATE mpt::net_wire doctest::doctest)
+  mpt_set_warnings(mpt_net_wire_tests)
+  add_test(NAME net_wire COMMAND mpt_net_wire_tests)
 endif()
