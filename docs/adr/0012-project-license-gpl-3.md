@@ -36,6 +36,7 @@ Every source we currently pin or install, with its license. All are compatible w
 | FreeType (RmlUi dependency) | transitive | FTL OR GPL-2.0-or-later | Yes (FTL is GPL-3.0-compatible; we may also elect GPL-2.0-or-later) |
 | abseil (gc-wii feature) | `vcpkg.json` | Apache-2.0 | Yes |
 | xxhash | `vcpkg.json` | BSD-2-Clause | Yes |
+| libsodium (netplay crypto, ADR 0015 §1; added with P2-31, row drafted by netplay, pending architect approval) | `vcpkg.json` (port 1.0.22 at baseline `9e593bb`) | ISC | Yes |
 | libpng, zlib, bzip2 | `vcpkg.json` and transitive | libpng-2.0, Zlib, bzip2-1.0.6 | Yes |
 | sqlite3 | `vcpkg.json` | public domain (blessing) | Yes |
 | tracy (headers only) | `vcpkg.json` | BSD-3-Clause | Yes |
