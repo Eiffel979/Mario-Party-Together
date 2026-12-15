@@ -121,6 +121,16 @@ TEST_CASE("text and syntax errors") {
   CHECK(has_code(too_long.diagnostics, "schema"));
 }
 
+TEST_CASE("library error text is echoed at most 64 characters long") {
+  // nlohmann quotes the input near a syntax error; a long bad token must not come back whole.
+  ParseOutcome out = parse_ruleset(R"({"format":")" + std::string(900, 'x') + "\x01");
+  REQUIRE_FALSE(out.diagnostics.empty());
+  const std::string& m = out.diagnostics[0].message;
+  CHECK(m.rfind("not valid JSON: ", 0) == 0);
+  CHECK(m.size() <= std::string("not valid JSON: ").size() + 64 + 3);
+  CHECK(m.find(std::string(65, 'x')) == std::string::npos);
+}
+
 TEST_CASE("hostile input is refused, never a crash (qa B-1)") {
   const std::string head = R"({"format":"mpt.ruleset","version":1,"name":"T","titles":["mp4"])";
   struct Case {

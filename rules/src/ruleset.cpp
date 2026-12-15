@@ -37,6 +37,13 @@ const nlohmann::json_schema::json_validator& validator() {
   return v;
 }
 
+// Library messages quote the input; never echo more than this much of it (as the codec does).
+constexpr std::size_t kMaxEcho = 64;
+
+std::string capped(std::string_view text) {
+  return text.size() <= kMaxEcho ? std::string(text) : std::string(text.substr(0, kMaxEcho)) + "...";
+}
+
 bool has_control_character(std::string_view text) {
   for (char c : text) {
     const auto u = static_cast<unsigned char>(c);
@@ -235,7 +242,7 @@ ParseOutcome parse_ruleset(std::string_view json_text) {
     out.diagnostics.push_back({Severity::error, "json", "", "refused: " + e.why});
     return out;
   } catch (const json::exception& e) {
-    out.diagnostics.push_back({Severity::error, "json", "", std::string("not valid JSON: ") + e.what()});
+    out.diagnostics.push_back({Severity::error, "json", "", "not valid JSON: " + capped(e.what())});
     return out;
   }
   try {
@@ -253,7 +260,7 @@ ParseOutcome parse_ruleset(std::string_view json_text) {
     // A value the schema let through but the typed reader cannot hold (for example a number out of
     // range). Never a crash: the file is refused.
     out.ruleset.reset();
-    out.diagnostics.push_back({Severity::error, "schema", "", std::string("cannot be read: ") + e.what()});
+    out.diagnostics.push_back({Severity::error, "schema", "", "cannot be read: " + capped(e.what())});
   }
   return out;
 }
