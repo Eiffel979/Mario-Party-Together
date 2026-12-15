@@ -75,7 +75,7 @@ A datagram shorter than its type's fixed size or longer than 1200 bytes is dropp
 - A message is decoded from a bounded span. Every length is checked against what is left before it is read. No allocation is sized by a peer's value beyond a per-type cap (lobby messages 4 KiB, a reassembled reliable message 64 KiB, a bulk object at most its declared size, which is itself capped: save media 16 MiB; states are capped by ADR 0014).
 - Nothing reaches game state except a complete, validated `InputFrame` from the host (§3.3) and, under ADR 0014, a validated state. Malformed, truncated, replayed or oversized input is dropped and counted, never asserted on.
 - A decryption failure is dropped silently and counted. Repeated failures from one address are rate-limited, not answered.
-- The parser has a fuzz target in CI (P2-73) over the outer framing, the inner message stream and every message decoder.
+- The parser has a fuzz target in CI (P2-73) over the outer framing, the inner message stream and every message decoder. **Its scope includes the ruleset canonical decoder** (ADR 0016, rules/), because a peer decodes the host's ruleset bytes (R15-9).
 
 ### 3. Session protocol
 
@@ -96,15 +96,17 @@ After the Noise handshake the joiner sends `Hello`. The host compares each field
 | `install_id` | A random 128-bit value made once per installation and stored locally. Used only for kick and ban in that room (§6). |
 | `room_password` | Present only if the room has one. Sent inside the encrypted channel. |
 
-`Refuse` carries a reason code, the field name, the host's value and the joiner's value, so the UI can say exactly what differs ("Your MP4 build differs from the host's: …"). Reason codes: `protocol`, `app_version`, `core_contract`, `platform`, `title`, `dump`, `build_id`, `unpinned`, `ruleset_hash`, `save_media_hash`, `password`, `room_full`, `banned`, `kicked`, `host_ending`, `malformed`. The UI shows the same checks before a join from the room browser, using the listing's fields (§5.2), so most refusals happen before any connection.
+`Refuse` carries a reason code, the field name, the host's value and the joiner's value, so the UI can say exactly what differs ("Your MP4 build differs from the host's: …"). Reason codes: `protocol`, `app_version`, `core_contract`, `platform`, `title`, `dump`, `build_id`, `unpinned`, `ruleset_hash`, `save_media_hash`, `password`, `room_full`, `banned`, `kicked`, `host_ending`, `malformed`, and from the peer's side `host_values` (§3.2). The UI shows the same checks before a join from the room browser, using the listing's fields (§5.2), so most refusals happen before any connection.
 
 #### 3.2 Lobby and session start
 1. `Welcome` gives the joiner a peer id. The host then sends `LobbyState` (seats, who is ready, measured pings, the ruleset summary) whenever it changes.
 2. Seats: up to `kMaxPlayers` (4). Each seat is `human(peer id, local pad index)`, `cpu` or `empty`. A peer may hold more than one human seat.
 3. **Start.** The host sends `StartSession`: the ruleset's canonical bytes and their hash (ADR 0016), the seed (`ResolvedRuleset::seed` and `RuntimeConfig::seed`), the seat table, `input_delay` (§3.4), `checkpoint_interval = 60`, and the save-media mode: `host_image` (size and SHA-256, the bytes follow as a bulk transfer) or `blank`.
-4. Each peer re-resolves the ruleset bytes locally (rules/), checks the hash, receives and hashes the save media, and loads it into a session-only store. It answers `Ready{ruleset_hash, save_media_hash}`. A peer whose hashes differ is refused with `ruleset_hash` or `save_media_hash` and never steps a frame (O4).
-5. **Save media is never written back** to the joiner's own saves. The session's save writes (`Session::takeSaveMedia`) go to the session store only and are discarded at the end. The host may keep its own writes as it does offline (ADR 0004).
-6. When every peer is ready the host sends `Go{start_frame = 0}`. Each peer starts `Session` with the agreed config and the save media.
+   - **Public rooms always use `blank`** (R15-9). `host_image` is allowed only in unlisted rooms (invite code) and password rooms, where the joiner chose this host. Before such a joiner is ready, the lobby says that the session runs on the host's save, not the joiner's.
+4. **Each peer checks the host's values before anything else** (R15-9): `input_delay` within 2–15, `checkpoint_interval == 60`, a seat count of at most `kMaxPlayers`, `session_mode == lockstep`, `host_image` only outside public rooms, and a save-media size within its cap (§2.4). Any other value is refused by the peer with `HostRefused{reason, field}` (reason `host_values`), and the peer leaves. A peer never trusts the host's values for safety, only for game state.
+5. Each peer re-resolves the ruleset bytes locally (rules/), checks the hash, receives and hashes the save media, and loads it into a session-only store. It answers `Ready{ruleset_hash, save_media_hash}`. A peer whose hashes differ is refused with `ruleset_hash` or `save_media_hash` and never steps a frame (O4).
+6. **Save media is never written back** to the joiner's own saves. The session's save writes (`Session::takeSaveMedia`) go to the session store only and are discarded at the end. The host may keep its own writes as it does offline (ADR 0004).
+7. When every peer is ready the host sends `Go{start_frame = 0}`. Each peer starts `Session` with the agreed config and the save media.
 
 #### 3.3 Lockstep and input exchange
 - **Star topology through the host.** Peers send their own seats' inputs to the host. The host builds each frame's complete `InputFrame` and sends it to every peer as `ConfirmedInputs`. Only host↔peer pairs need a NAT path, and there is one source of truth for inputs. A peer steps frame *f* only when it holds the host's `InputFrame` for *f*; the host steps *f* when it has every human seat's input for *f*.
@@ -238,6 +240,7 @@ Each dependency is added to `vcpkg.json` only in the PR that first uses it, and 
 ## Consequences
 - `net/` owns a reliability layer and a Noise handshake. Both are small but security-relevant: qa's fuzz jobs (P2-73) and the Noise test vectors are the guard.
 - Netplay is a layer above `Session`. Nothing in `core/` changes.
+- **Trust in the host (R2-2, R15-9).** A peer runs on bytes the host chose: the ruleset, and in invite and password rooms the host's save image. Public rooms always start from blank media, every host value is range-checked by the peer (§3.2), and the ruleset decoder is fuzzed. Raw state transfer and its trust rule are ADR 0014's.
 - A desync before ADR 0014 ends the session cleanly instead of recovering. That is enough for NET-M1 and NET-M2 and is replaced in P2-35.
 - Peers on two symmetric NATs cannot play without a port-forward (D-3).
 - If U-2 picks Cloudflare, the API has two implementations held together by one conformance suite.
