@@ -1,6 +1,6 @@
 # ADR 0015: Netplay protocol, lockstep, room-listing service and NAT traversal
 
-**Status:** Proposed. Architect's rulings R15-1 to R15-6 (2026-12-13) are folded in; waiting for qa-reviewer's full-tier review.
+**Status:** Proposed. Architect's rulings R15-1 to R15-6 (2026-12-13) and the rulings on qa's full-tier review, R15-7 to R15-16 (2026-12-15), are folded in, as is the user's decision U-2. Waiting for architect's acceptance and qa's re-check of the changed parts.
 Author: netplay, 2026-12-13 (P2-30 for P2-02, `docs/phases/phase-2.md`). Approved by: (pending, architect).
 
 ## Context
@@ -236,9 +236,11 @@ Netplay recommended Cloudflare because it is the only option that is always on, 
 ### 8. Network simulator (P2-32)
 `net/` contains a deterministic network simulator used by every netplay test (`net_sim_*`, O2, O3, O6):
 - Virtual time in microseconds; the test advances it. No wall clock and no threads.
-- Directed links between endpoints with: base latency, jitter, random loss and Gilbert–Elliott burst loss, extra-delay reordering, duplication, an MTU, an optional bandwidth cap, and scheduled outages (a link, an endpoint, or a partition) for disconnect tests.
-- Its own integer PRNG (SplitMix64 seeding xoshiro256**), so a seed gives the same delivery trace on every OS and compiler. The tests pin a trace hash.
-- Named profiles for CI (`lan`, `o2` = 100 ms RTT, 20 ms jitter, 2 % loss with reordering and duplication, `o6` = 150 ms RTT, `bad`).
+- Directed links between endpoints with: base latency, jitter (triangular over ±`jitter_us`), random loss and Gilbert–Elliott burst loss, extra-delay reordering, duplication, an MTU, and an optional per-link bottleneck with its own queue.
+- A per-endpoint uplink: one send queue shared by all of an endpoint's links, like a home upload, with tail drop.
+- Outages of a link, an endpoint or a partition, and disconnect/reconnect. A datagram is lost if its path is down at the moment it is sent or at the moment it is due; an outage that starts and ends while it is in flight does not touch it, so stale datagrams arrive after a short disconnect.
+- Its own integer PRNG (SplitMix64 seeding xoshiro256**). Each link's stream is seeded by chaining the seed and both endpoint ids through SplitMix64, so links never share a stream and traffic on one link never changes another. A seed gives the same delivery trace on every OS and compiler; the tests pin the `o2` and `bad` traces.
+- Named profiles for CI, values per direction: `lan`; `o2` = 100 ms RTT (50 ms each way), **"20 ms jitter" read as a per-direction delay variation, triangular over ±20 ms around the base latency** (R15-16), 2 % loss, reordering and duplication; `o6` = `o2` at 150 ms RTT with nothing else changed; `bad` = burst loss, heavier reordering and duplication, and a 2 Mbit/s uplink.
 
 ### 9. Dependencies
 Each dependency is added to `vcpkg.json` only in the PR that first uses it, and that PR drafts its row in ADR 0012's table for architect's approval (R15-1). The root `CMakeLists.txt` builds `net/` already (`add_subdirectory(net)`); `server/` is added with P2-36.
@@ -266,6 +268,21 @@ Each dependency is added to `vcpkg.json` only in the PR that first uses it, and 
 - **R15-1 Dependencies.** The root `add_subdirectory(net)` stays as committed. Each dependency is added only in the PR that first uses it: libsodium with P2-31, cpp-httplib with P2-36, miniupnpc with P2-37. Each PR drafts its ADR 0012 row for architect's approval. libjuice is not used (§1, §9).
 - **R15-2 Worker.** A TypeScript Worker in `server/worker/` only if the user chooses Cloudflare for U-2, then with a Node CI job and the shared conformance suite. Until then, the C++ reference server only (§5.5). *The user chose Cloudflare (U-2), so the Worker is built in P2-36.*
 - **R15-3 HTTPS client.** WinHTTP now (system library, no new dependency). libcurl comes with the Linux track, with its own ADR 0012 row (§9).
-- **R15-4 `app_version`.** Project version plus the full source commit hash, stamped at configure time. A build from a dirty tree gets `-dirty`, joins by invite code only and is never listed publicly (§3.1, §5.2).
+- **R15-4 `app_version`.** Project version plus the full source commit hash, stamped at configure time. A build from a dirty tree gets `-dirty`, joins by invite code only and is never listed publicly (§3.1, §5.2). *Amended by R15-11: stamped at build time.*
 - **R15-5 Blocked words.** Netplay's list in `server/`, enforced by the service only. The UI shows the service's refusal; no client copy (§5.4).
 - **R15-6 Confirmed as drafted:** star topology through the host (§3.3); before ADR 0014, a desync ends the session cleanly with the replay saved (§3.5); no host migration (§3.6); no ping in the room browser (§5.2); spectators, more than 4 seats and streaming are reserved in the protocol and refused (§3.9).
+
+## Rulings on qa's full-tier review (architect, 2026-12-15)
+- **R15-7 Input redundancy (A1).** A message starts at the oldest unacknowledged frame and carries what fits in one datagram; its first frame is always sent in full (§3.3).
+- **R15-8 Body and fragments (A2).** Body at most 1168 bytes; fragment id, index and count; at most 4 reassemblies per connection; 10 s reassembly timeout (§2.1, §2.2).
+- **R15-9 Trust in the host's bytes (A3).** Public rooms use blank save media; `host_image` only in invite and password rooms, with a notice; peers range-check the host's values; the ruleset decoder is fuzzed (§2.4, §3.2, Consequences).
+- **R15-10 Listing (A4).** `password_salt` in the listing and in the invite lookup; `DELETE` needs `host_token` (§5.2).
+- **R15-11 `app_version` stamping (A5).** Stamped at build time by a command that re-reads git; no `.git` means `-dirty` (§3.1).
+- **R15-12 Privacy (A6).** A per-room `peer_tag` replaces `install_id`; O10's hashed counters live in memory only, keyed, for at most 1 hour (a Durable Object with an expiry in the Worker); no host message carries one peer's address to another (§3.1, §7).
+- **R15-13 Abuse limits (A7).** At most 4 candidates per side; reflexive candidates must match the request's source IP (manual and LAN exempt); half-open handshakes capped per address and per host; the previous cookie bucket is accepted (§1.2, §4.1).
+- **R15-14 Lockstep details (A8).** Seat labels, no player names; `effective_frame` is the first frame of the new delay; at most 2 checkpoint intervals past a missing checkpoint; catch-up at up to 2 frames per tick; CPU and empty seats match the offline shell's pads (§3.2–§3.6).
+- **R15-15 Heartbeat and capacity (A9).** The events long poll is the heartbeat; the free-tier capacity is stated (§5.2, §5.5).
+- **R15-16 O2 jitter.** "20 ms jitter" is a per-direction delay variation, triangular over ±20 ms (§8).
+
+## User decision
+- **U-2 (2026-12-15): Cloudflare Workers with Durable Objects.** The user created the account. Deployment is a GitHub Actions job using a scoped API token and the account ID that the user stores as repository secrets; agents never see, request or handle the token. The Worker and the deploy job are built in P2-36, after this ADR is accepted (§5.5).
