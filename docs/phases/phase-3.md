@@ -39,7 +39,7 @@ From `docs/PLAN.md` §7:
 - **License.** The project is GPL-3.0 (ADR 0012). `N64ModernRuntime` and the `n64hub` ports may be adapted, within ADR 0013's determinism rules.
 - **Decomps.** The three `mariopartyrd` N64 decomps and the shared Hudson-engine code (`mariopartylib`) have no license. The user is sending a license request covering all four. Until they answer, **option (c)** applies to everything committed: our own symbol map, written by us, with the decomps as a read-only reference (feasibility note §4). This also covers symbol files copied from `n64hub`, because their names come from the decomps (ADR 0012 §3).
 - **Phase 1** is closing on Windows (E4, E6–E11 open). Its contracts (core v1, ADRs 0003–0011, the conformance suite, the replay format) are what Phase 3 builds on.
-- **Phase 2** has no plan yet. `net/`, `server/` and `rules/` do not exist. The ADR that closes the ADR 0008 §10 save-state exception (Phase 2 entry blocker) is not written.
+- **Phase 2** had no plan on 2026-12-01. *Updated 2026-12-13:* its plan is `docs/phases/phase-2.md`. The ADR that closes the ADR 0008 §10 save-state exception is ADR 0014 (gate G2b there), not yet written.
 
 ## 3. Architecture
 
@@ -199,7 +199,7 @@ Later milestones: **N64-M2** (MP1 local party, audio, in-process save states), *
 | 0012 | Project license GPL-3.0; dependency compatibility | Accepted (user decision SR-7) |
 | 0013 | N64 determinism and state: one host thread, coroutines, virtual time with the exact `R_n` rule, the seed boot hook, RDRAM-by-value hash with renderer-independent exclusions, FCSR rounding, symbol naming and run-time-decoded code, save states subject to the Phase 2 ADR | Proposed, S-N1 answers folded in; ready for acceptance review (full tier) |
 | P3-21 | N64 toolchain pins and local build (number assigned when written) | To write after S-N1 |
-| Phase 2 | Closes the ADR 0008 §10 save-state exception (netplay recovery, fresh process, stack guards) | Not written; Phase 2 entry blocker and Phase 3 exit dependency |
+| 0014 | Closes the ADR 0008 §10 save-state exception (netplay recovery, fresh process, stack guards); Phase 2 item P2-01 | Not written; Phase 2 gate G2b and Phase 3 exit dependency |
 
 ## 8. Test strategy
 - **Public CI (no ROM):** synthetic tests of `ultra` (scheduler order, `R_n` exactness, quantum, timers, PI/SI/EEPROM), `hudson` (process ordering), the context switch from its new place, the stick-spin profile, ROM verification on synthetic headers, and the scanner rules.

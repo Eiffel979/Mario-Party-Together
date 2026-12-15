@@ -58,6 +58,7 @@ Cross-platform identity is a **Phase 1 exit requirement** (D5): the same replay 
     - (b) a semantic (manifest-driven) serializer that writes state by value and rebuilds the pointers;
     - (c) recover from desyncs by reloading the last agreed checkpoint state **only among peers on the same platform and build**, and otherwise by re-simulating from a checkpoint the host broadcasts;
     - (d) restrict netplay to peers on the same platform.
+    - *Note 2026-12-13 (architect, Phase 2 plan): the time box now runs to gate G2b of `docs/phases/phase-2.md`, the acceptance of ADR 0014, which closes this exception. Phase 2 work that loads no state from another process (transport, lockstep, rulesets, the room list) starts before it; desync recovery, rejoin and any cross-process load wait for it.*
 
 ### Save states into a fresh process (Phase 1 exit criterion E5)
 11. A state saved in one process is loaded into a **fresh process** of the same build on the same platform. That only works if every address stored in the arena or in registered globals is the same in both processes:
@@ -82,7 +83,7 @@ MP4's heap setup (`mp4.md` §11), thread and process inventory (§6), RNGs and t
 
 ## Review (architect, 2026-10-08)
 **Verdict: Accepted.** The open question (Phase 1 plan Q5) is resolved by decision D5: identical Windows and Linux hash trails are required at Phase 1 exit. That confirms the strictest option this ADR was written for, so the decision text needs no change beyond recording it. *Note 2026-11-30 (user, SR-2): E3c moved to Phase 2; Phase 1 closes on Windows (`docs/PLAN.md` §10). No contract change.*
-- The only deviation from ADR 0002 is the time-boxed `SaveState` exception in §10. It expires at Phase 2 entry and is listed as a Phase 2 entry blocker in `docs/PLAN.md` §7.
+- The only deviation from ADR 0002 is the time-boxed `SaveState` exception in §10. It expires at Phase 2 entry and is listed as a Phase 2 entry blocker in `docs/PLAN.md` §7. *(Since 2026-12-13 it runs to Phase 2 gate G2b; see the note in §10.)*
 - The items listed under "Answered by P1-01" size the hash manifest and the arena. They do not change the decisions here, so acceptance does not wait for them.
 - Golden trails are recorded only from builds made from the pinned game source (ADR 0009), because the build manifest is part of what makes two builds comparable.
 - **Amended after P1-01.** All of these refine how the decisions above are implemented. None changes a core contract, so the ADR stays Accepted:
