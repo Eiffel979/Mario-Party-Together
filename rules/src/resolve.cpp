@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <set>
 #include <string>
+#include <variant>
 
 #include "mpt/core/content_id.h"
 #include "mpt/core/rng.h"
@@ -38,6 +39,10 @@ class Resolver {
       : r_(r), titles_(titles), installed_(installed), seed_(seed), d_(d) {}
 
   std::optional<Resolution> run() {
+    // The editor (P2-61) builds Ruleset values directly, so the limits the schema states for files
+    // are checked again here.
+    check_struct();
+    if (has_errors(d_)) return std::nullopt;
     if (!pick_title()) return std::nullopt;
     res_.title = t_->title;
     res_.rules.seed = seed_;
@@ -51,6 +56,13 @@ class Resolver {
     cpu();
     minigames();
     if (has_errors(d_)) return std::nullopt;
+    // Whatever is resolved must encode (ADR 0016 ruling D-1); a failure here is a bug in a title's
+    // data or in the resolver, and is refused rather than sent to peers.
+    std::variant<std::string, Result> bytes = encode_canonical_ruleset(res_);
+    if (const Result* bad = std::get_if<Result>(&bytes)) {
+      error("contract", "", "the resolved ruleset cannot be encoded: " + bad->error());
+      return std::nullopt;
+    }
     return res_;
   }
 
@@ -60,6 +72,77 @@ class Resolver {
   }
   void warn(const char* code, std::string path, std::string message) {
     d_.push_back({Severity::warning, code, std::move(path), std::move(message)});
+  }
+
+  void limit(const std::optional<std::int32_t>& v, std::int32_t min, std::int32_t max, const char* path) {
+    if (v && (*v < min || *v > max))
+      error("schema", path, "must be from " + std::to_string(min) + " to " + std::to_string(max));
+  }
+
+  template <typename T>
+  void distinct(const std::vector<T>& v, const std::string& path) {
+    for (std::size_t i = 0; i < v.size(); ++i)
+      for (std::size_t j = 0; j < i; ++j)
+        if (v[i] == v[j]) {
+          error("schema", at(path, i), "is listed twice");
+          break;
+        }
+  }
+
+  static bool snake(const std::string& s) {
+    if (s.empty() || s.size() > 64 || s.front() < 'a' || s.front() > 'z' || s.back() == '_') return false;
+    for (std::size_t i = 0; i < s.size(); ++i) {
+      const char c = s[i];
+      if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_')) return false;
+      if (c == '_' && i > 0 && s[i - 1] == '_') return false;
+    }
+    return true;
+  }
+
+  void check_filter_struct(const MinigameFilter& f, const std::string& path) {
+    if (f.titles.empty() && f.types.empty() && f.tags.empty() && f.ids.empty()) error("schema", path, "is empty");
+    distinct(f.titles, path + "/titles");
+    distinct(f.types, path + "/types");
+    distinct(f.tags, path + "/tags");
+    distinct(f.ids, path + "/ids");
+    for (std::size_t i = 0; i < f.tags.size(); ++i)
+      if (!snake(f.tags[i])) error("schema", at(path + "/tags", i), "is not a snake_case name");
+  }
+
+  void check_struct() {
+    if (r_.name.empty()) error("schema", "/name", "must not be empty");
+    if (r_.titles.empty()) error("schema", "/titles", "must name at least one title");
+    distinct(r_.titles, "/titles");
+    if (r_.boards) {
+      if (r_.boards->pool.empty()) error("schema", "/boards/pool", "must name at least one board");
+      distinct(r_.boards->pool, "/boards/pool");
+    }
+    if (r_.minigames_include) check_filter_struct(*r_.minigames_include, "/minigames/include");
+    if (r_.minigames_exclude) check_filter_struct(*r_.minigames_exclude, "/minigames/exclude");
+    if (r_.turns && r_.rounds) error("schema", "/length", "set turns or rounds, not both");
+    limit(r_.turns, 1, 99, "/length/turns");
+    limit(r_.rounds, 1, 99, "/length/rounds");
+    limit(r_.minigame_time_limit_seconds, 5, 600, "/minigame_time_limit_seconds");
+    limit(r_.starting_coins, 0, 999, "/coins/starting");
+    limit(r_.star_cost, 0, 999, "/stars/cost");
+    limit(r_.starting_stars, 0, 99, "/stars/starting");
+    limit(r_.stars_to_win, 1, 99, "/stars/to_win");
+    if (r_.bonus_stars && r_.bonus_stars->awards) {
+      const std::vector<std::string>& a = *r_.bonus_stars->awards;
+      if (a.empty()) error("schema", "/bonus_stars/awards", "must name at least one award");
+      distinct(a, "/bonus_stars/awards");
+      for (std::size_t i = 0; i < a.size(); ++i)
+        if (!snake(a[i])) error("schema", at("/bonus_stars/awards", i), "is not a snake_case name");
+    }
+    distinct(r_.excluded_items, "/items/exclude");
+    distinct(r_.excluded_spaces, "/spaces/exclude");
+    auto seats = [&](const std::optional<PerSeat>& s, std::int32_t max, const char* path) {
+      if (!s) return;
+      for (std::size_t i = 0; i < s->size(); ++i)
+        if ((*s)[i] < 0 || (*s)[i] > max) error("schema", at(path, i), "must be from 0 to " + std::to_string(max));
+    };
+    seats(r_.handicap_starting_stars, 99, "/handicaps/starting_stars");
+    seats(r_.handicap_starting_coins, 999, "/handicaps/starting_coins");
   }
 
   bool capable(std::string_view option, const std::string& path) {
@@ -274,6 +357,15 @@ class Resolver {
   }
 
   void check_filter(const MinigameFilter& f, const std::string& path, bool include) {
+    if (!include) {
+      for (std::size_t i = 0; i < f.types.size(); ++i) {
+        const MinigameType type = f.types[i];
+        if (std::none_of(t_->minigames.begin(), t_->minigames.end(),
+                         [&](const MinigameRule& m) { return m.party_eligible && m.type == type; }))
+          warn("no_such_type", at(path + "/types", i),
+               name_of(t_->title) + " has no " + std::string(to_string(type)) + " minigame, so excluding it changes nothing");
+      }
+    }
     for (std::size_t i = 0; i < f.titles.size(); ++i)
       if (!contains(r_.titles, f.titles[i]))
         error("wrong_title", at(path + "/titles", i), name_of(f.titles[i]) + " is not in titles");

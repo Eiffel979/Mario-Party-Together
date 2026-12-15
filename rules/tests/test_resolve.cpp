@@ -22,6 +22,7 @@ struct Fixture {
     INFO(dump(out.diagnostics));
     REQUIRE(out.resolution.has_value());
     CHECK(out.resolution->title == TitleId::mp5);
+    check_round_trip(*out.resolution);
     return out.resolution->rules;
   }
   Diagnostics fails(std::string_view extra, std::string_view list = R"(["mp5"])") const {
@@ -154,6 +155,15 @@ TEST_CASE("boards: fixed, random and checks") {
     seen.insert(pick);
   }
   CHECK(seen.size() == 3);
+
+  // Pinned draws: a change to DeterministicRng, the stream constant or the sorting fails here.
+  const std::pair<std::uint64_t, const char*> golden[] = {
+      {0, "mp5.board.east"}, {3, "mp5.board.north"}, {4, "mp5.board.south"}, {42, "mp5.board.east"},
+      {0xffffffffffffffffull, "mp5.board.south"}};  // checked against a Python SplitMix64
+  for (const auto& [seed, board] : golden) {
+    INFO(seed);
+    CHECK(f.ok(a, seed).board->str() == board);
+  }
 }
 
 TEST_CASE("minigame pool filters") {
@@ -183,6 +193,41 @@ TEST_CASE("minigame pool errors") {
   CHECK(has_code(f.fails(R"(,"minigames":{"exclude":{"titles":["mp6"]}})"), "wrong_title", "/minigames/exclude/titles/0"));
   Diagnostics empty = f.fails(R"(,"minigames":{"include":{"types":["duel"]}})");
   CHECK(has_code(empty, "pool"));
+}
+
+TEST_CASE("excluding a type the title does not have is a warning") {
+  Fixture f;
+  ResolveOutcome out = f.resolve(R"(,"minigames":{"exclude":{"types":["duel"],"ids":["mp5.minigame.bravo"]}})");
+  INFO(dump(out.diagnostics));
+  REQUIRE(out.resolution);
+  CHECK(has_code(out.diagnostics, "no_such_type", "/minigames/exclude/types/0"));
+  CHECK(out.diagnostics.size() == 1);
+}
+
+TEST_CASE("the resolver re-checks what the schema checks, for structs built in code") {
+  Fixture f;
+  auto refused = [&](auto change, const char* path) {
+    Ruleset r = parse_ok(ruleset_json());
+    change(r);
+    ResolveOutcome out = resolve_ruleset(r, f.titles, f.installed, 1);
+    INFO(path << "\n" << dump(out.diagnostics));
+    CHECK_FALSE(out.resolution);
+    CHECK(has_code(out.diagnostics, "schema", path));
+  };
+  refused([](Ruleset& r) { r.name.clear(); }, "/name");
+  refused([](Ruleset& r) { r.titles.clear(); }, "/titles");
+  refused([](Ruleset& r) { r.titles.push_back(TitleId::mp5); }, "/titles/1");
+  refused([](Ruleset& r) { r.minigame_time_limit_seconds = 0; }, "/minigame_time_limit_seconds");
+  refused([](Ruleset& r) { r.turns = 0; }, "/length/turns");
+  refused([](Ruleset& r) { r.turns = 10; r.rounds = 10; }, "/length");
+  refused([](Ruleset& r) { r.star_cost = -5; }, "/stars/cost");
+  refused([](Ruleset& r) { r.starting_coins = -1; }, "/coins/starting");
+  refused([](Ruleset& r) { r.bonus_stars = BonusStarRules{true, std::vector<std::string>{"lucky", "lucky"}}; }, "/bonus_stars/awards/1");
+  refused([](Ruleset& r) { r.bonus_stars = BonusStarRules{true, std::vector<std::string>{}}; }, "/bonus_stars/awards");
+  refused([](Ruleset& r) { r.bonus_stars = BonusStarRules{true, std::vector<std::string>{"Lucky"}}; }, "/bonus_stars/awards/0");
+  refused([](Ruleset& r) { r.boards = BoardRules{{}, BoardSelection::fixed}; }, "/boards/pool");
+  refused([](Ruleset& r) { r.minigames_exclude = MinigameFilter{}; }, "/minigames/exclude");
+  refused([](Ruleset& r) { r.handicap_starting_stars = PerSeat{0, 0, -1, 0}; }, "/handicaps/starting_stars/2");
 }
 
 TEST_CASE("titles: installed, dropped, cross-title") {
