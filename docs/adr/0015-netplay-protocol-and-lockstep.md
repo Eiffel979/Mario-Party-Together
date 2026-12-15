@@ -159,7 +159,7 @@ The network layer reads a monotonic clock for timeouts, retransmits, pacing and 
 ### 5. Room-listing service (`server/`)
 
 #### 5.1 What it is
-A small HTTPS JSON API. It never runs a game, never relays game traffic, and holds only soft state: if it restarts, hosts re-publish when a heartbeat returns `404` and nothing else is lost. The reference implementation is a single C++ process in `server/` (self-hosted, tests and fuzzing). TLS is terminated by the hosting platform or by a reverse proxy in front of it; the process holds no certificate or key in the repository.
+A small HTTPS JSON API. It never runs a game, never relays game traffic, and holds only soft state: if it restarts, hosts re-publish when their events request (the heartbeat, §5.2) returns `404` and nothing else is lost. The reference implementation is a single C++ process in `server/` (self-hosted, tests and fuzzing). TLS is terminated by the hosting platform or by a reverse proxy in front of it; the process holds no certificate or key in the repository.
 
 #### 5.2 API v1
 All paths start with `/v1`. Requests and responses are JSON, at most 4 KiB, validated strictly (unknown fields rejected). Every response carries `api_version`.
@@ -167,18 +167,20 @@ All paths start with `/v1`. Requests and responses are JSON, at most 4 KiB, vali
 | Method and path | Who | Request | Response |
 |---|---|---|---|
 | `POST /v1/rooms` | host | `name`, `visibility` (`public` or `unlisted`), `title`, `ruleset_summary` (preset name and up to 8 short option strings), `seats` (total, humans, cpus, free), `app_version`, `protocol_version`, `platform`, `dump_sha256`, `build_id`, `region` (coarse, chosen by the host: `eu`, `na`, `sa`, `asia`, `oce`, `af`), `host_key` (X25519 public key), `password` (`null` or `{salt, verifier}`), `candidates` (host endpoints) | `room_id`, `invite_code`, `host_token`, `heartbeat_s`, `ttl_s` |
-| `POST /v1/rooms/{id}/heartbeat` | host (`host_token`) | `seats` | `204`, or `404` (re-publish) |
-| `DELETE /v1/rooms/{id}` | host | | `204` |
-| `GET /v1/rooms?title=&region=&app_version=` | anyone | | public rooms: `room_id`, `name`, `title`, `ruleset_summary`, `seats`, `region`, `app_version`, `protocol_version`, `platform`, `dump_sha256`, `build_id`, `password_required`, `age_s`. **No addresses.** |
+| `GET /v1/rooms/{id}/events?after=n` | host (`host_token`) | long poll, held up to 25 s. **This is also the heartbeat** (R15-15). | join events: `join_id`, joiner `candidates`, `punch_token`; or `404` (re-publish) |
+| `PATCH /v1/rooms/{id}` | host (`host_token`) | `seats` | `204`, or `404` |
+| `DELETE /v1/rooms/{id}` | host (`host_token`, required, R15-10) | | `204`; `403` without the right token |
+| `GET /v1/rooms?title=&region=&app_version=` | anyone | | public rooms: `room_id`, `name`, `title`, `ruleset_summary`, `seats`, `region`, `app_version`, `protocol_version`, `platform`, `dump_sha256`, `build_id`, `password_required`, `password_salt` (password rooms only, R15-10), `age_s`. **No addresses.** |
+| `GET /v1/invites/{code}` | joiner | | the same fields as one listing entry, for any open room with that code (public or unlisted), including `password_salt` (R15-10). **No addresses.** `404` if no such room. |
 | `POST /v1/join` | joiner | `room_id` or `invite_code`, `verifier` (if the room has a password), `candidates` | `join_id`, `host_key`, host `candidates`, `punch_token` |
-| `GET /v1/rooms/{id}/events?after=n` | host (`host_token`) | long poll, held up to 25 s | join events: `join_id`, joiner `candidates`, `punch_token` |
 | `POST /v1/rooms/{id}/report` | anyone | `reason` (`name`, `cheating`, `other`) | `204` |
 
 - **`-dirty` builds are never listed** (R15-4): the service refuses `visibility = public` from an `app_version` ending in `-dirty` (`422 dirty_build`), and the client does not offer it. `unlisted` rooms (invite code) are allowed.
-- **Heartbeat every 15 s; a room expires 45 s after its last heartbeat** and is deleted at once on `DELETE`. Join events expire after 60 s.
+- **Heartbeat (R15-15):** the host keeps one events long poll open at all times; there is no separate heartbeat endpoint. Starting an events request refreshes the room. **A room expires when no events request has started for 45 s**, and is deleted at once on `DELETE`. Join events expire after 60 s.
+- **The room browser refreshes on request or every 30 s while it is open**, not faster, to stay inside the free tier (§5.5).
 - **Invite codes** are 8 Crockford base32 characters (`ABCD-EFGH`), random, valid while the room lives.
 - **Join checks before joining:** the browser greys out rooms whose `title`, `dump_sha256`, `build_id`, `app_version`, `protocol_version` or `platform` differ from the local install, and says which. `ping` cannot be shown before a join without revealing the host's address (§7), so the browser shows `region`, and the lobby shows the measured ping after the join.
-- **Password rooms:** the host publishes a random salt and `verifier = BLAKE2b(salt ‖ password)`. A joiner sends its own verifier and gets the host's address only if it matches; the host checks the password again inside the encrypted channel. Room passwords are low-value and live only as long as the room.
+- **Password rooms:** the host publishes a random salt and `verifier = BLAKE2b(salt ‖ password)`. The salt is public (`password_salt` in the listing and in the invite lookup); the verifier never leaves the service. A joiner reads the salt, computes and sends its own verifier, and gets the host's address only if it matches; the host checks the password again inside the encrypted channel. Room passwords are low-value and live only as long as the room.
 - **Rate limits per source address:** publish 5 per minute and at most 3 open rooms, join 20 per minute, list 60 per minute, report 10 per hour. Over the limit: `429`.
 - **Reports:** a room reported by 3 distinct addresses within its lifetime is hidden from the list (still joinable by code). Reporter addresses are kept only as keyed hashes (§7) for that count and are dropped with the room.
 
@@ -188,21 +190,26 @@ The listing and the join response carry the host's static key, so a joiner from 
 #### 5.4 Room names (U-1)
 Up to 32 Unicode scalar values after NFC normalization and trimming. No control characters, no bidirectional overrides, no zero-width characters. A basic word filter: the name is NFKC-case-folded, separators removed, and common look-alike digits and symbols mapped to letters, then matched against a short blocked list kept in `server/` and owned by netplay (R15-5). Only the service holds and enforces the list; there is no client-side copy. A rejected name gets `422 name_rejected`, and the UI shows that refusal and asks the host for another name. No chat, no other free text anywhere in the protocol.
 
-#### 5.5 Free hosting options (for user decision U-2)
-D-3: free only. The user creates any account; netplay never does. Facts as checked on 2026-12-13; free tiers change, so the chosen option is re-checked before O1.
+#### 5.5 Hosting: Cloudflare Workers with Durable Objects (user decision U-2)
+**Decided by the user (U-2): Cloudflare Workers with Durable Objects.** The user has created the account.
+- **Deployment** is a GitHub Actions job that uses a scoped Cloudflare API token and the account ID, which the user stores as repository secrets. **Agents never see, request or handle the token**; the job reads it only from the secrets. Nothing about the account other than what the job needs is committed.
+- **The Worker and the deploy job are P2-36**, built after this ADR is accepted (R15-2).
+- **Capacity on the free tier** (R15-15): about 100,000 Worker requests a day, and the same again for Durable Object requests (each listing request reaches the Durable Object once). One room open for a 90-minute party uses about 220 events requests (one per 25 s) plus a few for publish, seat changes and close. A joiner's browsing at one refresh per 30 s uses about 120 an hour. That is roughly **250–300 parties a day** before the daily limit, ample for Phase 2. When the limit is hit, requests fail until 00:00 UTC; invites by direct address (§4.5) keep working.
+
+The comparison that led to U-2 (D-3: free only; the user creates any account, netplay never does; facts as checked on 2026-12-13, re-checked before O1):
 
 | Option | Free limits that matter | Runs our C++ server as is | Card for sign-up | Always on | Notes |
 |---|---|---|---|---|---|
-| **Cloudflare Workers + Durable Objects (SQLite)** | 100,000 requests per day; SQLite-backed Durable Objects are on the free plan (since 2025-04), 5 GB storage per account; limits reset daily at 00:00 UTC and fail closed when exceeded. | No: Workers run JavaScript/TypeScript (or Wasm). Needs a second implementation of §5.2 (small: about 7 endpoints). | No | Yes, no cold start | HTTPS and DDoS protection included. Long polls count as one request each. Inbound UDP is not possible, and none is needed (§4). |
-| Render free web service | 750 instance hours per workspace per month; spins down after 15 min without traffic, about 1 min to wake; the file system is lost on spin-down. | Yes (container). | Check at sign-up | No | Soft state (§5.1) survives restarts, but the first publish after an idle spell waits about a minute. |
+| **Cloudflare Workers + Durable Objects (SQLite)** (chosen) | 100,000 requests per day (about 250–300 parties a day, see above); SQLite-backed Durable Objects are on the free plan (since 2025-04), 5 GB storage per account; limits reset daily at 00:00 UTC and fail closed when exceeded. | No: Workers run JavaScript/TypeScript (or Wasm). Needs a second implementation of §5.2 (small: about 7 endpoints). | No | Yes, no cold start | HTTPS and DDoS protection included. Long polls count as one request each. Inbound UDP is not possible, and none is needed (§4). |
+| Render free web service | 750 instance hours per workspace per month (one always-on instance); spins down after 15 min without traffic, about 1 min to wake; the file system is lost on spin-down. Requests are not counted, so capacity is CPU-bound. | Yes (container). | Check at sign-up | No | Soft state (§5.1) survives restarts, but the first publish after an idle spell waits about a minute. |
 | Google Cloud e2-micro (Always Free) | One e2-micro VM per month in certain US regions; small free egress. | Yes | Yes | Yes | We patch the OS and set up TLS (Caddy and a domain or an IP certificate). US-only location is fine for a listing service. |
 | Oracle Cloud Always Free | Ampere A1 limits were reportedly reduced in 2026 (about 2 OCPU, 12 GB). Idle instances (95th-percentile CPU under 20 % over 7 days) may be reclaimed. | Yes | Yes | At risk | A listing service is idle by nature, so reclamation is a real risk. |
 | Fly.io | No free allowance for new organizations (as far as known; verify). | Yes | Yes | — | Not free: excluded under D-3. |
 | Self-hosted on the user's PC | Free. | Yes | No | Only while the PC is on | A port-forward exposes the user's home address to every client. Cloudflare Tunnel avoids that but needs a Cloudflare account. Allowed for tests now; counts for O1 only if U-2 says so. |
 
-**Recommendation for U-2:** Cloudflare Workers with a Durable Object for the room list. It is the only option that is always on, free without a card, and has no server to patch. If the user prefers one implementation only, the second choice is Google Cloud's e2-micro running the C++ server.
+Netplay recommended Cloudflare because it is the only option that is always on, free without a card, and has no server to patch.
 
-**Implementations (R15-2).** Until U-2 is decided, only the C++ reference server is built (P2-36). A TypeScript Worker in `server/worker/` is written only if the user chooses Cloudflare; a Node job in CI is then acceptable, and one HTTP conformance suite in `server/tests/`, run against any base URL, tests both implementations.
+**Implementations (R15-2, U-2).** The service that players use is a TypeScript Worker in `server/worker/`, with a Node job in CI. The C++ process in `server/` stays the reference and the self-hosted service. One HTTP conformance suite in `server/tests/`, run against any base URL, tests both.
 
 ### 6. Moderation
 - **Kick:** the host removes a peer (`Kicked`, then close). Allowed in the lobby; during a session it is the same as a lost peer (§3.6).
@@ -243,12 +250,13 @@ Each dependency is added to `vcpkg.json` only in the PR that first uses it, and 
 - **Trust in the host (R2-2, R15-9).** A peer runs on bytes the host chose: the ruleset, and in invite and password rooms the host's save image. Public rooms always start from blank media, every host value is range-checked by the peer (§3.2), and the ruleset decoder is fuzzed. Raw state transfer and its trust rule are ADR 0014's.
 - A desync before ADR 0014 ends the session cleanly instead of recovering. That is enough for NET-M1 and NET-M2 and is replaced in P2-35.
 - Peers on two symmetric NATs cannot play without a port-forward (D-3).
-- If U-2 picks Cloudflare, the API has two implementations held together by one conformance suite.
+- The API has two implementations (the Cloudflare Worker players use, U-2, and the C++ reference), held together by one conformance suite.
+- The free tier caps the service at roughly 250–300 parties a day (§5.5).
 - Ping is not shown in the room browser before a join; region is.
 
 ## Architect rulings (2026-12-13)
 - **R15-1 Dependencies.** The root `add_subdirectory(net)` stays as committed. Each dependency is added only in the PR that first uses it: libsodium with P2-31, cpp-httplib with P2-36, miniupnpc with P2-37. Each PR drafts its ADR 0012 row for architect's approval. libjuice is not used (§1, §9).
-- **R15-2 Worker.** A TypeScript Worker in `server/worker/` only if the user chooses Cloudflare for U-2, then with a Node CI job and the shared conformance suite. Until then, the C++ reference server only (§5.5).
+- **R15-2 Worker.** A TypeScript Worker in `server/worker/` only if the user chooses Cloudflare for U-2, then with a Node CI job and the shared conformance suite. Until then, the C++ reference server only (§5.5). *The user chose Cloudflare (U-2), so the Worker is built in P2-36.*
 - **R15-3 HTTPS client.** WinHTTP now (system library, no new dependency). libcurl comes with the Linux track, with its own ADR 0012 row (§9).
 - **R15-4 `app_version`.** Project version plus the full source commit hash, stamped at configure time. A build from a dirty tree gets `-dirty`, joins by invite code only and is never listed publicly (§3.1, §5.2).
 - **R15-5 Blocked words.** Netplay's list in `server/`, enforced by the service only. The UI shows the service's refusal; no client copy (§5.4).
