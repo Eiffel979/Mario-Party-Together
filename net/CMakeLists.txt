@@ -22,6 +22,16 @@ add_library(mpt::net_wire ALIAS mpt_net_wire)
 target_include_directories(mpt_net_wire PUBLIC include)
 mpt_set_warnings(mpt_net_wire)
 
+# mpt_net_crypto  Noise NK handshake and packet encryption on libsodium (ADR 0015 §1.2).
+find_package(unofficial-sodium CONFIG REQUIRED)
+add_library(mpt_net_crypto
+  src/crypto/noise.cpp
+)
+add_library(mpt::net_crypto ALIAS mpt_net_crypto)
+target_include_directories(mpt_net_crypto PUBLIC include)
+target_link_libraries(mpt_net_crypto PRIVATE unofficial-sodium::sodium)
+mpt_set_warnings(mpt_net_crypto)
+
 if(MPT_BUILD_TESTS)
   find_package(doctest CONFIG REQUIRED)
   enable_testing()
@@ -43,4 +53,12 @@ if(MPT_BUILD_TESTS)
   target_link_libraries(mpt_net_wire_tests PRIVATE mpt::net_wire doctest::doctest)
   mpt_set_warnings(mpt_net_wire_tests)
   add_test(NAME net_wire COMMAND mpt_net_wire_tests)
+
+  add_executable(mpt_net_crypto_tests
+    tests/main.cpp
+    tests/test_noise.cpp
+  )
+  target_link_libraries(mpt_net_crypto_tests PRIVATE mpt::net_crypto doctest::doctest)
+  mpt_set_warnings(mpt_net_crypto_tests)
+  add_test(NAME net_crypto COMMAND mpt_net_crypto_tests)
 endif()
