@@ -311,7 +311,9 @@ void NetworkSim::deliver(InFlight&& item) {
 void NetworkSim::advanceTo(SimTime t) {
   if (t < now_) return;
   while (!in_flight_.empty() && in_flight_.top().due <= t) {
-    InFlight item = in_flight_.top();
+    // Move the payload out instead of copying it. The heap's order depends only on due and
+    // order, which the move leaves intact, so pop() still works.
+    InFlight item = std::move(const_cast<InFlight&>(in_flight_.top()));
     in_flight_.pop();
     now_ = item.due;
     deliver(std::move(item));

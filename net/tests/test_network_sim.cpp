@@ -3,7 +3,6 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
-#include <cstring>
 #include <vector>
 
 #include "mpt/net/sim/network_sim.h"
@@ -12,16 +11,20 @@ using namespace mpt::net::sim;
 
 namespace {
 
-// A payload that carries its own sequence number, so tests can check order and content.
+// A payload that carries its own sequence number in its first four bytes, little-endian, so
+// tests can check order and content. The bytes are written explicitly so the pinned trace
+// hashes do not depend on the host's byte order.
 std::vector<std::byte> numbered(std::uint32_t n, std::size_t size = 16) {
   std::vector<std::byte> p(size, std::byte{0xA5});
-  std::memcpy(p.data(), &n, sizeof n);
+  for (std::size_t i = 0; i < 4 && i < size; ++i) p[i] = static_cast<std::byte>((n >> (8 * i)) & 0xFF);
   return p;
 }
 
 std::uint32_t numberOf(const Datagram& d) {
   std::uint32_t n = 0;
-  std::memcpy(&n, d.payload.data(), sizeof n);
+  for (std::size_t i = 0; i < 4 && i < d.payload.size(); ++i) {
+    n |= static_cast<std::uint32_t>(std::to_integer<std::uint8_t>(d.payload[i])) << (8 * i);
+  }
   return n;
 }
 
@@ -548,25 +551,22 @@ namespace {
 
 // Four peers in a star around a host, all links on one profile, traffic in both directions:
 // the shape of the O2 run.
-std::uint64_t starTrace(std::uint64_t seed, const char* profile, bool extra_traffic = false) {
+std::uint64_t starTrace(std::uint64_t seed, const char* profile) {
   NetworkSim sim(seed);
   sim.setDefaultProfile(*profileByName(profile));
   sim.setDefaultUplink(*uplinkProfileByName(profile));
   const EndpointId host = sim.addEndpoint();
   std::array<EndpointId, 3> peers{sim.addEndpoint(), sim.addEndpoint(), sim.addEndpoint()};
-  const EndpointId bystander = sim.addEndpoint();
   for (std::uint32_t frame = 0; frame < 2'000; ++frame) {
     for (EndpointId p : peers) {
       sim.send(p, host, numbered(frame, 64));
       sim.send(host, p, numbered(frame, 200));
     }
-    if (extra_traffic) sim.send(bystander, peers[0], numbered(frame, 100));
     sim.advanceBy(16'683);  // one frame at 60000/1001 Hz, rounded
     for (EndpointId p : peers) drain(sim, p);
     drain(sim, host);
   }
   sim.advanceBy(kSecond);
-  // Only the host <-> peer links go into the hash, so extra traffic elsewhere can be compared.
   std::uint64_t h = 0;
   for (EndpointId p : peers) {
     for (const auto& [from, to] : {std::pair{p, host}, std::pair{host, p}}) {
@@ -577,7 +577,7 @@ std::uint64_t starTrace(std::uint64_t seed, const char* profile, bool extra_traf
       }
     }
   }
-  return extra_traffic ? h : h ^ sim.traceHash();
+  return h ^ sim.traceHash();
 }
 
 }  // namespace
@@ -591,9 +591,8 @@ TEST_CASE("the same seed gives the same trace; another seed does not") {
 }
 
 TEST_CASE("traffic on one link does not change what happens on another") {
-  CHECK(starTrace(99, "o2", false) != 0);
-  CHECK(starTrace(99, "o2", true) == starTrace(99, "o2", true));
-  // Same seed, extra traffic on an unrelated link: the host <-> peer statistics are equal.
+  // Same seed, extra traffic on another link into the same receiver: every datagram on link
+  // 1->2 has the same fate and the same delivery time.
   NetworkSim quiet(99), busy(99);
   for (NetworkSim* sim : {&quiet, &busy}) {
     sim->setDefaultProfile(*profileByName("bad"));
@@ -601,15 +600,28 @@ TEST_CASE("traffic on one link does not change what happens on another") {
     sim->addEndpoint();
     sim->addEndpoint();
   }
+  std::vector<std::pair<std::uint32_t, SimTime>> quiet_got, busy_got;
+  auto collect = [](NetworkSim& sim, std::vector<std::pair<std::uint32_t, SimTime>>& out) {
+    for (const auto& d : drain(sim, 2)) {
+      if (d.from == 1) out.emplace_back(numberOf(d), d.delivered_at);
+    }
+  };
   for (std::uint32_t i = 0; i < 5'000; ++i) {
     quiet.send(1, 2, numbered(i, 300));
     busy.send(1, 2, numbered(i, 300));
     busy.send(3, 2, numbered(i, 300));
     quiet.advanceBy(1'000);
     busy.advanceBy(1'000);
+    collect(quiet, quiet_got);
+    collect(busy, busy_got);
   }
   quiet.advanceBy(10 * kSecond);
   busy.advanceBy(10 * kSecond);
+  collect(quiet, quiet_got);
+  collect(busy, busy_got);
+  REQUIRE(quiet_got.size() > 4'000);
+  CHECK(quiet_got == busy_got);
+  CHECK(busy.stats(3, 2).delivered > 4'000);
   const LinkStats q = quiet.stats(1, 2), b = busy.stats(1, 2);
   CHECK(q.delivered == b.delivered);
   CHECK(q.lost_random == b.lost_random);
@@ -641,8 +653,77 @@ TEST_CASE("link seeds do not collide across seeds and endpoint pairs") {
   CHECK(delays(0, false) != delays(other_seed, true));
 }
 
-TEST_CASE("pinned trace: the o2 star run is identical on every platform") {
-  // If this changes, the simulator's behaviour changed: every seeded netplay test result
-  // changes with it. Update the value only together with a note in the commit message.
+TEST_CASE("pinned traces: the o2 and bad star runs are identical on every platform") {
+  // If these change, the simulator's behaviour changed: every seeded netplay test result
+  // changes with it. Update the values only together with a note in the commit message.
   CHECK(starTrace(20261213, "o2") == 0xA9DC0FD17D1D4A6Eull);
+  CHECK(starTrace(20261213, "bad") == 0x1F5E59CF79DD6B42ull);
+}
+
+TEST_CASE("setLink keeps the link's PRNG, burst state, queue and statistics") {
+  const LinkProfile p = *profileByName("bad");
+  auto run = [&](bool reset_midway) {
+    NetworkSim sim(31);
+    const EndpointId a = sim.addEndpoint();
+    const EndpointId b = sim.addEndpoint();
+    sim.setLink(a, b, p);
+    std::vector<std::pair<std::uint32_t, SimTime>> got;
+    for (std::uint32_t i = 0; i < 4'000; ++i) {
+      if (reset_midway && i == 2'000) sim.setLink(a, b, p);
+      sim.send(a, b, numbered(i, 200));
+      sim.advanceBy(1'000);
+      for (const auto& d : drain(sim, b)) got.emplace_back(numberOf(d), d.delivered_at);
+    }
+    sim.advanceBy(10 * kSecond);
+    for (const auto& d : drain(sim, b)) got.emplace_back(numberOf(d), d.delivered_at);
+    CHECK(sim.stats(a, b).sent == 4'000);
+    return got;
+  };
+  CHECK(run(false) == run(true));
+}
+
+TEST_CASE("setDefaultProfile leaves existing links alone") {
+  NetworkSim sim(32);
+  const EndpointId a = sim.addEndpoint();
+  const EndpointId b = sim.addEndpoint();
+  const EndpointId c = sim.addEndpoint();
+  sim.send(a, b, numbered(0));  // creates a->b with the perfect default
+  LinkProfile slow;
+  slow.latency_us = 10'000;
+  sim.setDefaultProfile(slow);
+  sim.send(a, b, numbered(1));
+  sim.send(a, c, numbered(2));  // a new link: gets the new default
+  sim.advanceTo(0);
+  CHECK(sim.pending(b) == 2);
+  CHECK(sim.pending(c) == 0);
+  sim.advanceTo(10'000);
+  CHECK(sim.pending(c) == 1);
+}
+
+TEST_CASE("a duplicated, reordered datagram arrives twice: the copy in order, the original late") {
+  NetworkSim sim(33);
+  const EndpointId a = sim.addEndpoint();
+  const EndpointId b = sim.addEndpoint();
+  LinkProfile p;
+  p.latency_us = 10'000;
+  p.reorder_ppm = kPpm;       // every original is held back by 1..5 ms
+  p.reorder_extra_us = 5'000;
+  p.duplicate_ppm = kPpm;     // every datagram is copied; the copy keeps FIFO order
+  sim.setLink(a, b, p);
+  auto got = stream(sim, a, b, 1'000, 20'000);  // far apart: no overtaking between datagrams
+  REQUIRE(got.size() == 2'000);
+  const LinkStats s = sim.stats(a, b);
+  CHECK(s.duplicated == 1'000);
+  CHECK(s.delivered == 2'000);
+  CHECK(s.reordered == 0);  // a copy never counts as overtaken by its own original
+  for (std::size_t i = 0; i < got.size(); i += 2) {
+    const Datagram& copy = got[i];
+    const Datagram& original = got[i + 1];
+    CHECK(copy.send_index == original.send_index);
+    CHECK(numberOf(copy) == numberOf(original));
+    CHECK(copy.delivered_at - copy.sent_at == 10'000);
+    const SimTime late = original.delivered_at - original.sent_at;
+    CHECK(late > 10'000);
+    CHECK(late <= 15'000);
+  }
 }
