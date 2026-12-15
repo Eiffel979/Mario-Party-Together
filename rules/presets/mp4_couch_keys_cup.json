@@ -2,7 +2,7 @@
   "format": "mpt.ruleset",
   "version": 1,
   "name": "Couch Keys Cup",
-  "description": "Leaves out the minigames that need analog triggers or rapid button presses, so keyboard players are on equal footing. 20 turns, and everyone starts with 20 coins.",
+  "description": "Leaves out the minigames that need analog triggers or rapid button presses, so keyboard players are on equal footing. 15 turns, and everyone starts with 20 coins.",
   "titles": ["mp4"],
   "minigames": {
     "exclude": {
@@ -16,6 +16,6 @@
       ]
     }
   },
-  "length": { "turns": 20 },
+  "length": { "turns": 15 },
   "coins": { "starting": 20 }
 }

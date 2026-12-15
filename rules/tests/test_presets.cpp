@@ -41,7 +41,7 @@ TEST_CASE("Mario Party 4 Only is the title's defaults") {
   CHECK(std::get<std::string>(encode_canonical_ruleset(*out.resolution)) == std::get<std::string>(encode_canonical_ruleset(defaults)));
 }
 
-TEST_CASE("the custom MP4 presets set at least three options") {
+TEST_CASE("the custom MP4 presets change at least three options from the title defaults") {
   const std::vector<TitleId> installed = {TitleId::mp4};
   for (const Preset& p : builtin_presets()) {
     if (p.id == "mp4_only") continue;
@@ -49,11 +49,17 @@ TEST_CASE("the custom MP4 presets set at least three options") {
     ResolveOutcome out = resolve_ruleset(p.ruleset, builtin_title_rules(), installed, 1);
     INFO(dump(out.diagnostics));
     REQUIRE(out.resolution);
+    // Options that differ from the title's defaults (rules/titles/mp4.json); an option set to its
+    // default value does not count. MP4 has no default board (players choose it in the game).
     const ResolvedRuleset& r = out.resolution->rules;
-    const int set = int(r.board.has_value()) + int(r.turn_count.has_value()) + int(r.starting_coins.has_value()) +
-                    int(r.star_cost.has_value()) + int(r.starting_stars.has_value()) + int(r.bonus_stars.has_value()) +
-                    int(!r.minigame_pool.empty());
-    CHECK(set >= 3);  // O1 needs a custom ruleset with three non-default options
+    const TitleRules& t = builtin_title_rules().at(0);
+    REQUIRE(t.title == TitleId::mp4);
+    auto differs = [](const auto& v, const auto& def) { return v.has_value() && *v != def; };
+    const int changed = int(r.board.has_value()) + int(differs(r.turn_count, t.length.default_value)) +
+                        int(differs(r.starting_coins, t.default_starting_coins)) + int(differs(r.star_cost, t.default_star_cost)) +
+                        int(differs(r.starting_stars, t.default_starting_stars)) +
+                        int(differs(r.bonus_stars, t.default_bonus_stars)) + int(!r.minigame_pool.empty());
+    CHECK(changed >= 3);  // O1 needs a custom ruleset with three non-default options
     check_round_trip(*out.resolution);
   }
 }
