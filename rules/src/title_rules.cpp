@@ -20,47 +20,47 @@ struct Bad : std::runtime_error {
   using std::runtime_error::runtime_error;
 };
 
-void only_keys(const json& j, std::initializer_list<std::string_view> allowed, const std::string& where) {
-  if (!j.is_object()) throw Bad(where + " must be an object");
+void only_keys(const json& j, std::initializer_list<std::string_view> allowed, std::string_view where) {
+  if (!j.is_object()) throw Bad(std::string(where) + " must be an object");
   for (const auto& [key, value] : j.items()) {
-    if (std::find(allowed.begin(), allowed.end(), key) == allowed.end()) throw Bad(where + " has an unknown key '" + key + "'");
+    if (std::find(allowed.begin(), allowed.end(), key) == allowed.end()) throw Bad(std::string(where) + " has an unknown key '" + key + "'");
   }
 }
 
-const json& need(const json& j, const char* key, const std::string& where) {
-  if (!j.contains(key)) throw Bad(where + " needs '" + key + "'");
+const json& need(const json& j, const char* key, std::string_view where) {
+  if (!j.contains(key)) throw Bad(std::string(where) + " needs '" + key + "'");
   return j.at(key);
 }
 
-std::int32_t int_of(const json& j, const std::string& where) {
-  if (!j.is_number_integer()) throw Bad(where + " must be an integer");
+std::int32_t int_of(const json& j, std::string_view where) {
+  if (!j.is_number_integer()) throw Bad(std::string(where) + " must be an integer");
   const auto v = j.get<std::int64_t>();
-  if (v < -1000000 || v > 1000000) throw Bad(where + " is out of range");
+  if (v < -1000000 || v > 1000000) throw Bad(std::string(where) + " is out of range");
   return static_cast<std::int32_t>(v);
 }
 
-bool bool_of(const json& j, const std::string& where) {
-  if (!j.is_boolean()) throw Bad(where + " must be true or false");
+bool bool_of(const json& j, std::string_view where) {
+  if (!j.is_boolean()) throw Bad(std::string(where) + " must be true or false");
   return j.get<bool>();
 }
 
-std::string string_of(const json& j, const std::string& where) {
-  if (!j.is_string()) throw Bad(where + " must be a string");
+std::string string_of(const json& j, std::string_view where) {
+  if (!j.is_string()) throw Bad(std::string(where) + " must be a string");
   return j.get<std::string>();
 }
 
-IntRange range_of(const json& j, const std::string& where) {
+IntRange range_of(const json& j, std::string_view where) {
   only_keys(j, {"min", "max"}, where);
-  IntRange r{int_of(need(j, "min", where), where + ".min"), int_of(need(j, "max", where), where + ".max")};
-  if (r.min > r.max) throw Bad(where + " has min above max");
+  IntRange r{int_of(need(j, "min", where), std::string(where) + ".min"), int_of(need(j, "max", where), std::string(where) + ".max")};
+  if (r.min > r.max) throw Bad(std::string(where) + " has min above max");
   return r;
 }
 
-ContentId id_of(const json& j, TitleId title, std::string_view kind, const std::string& where) {
+ContentId id_of(const json& j, TitleId title, std::string_view kind, std::string_view where) {
   const std::string text = string_of(j, where);
   std::optional<ContentId> id = ContentId::parse(text);
   if (!id || id->title() != title || id->kind() != kind) {
-    throw Bad(where + " '" + text + "' is not a " + std::string(to_string(title)) + "." + std::string(kind) + " ID");
+    throw Bad(std::string(where) + " '" + text + "' is not a " + std::string(to_string(title)) + "." + std::string(kind) + " ID");
   }
   return *id;
 }
@@ -133,19 +133,19 @@ TitleRules parse(const json& j) {
       throw Bad("capabilities has an unknown option '" + option + "'");
     const std::string where = "capabilities." + option;
     only_keys(row, {"status", "hook", "reason"}, where);
-    const std::string status = string_of(need(row, "status", where), where + ".status");
+    const std::string status = string_of(need(row, "status", where), std::string(where) + ".status");
     Capability c;
     if (status == "supported") {
       c.supported = true;
-      if (row.contains("reason")) throw Bad(where + " is supported, so it has a hook, not a reason");
-      c.note = string_of(need(row, "hook", where), where + ".hook");
+      if (row.contains("reason")) throw Bad(std::string(where) + " is supported, so it has a hook, not a reason");
+      c.note = string_of(need(row, "hook", where), std::string(where) + ".hook");
     } else if (status == "unsupported") {
-      if (row.contains("hook")) throw Bad(where + " is unsupported, so it has a reason, not a hook");
-      c.note = string_of(need(row, "reason", where), where + ".reason");
+      if (row.contains("hook")) throw Bad(std::string(where) + " is unsupported, so it has a reason, not a hook");
+      c.note = string_of(need(row, "reason", where), std::string(where) + ".reason");
     } else {
-      throw Bad(where + ".status must be supported or unsupported");
+      throw Bad(std::string(where) + ".status must be supported or unsupported");
     }
-    if (c.note.empty()) throw Bad(where + " needs a non-empty hook or reason");
+    if (c.note.empty()) throw Bad(std::string(where) + " needs a non-empty hook or reason");
     t.capabilities.emplace(option, std::move(c));
   }
   for (std::string_view option : kRuleOptions) {
