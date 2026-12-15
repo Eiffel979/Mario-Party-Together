@@ -79,4 +79,26 @@ if(MPT_BUILD_TESTS)
   target_link_libraries(mpt_net_transport_tests PRIVATE mpt::net_transport mpt::net_sim doctest::doctest)
   mpt_set_warnings(mpt_net_transport_tests)
   add_test(NAME net_transport COMMAND mpt_net_transport_tests)
+
+  # The wire fuzz target replayed over seeded mutations: runs everywhere as a plain test. qa
+  # runs the libFuzzer build in CI (P2-73).
+  add_executable(mpt_net_fuzz_replay
+    fuzz/fuzz_wire.cpp
+    fuzz/replay_main.cpp
+  )
+  target_link_libraries(mpt_net_fuzz_replay PRIVATE mpt::net_wire mpt::net_sim)
+  mpt_set_warnings(mpt_net_fuzz_replay)
+  add_test(NAME net_fuzz_wire_replay COMMAND mpt_net_fuzz_replay)
+endif()
+
+# libFuzzer build of the wire fuzz target (clang only):
+#   cmake -DMPT_NET_LIBFUZZER=ON -DCMAKE_CXX_COMPILER=clang++ ...
+#   ./mpt_net_fuzz_wire -max_total_time=60 corpus_dir
+option(MPT_NET_LIBFUZZER "Build the netplay wire parser as a libFuzzer target (clang)" OFF)
+if(MPT_NET_LIBFUZZER)
+  add_executable(mpt_net_fuzz_wire fuzz/fuzz_wire.cpp)
+  target_link_libraries(mpt_net_fuzz_wire PRIVATE mpt::net_wire)
+  target_compile_options(mpt_net_fuzz_wire PRIVATE -fsanitize=fuzzer,address,undefined)
+  target_link_options(mpt_net_fuzz_wire PRIVATE -fsanitize=fuzzer,address,undefined)
+  mpt_set_warnings(mpt_net_fuzz_wire)
 endif()

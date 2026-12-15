@@ -1,0 +1,175 @@
+// Runs the wire fuzz target without libFuzzer: over every file or directory given on the
+// command line (a corpus or crash files), then over a fixed, seeded set of valid inputs and
+// mutations of them, so every compiler and CI job exercises it as a plain test.
+//
+//   mpt_net_fuzz_replay [--iterations N] [path...]
+
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <string>
+#include <vector>
+
+#include "mpt/net/sim/sim_rng.h"
+#include "mpt/net/wire/messages.h"
+#include "mpt/net/wire/packet.h"
+
+extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size);
+
+namespace {
+
+using namespace mpt::net::wire;
+using Bytes = std::vector<std::uint8_t>;
+
+void run(const Bytes& b) { LLVMFuzzerTestOneInput(b.data(), b.size()); }
+
+Bytes toU8(const std::vector<std::byte>& v) {
+  Bytes out(v.size());
+  for (std::size_t i = 0; i < v.size(); ++i) out[i] = std::to_integer<std::uint8_t>(v[i]);
+  return out;
+}
+
+// Valid inputs to mutate: every datagram type at its size, and message streams with plain,
+// reliable and fragmented messages.
+std::vector<Bytes> seeds() {
+  std::vector<Bytes> out;
+  const struct {
+    PacketType type;
+    std::size_t body;
+  } kinds[] = {{PacketType::hs_init, kHsInitBody}, {PacketType::hs_cookie, kHsCookieBody},
+               {PacketType::hs_resp, kHsRespBody}, {PacketType::data, kMinDataBody},
+               {PacketType::data, kMaxSealedBody}, {PacketType::punch, kPunchBody},
+               {PacketType::version_refused, kVersionRefusedBody}};
+  for (const auto& k : kinds) {
+    std::vector<std::byte> d;
+    OuterHeader h;
+    h.type = k.type;
+    h.conn_id = 0x01020304;
+    h.seq = 42;
+    writeOuterHeader(h, d);
+    d.resize(d.size() + k.body, std::byte{0x5A});
+    out.push_back(toU8(d));
+  }
+
+  DataPrefix prefix;
+  prefix.ack = 7;
+  prefix.ack_bits = 0xFFFF0000u;
+  MessageStreamWriter w(prefix);
+  const std::byte body[40] = {};
+  MessageView m;
+  m.type = 3;
+  m.body = std::span(body, 10);
+  w.add(m);
+  m.flags = kFlagReliable | kFlagCritical;
+  m.rel_seq = 9;
+  w.add(m);
+  out.push_back(toU8(w.payload()));
+
+  MessageStreamWriter frags(prefix);
+  for (std::uint16_t i = 0; i < 3; ++i) {
+    MessageView f;
+    f.type = 0x20;
+    f.flags = kFlagReliable | kFlagFragment;
+    f.rel_seq = static_cast<std::uint16_t>(100 + i);
+    f.frag_msg_id = 5;
+    f.frag_index = i;
+    f.frag_count = 3;
+    f.body = std::span(body, i == 2 ? 7 : 40);
+    frags.add(f);
+  }
+  out.push_back(toU8(frags.payload()));
+  out.push_back({});
+  return out;
+}
+
+Bytes mutate(const Bytes& seed, mpt::net::sim::SimRng& rng) {
+  Bytes b = seed;
+  const int edits = 1 + static_cast<int>(rng.below(8));
+  for (int e = 0; e < edits; ++e) {
+    switch (rng.below(6)) {
+      case 0:  // flip a bit
+        if (!b.empty()) b[rng.below(b.size())] ^= static_cast<std::uint8_t>(1u << rng.below(8));
+        break;
+      case 1:  // set a byte to an interesting value
+        if (!b.empty()) {
+          static const std::uint8_t vals[] = {0x00, 0x01, 0x02, 0x03, 0x04, 0x07, 0x40, 0x7F, 0x80, 0xFF};
+          b[rng.below(b.size())] = vals[rng.below(std::size(vals))];
+        }
+        break;
+      case 2:  // truncate
+        if (!b.empty()) b.resize(rng.below(b.size()));
+        break;
+      case 3:  // append random bytes
+        for (std::uint64_t n = rng.below(32); n > 0; --n) b.push_back(static_cast<std::uint8_t>(rng.next()));
+        break;
+      case 4:  // erase a range
+        if (b.size() > 1) {
+          const std::size_t at = rng.below(b.size());
+          const std::size_t len = 1 + rng.below(std::min<std::size_t>(16, b.size() - at));
+          b.erase(b.begin() + static_cast<std::ptrdiff_t>(at), b.begin() + static_cast<std::ptrdiff_t>(at + len));
+        }
+        break;
+      default:  // duplicate a range (repeated messages and fragments)
+        if (!b.empty()) {
+          const std::size_t at = rng.below(b.size());
+          const std::size_t len = 1 + rng.below(std::min<std::size_t>(64, b.size() - at));
+          const Bytes chunk(b.begin() + static_cast<std::ptrdiff_t>(at),
+                            b.begin() + static_cast<std::ptrdiff_t>(at + len));
+          b.insert(b.begin() + static_cast<std::ptrdiff_t>(rng.below(b.size() + 1)), chunk.begin(), chunk.end());
+        }
+        break;
+    }
+  }
+  return b;
+}
+
+std::size_t replayPath(const std::filesystem::path& p) {
+  std::size_t n = 0;
+  auto one = [&](const std::filesystem::path& f) {
+    std::ifstream in(f, std::ios::binary);
+    const Bytes b((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    run(b);
+    ++n;
+  };
+  if (std::filesystem::is_directory(p)) {
+    for (const auto& e : std::filesystem::recursive_directory_iterator(p)) {
+      if (e.is_regular_file()) one(e.path());
+    }
+  } else {
+    one(p);
+  }
+  return n;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  std::uint64_t iterations = 200'000;
+  std::size_t files = 0;
+  for (int i = 1; i < argc; ++i) {
+    const std::string arg = argv[i];
+    if (arg == "--iterations" && i + 1 < argc) {
+      iterations = std::strtoull(argv[++i], nullptr, 10);
+    } else {
+      files += replayPath(arg);
+    }
+  }
+
+  const auto base = seeds();
+  for (const auto& s : base) run(s);
+  mpt::net::sim::SimRng rng(20261215);
+  for (std::uint64_t i = 0; i < iterations; ++i) {
+    // Mutations stack on earlier mutations a third of the time, to reach deeper states.
+    Bytes b = mutate(base[rng.below(base.size())], rng);
+    if (rng.below(3) == 0) b = mutate(b, rng);
+    run(b);
+  }
+  std::printf("fuzz replay: %zu corpus files, %zu seeds, %llu mutations, no failures\n", files, base.size(),
+              static_cast<unsigned long long>(iterations));
+  return 0;
+}
