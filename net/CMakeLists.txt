@@ -32,6 +32,16 @@ target_include_directories(mpt_net_crypto PUBLIC include)
 target_link_libraries(mpt_net_crypto PRIVATE unofficial-sodium::sodium)
 mpt_set_warnings(mpt_net_crypto)
 
+# mpt_net_transport  the handshake on the wire (cookies, half-open table) and the encrypted
+#                    data channel (ADR 0015 §1.2, §2.1).
+add_library(mpt_net_transport
+  src/handshake.cpp
+)
+add_library(mpt::net_transport ALIAS mpt_net_transport)
+target_include_directories(mpt_net_transport PUBLIC include)
+target_link_libraries(mpt_net_transport PUBLIC mpt::net_wire mpt::net_crypto)
+mpt_set_warnings(mpt_net_transport)
+
 if(MPT_BUILD_TESTS)
   find_package(doctest CONFIG REQUIRED)
   enable_testing()
@@ -61,4 +71,12 @@ if(MPT_BUILD_TESTS)
   target_link_libraries(mpt_net_crypto_tests PRIVATE mpt::net_crypto doctest::doctest)
   mpt_set_warnings(mpt_net_crypto_tests)
   add_test(NAME net_crypto COMMAND mpt_net_crypto_tests)
+
+  add_executable(mpt_net_transport_tests
+    tests/main.cpp
+    tests/test_handshake.cpp
+  )
+  target_link_libraries(mpt_net_transport_tests PRIVATE mpt::net_transport mpt::net_sim doctest::doctest)
+  mpt_set_warnings(mpt_net_transport_tests)
+  add_test(NAME net_transport COMMAND mpt_net_transport_tests)
 endif()

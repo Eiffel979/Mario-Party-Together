@@ -112,6 +112,13 @@ class NoiseNK {
   std::optional<KeyPair> fixed_e_;
 };
 
+// Other primitives the transport needs.
+void randomBytes(std::span<std::uint8_t> out);
+// BLAKE2b with a 32-byte key and a 16-byte output (handshake cookies, ADR 0015 §1.2).
+std::array<std::uint8_t, 16> keyedHash16(const Key32& key, std::span<const std::uint8_t> data);
+// Compares in time independent of where the inputs differ. Different sizes compare unequal.
+bool equalConstantTime(std::span<const std::uint8_t> a, std::span<const std::uint8_t> b);
+
 // HMAC-BLAKE2b and the Noise HKDF, exposed for tests.
 Hash64 hmacBlake2b(std::span<const std::uint8_t> key, std::span<const std::uint8_t> data);
 void noiseHkdf(const Hash64& chaining_key, std::span<const std::uint8_t> ikm, Hash64& out1, Hash64& out2);

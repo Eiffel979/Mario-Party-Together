@@ -83,6 +83,18 @@ bool aeadDecrypt(const Key32& key, std::uint64_t n, std::span<const std::byte> a
   return true;
 }
 
+void randomBytes(std::span<std::uint8_t> out) { randombytes_buf(out.data(), out.size()); }
+
+std::array<std::uint8_t, 16> keyedHash16(const Key32& key, std::span<const std::uint8_t> data) {
+  std::array<std::uint8_t, 16> out{};
+  crypto_generichash_blake2b(out.data(), out.size(), data.data(), data.size(), key.data(), key.size());
+  return out;
+}
+
+bool equalConstantTime(std::span<const std::uint8_t> a, std::span<const std::uint8_t> b) {
+  return a.size() == b.size() && sodium_memcmp(a.data(), b.data(), a.size()) == 0;
+}
+
 void TransportKeys::wipeKeys() {
   wipe(send.data(), send.size());
   wipe(recv.data(), recv.size());
