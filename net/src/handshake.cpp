@@ -58,6 +58,7 @@ std::span<const std::uint8_t> u8(std::span<const std::byte> b) {
 // ---- CookieJar ----
 
 CookieJar::CookieJar(std::optional<crypto::Key32> key) {
+  crypto::requireInitialized();
   if (key) {
     key_ = *key;
   } else {
@@ -88,7 +89,8 @@ bool CookieJar::check(const NetAddress& from, const Cookie& cookie, std::uint64_
 // ---- HandshakeInitiator ----
 
 HandshakeInitiator::HandshakeInitiator(const crypto::Key32& host_static_public, std::uint32_t local_conn_id)
-    : local_conn_id_(local_conn_id), noise_(crypto::NoiseNK::initiator(host_static_public, prologue())) {
+    : local_conn_id_(local_conn_id),
+      noise_((crypto::requireInitialized(), crypto::NoiseNK::initiator(host_static_public, prologue()))) {
   noise_.writeMessage(u32Bytes(local_conn_id), message1_);
 }
 
@@ -138,7 +140,9 @@ std::optional<Established> HandshakeInitiator::onResponse(const wire::ParsedData
 
 HandshakeResponder::HandshakeResponder(const crypto::KeyPair& static_keys, std::function<bool(std::uint32_t)> in_use,
                                        std::optional<crypto::Key32> cookie_key)
-    : static_keys_(static_keys), in_use_(std::move(in_use)), cookies_(cookie_key) {}
+    : static_keys_(static_keys), in_use_(std::move(in_use)), cookies_(cookie_key) {
+  crypto::requireInitialized();
+}
 
 std::uint32_t HandshakeResponder::newConnId() const {
   for (;;) {

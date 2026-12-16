@@ -29,10 +29,16 @@ using Hash64 = std::array<std::uint8_t, 64>;
 // Starts libsodium. Safe to call more than once and from several threads. Returns false only if
 // libsodium cannot start; nothing in this header may be used then.
 bool initialize();
+// initialize(), and abort if libsodium cannot start. Called by every entry point that uses
+// crypto (Endpoint::listen and connect, the handshake classes), so a caller cannot forget it
+// (qa A5).
+void requireInitialized();
 
+// Every copy wipes its private key when it is destroyed (qa A4).
 struct KeyPair {
   Key32 public_key{};
   Key32 private_key{};
+  ~KeyPair();
 };
 
 KeyPair generateKeyPair();
@@ -50,12 +56,14 @@ void aeadEncrypt(const Key32& key, std::uint64_t n, std::span<const std::byte> a
 bool aeadDecrypt(const Key32& key, std::uint64_t n, std::span<const std::byte> ad,
                  std::span<const std::byte> ciphertext, std::vector<std::byte>& out);
 
-// Keys for the session after the handshake. `send` encrypts what this side sends.
+// Keys for the session after the handshake. `send` encrypts what this side sends. Every copy
+// wipes its keys when it is destroyed (qa A4).
 struct TransportKeys {
   Key32 send{};
   Key32 recv{};
   Hash64 handshake_hash{};
   void wipeKeys();
+  ~TransportKeys() { wipeKeys(); }
 };
 
 class NoiseNK {

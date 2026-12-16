@@ -3,6 +3,7 @@
 #include <sodium.h>
 
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
 
 namespace mpt::net::crypto {
@@ -38,6 +39,11 @@ Hash64 blake2b(std::span<const std::uint8_t> a, std::span<const std::uint8_t> b 
 }  // namespace
 
 bool initialize() { return sodium_init() >= 0; }
+
+void requireInitialized() {
+  // Never run crypto without a working libsodium: no keys, no randomness, no handshakes.
+  if (!initialize()) std::abort();
+}
 
 void wipe(void* data, std::size_t size) { sodium_memzero(data, size); }
 
@@ -95,6 +101,8 @@ bool equalConstantTime(std::span<const std::uint8_t> a, std::span<const std::uin
   return a.size() == b.size() && sodium_memcmp(a.data(), b.data(), a.size()) == 0;
 }
 
+KeyPair::~KeyPair() { wipe(private_key.data(), private_key.size()); }
+
 void TransportKeys::wipeKeys() {
   wipe(send.data(), send.size());
   wipe(recv.data(), recv.size());
@@ -137,9 +145,7 @@ void noiseHkdf(const Hash64& chaining_key, std::span<const std::uint8_t> ikm, Ha
 NoiseNK::~NoiseNK() {
   wipe(ck_.data(), ck_.size());
   wipe(k_.data(), k_.size());
-  wipe(s_.private_key.data(), s_.private_key.size());
-  wipe(e_.private_key.data(), e_.private_key.size());
-  if (fixed_e_) wipe(fixed_e_->private_key.data(), fixed_e_->private_key.size());
+  // s_, e_ and fixed_e_ wipe their private keys themselves (KeyPair).
 }
 
 void NoiseNK::initializeSymmetric(std::span<const std::byte> prologue) {

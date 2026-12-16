@@ -1,6 +1,7 @@
 #include <doctest/doctest.h>
 
 #include <cstddef>
+#include <new>
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -247,4 +248,31 @@ TEST_CASE("AEAD rejects a wrong nonce, key, associated data or a short ciphertex
   CHECK_FALSE(aeadDecrypt(k, 5, bytesOf("hdR"), ct, pt));
   CHECK_FALSE(aeadDecrypt(k, 5, bytesOf("hdr"), std::span(ct).first(15), pt));
   CHECK(pt.empty());
+}
+
+TEST_CASE("key pairs and transport keys wipe their secrets when destroyed (qa A4)") {
+  REQUIRE(initialize());
+  auto allZero = [](const std::byte* p, std::size_t n) {
+    for (std::size_t i = 0; i < n; ++i) {
+      if (p[i] != std::byte{0}) return false;
+    }
+    return true;
+  };
+  SUBCASE("KeyPair") {
+    alignas(KeyPair) std::byte storage[sizeof(KeyPair)];
+    auto* kp = new (storage) KeyPair(generateKeyPair());
+    const auto offset = offsetof(KeyPair, private_key);
+    REQUIRE_FALSE(allZero(storage + offset, 32));
+    kp->~KeyPair();
+    CHECK(allZero(storage + offset, 32));
+  }
+  SUBCASE("TransportKeys") {
+    alignas(TransportKeys) std::byte storage[sizeof(TransportKeys)];
+    auto* keys = new (storage) TransportKeys();
+    keys->send = sequentialKey(1);
+    keys->recv = sequentialKey(2);
+    keys->~TransportKeys();
+    CHECK(allZero(storage + offsetof(TransportKeys, send), 32));
+    CHECK(allZero(storage + offsetof(TransportKeys, recv), 32));
+  }
 }

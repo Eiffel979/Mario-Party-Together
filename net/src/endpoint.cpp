@@ -37,6 +37,7 @@ Endpoint::Endpoint(IDatagramSocket& socket) : socket_(socket) {}
 Endpoint::~Endpoint() = default;
 
 void Endpoint::listen(const crypto::KeyPair& host_static_keys) {
+  crypto::requireInitialized();
   responder_ = std::make_unique<HandshakeResponder>(host_static_keys,
                                                     [this](std::uint32_t id) { return idInUse(id); });
 }
@@ -57,6 +58,7 @@ ConnectionId Endpoint::freshConnId() const {
 }
 
 ConnectionId Endpoint::connect(const NetAddress& host, const crypto::Key32& host_static_public, std::uint64_t now_us) {
+  crypto::requireInitialized();
   const ConnectionId id = freshConnId();
   Pending p;
   p.host = host;
