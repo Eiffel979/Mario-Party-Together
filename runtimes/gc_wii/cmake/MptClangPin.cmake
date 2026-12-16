@@ -21,9 +21,15 @@ function(mpt_check_clang_pin compiler what)
     return()
   endif()
   set(_version "${CMAKE_MATCH_1}")
+  # The recipe's rule (recipe.cpp, parse_clang_version): on the "clang version" line, after
+  # "llvm-project" or "llvm-project.git", 7 to 40 lowercase hex characters ending the word. CMake's regex
+  # has no {7,40}, so the length is checked after the match; the greedy [0-9a-f]+ takes the whole run.
   set(_revision "")
-  if(_out MATCHES "llvm-project ([0-9a-f]+)")
-    set(_revision "${CMAKE_MATCH_1}")
+  if(_out MATCHES "clang version [0-9.]+[^\n]*llvm-project(\\.git)? ([0-9a-f]+)([^0-9a-zA-Z_]|$)")
+    string(LENGTH "${CMAKE_MATCH_2}" _len)
+    if(_len GREATER_EQUAL 7 AND _len LESS_EQUAL 40)
+      set(_revision "${CMAKE_MATCH_2}")
+    endif()
   endif()
   if(NOT _version STREQUAL MPT_CLANG_PIN_VERSION)
     message(WARNING "${what}: ${compiler} is clang ${_version}, but MP4 modules are built only with LLVM "

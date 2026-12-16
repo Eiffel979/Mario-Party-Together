@@ -84,6 +84,16 @@ TEST_CASE("clang --version output gives the upstream revision when there is one 
   REQUIRE(mpt::mp4::parse_clang_version(
       "clang version 22.1.3 (https://github.com/llvm/llvm-project e9846648)\nTarget: x86_64-pc-windows-msvc\n", short_hash));
   CHECK(short_hash.revision == "e9846648");
+  ToolchainInfo dot_git;
+  REQUIRE(mpt::mp4::parse_clang_version(
+      "clang version 22.1.3 (https://github.com/llvm/llvm-project.git e9846648fd6183ee6d8cbdb4502213fcf902a211)\n"
+      "Target: x86_64-unknown-linux-gnu\n",
+      dot_git));
+  CHECK(dot_git.revision == "e9846648fd6183ee6d8cbdb4502213fcf902a211");
+  ToolchainInfo too_short;
+  REQUIRE(mpt::mp4::parse_clang_version(
+      "clang version 22.1.3 (https://github.com/llvm/llvm-project e98466)\nTarget: x86_64-pc-windows-msvc\n", too_short));
+  CHECK(too_short.revision.empty());
   ToolchainInfo without;
   REQUIRE(mpt::mp4::parse_clang_version("clang version 22.1.3\nTarget: x86_64-pc-windows-msvc\n", without));
   CHECK(without.revision.empty());

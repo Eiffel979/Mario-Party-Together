@@ -289,9 +289,9 @@ bool parse_clang_version(const std::string& output, ToolchainInfo& info) {
   if (!std::regex_search(output, m, version)) return false;
   info.compiler = "clang";
   info.version = m[1].str();
-  // "clang version 22.1.3 (https://github.com/llvm/llvm-project <hash>)": the upstream revision, when
+  // "clang version 22.1.3 (https://github.com/llvm/llvm-project[.git] <hash>)": the upstream revision, when
   // the compiler prints one. Checked against the pin (P2-21); not part of the build key.
-  static const std::regex revision(R"(clang version [0-9.]+[^\n]*llvm-project ([0-9a-f]{7,40})\b)");
+  static const std::regex revision(R"(clang version [0-9.]+[^\n]*llvm-project(?:\.git)? ([0-9a-f]{7,40})\b)");
   std::smatch rm;
   info.revision = std::regex_search(output, rm, revision) ? rm[1].str() : std::string();
   if (!std::regex_search(output, m, target)) return false;
