@@ -96,19 +96,19 @@ TEST_CASE("the reader rejects truncation, bad flags and size limits") {
   MessageView m;
 
   SUBCASE("too short for the prefix") {
-    MessageStreamReader r(std::span(good).first(kDataPrefixSize - 1));
+    MessageStreamReader r{std::span(good).first(kDataPrefixSize - 1)};
     CHECK_FALSE(r.prefix());
     CHECK(r.next(m) == MessageStreamReader::Next::malformed);
   }
   SUBCASE("prefix only is an empty stream") {
-    MessageStreamReader r(std::span(good).first(kDataPrefixSize));
+    MessageStreamReader r{std::span(good).first(kDataPrefixSize)};
     CHECK(r.prefix());
     CHECK(r.next(m) == MessageStreamReader::Next::end);
   }
   SUBCASE("every truncation inside the message is malformed") {
     for (std::size_t n = kDataPrefixSize + 1; n < good.size(); ++n) {
       CAPTURE(n);
-      MessageStreamReader r(std::span(good).first(n));
+      MessageStreamReader r{std::span(good).first(n)};
       CHECK(r.next(m) == MessageStreamReader::Next::malformed);
       CHECK(r.next(m) == MessageStreamReader::Next::malformed);  // sticky
     }
