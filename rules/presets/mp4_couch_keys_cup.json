@@ -1,0 +1,21 @@
+{
+  "format": "mpt.ruleset",
+  "version": 1,
+  "name": "Couch Keys Cup",
+  "description": "Leaves out the minigames that need analog triggers or rapid button presses, so keyboard players are on equal footing. 15 turns, and everyone starts with 20 coins.",
+  "titles": ["mp4"],
+  "minigames": {
+    "exclude": {
+      "tags": ["rapid_press"],
+      "ids": [
+        "mp4.minigame.photo_finish",
+        "mp4.minigame.long_claw_of_the_law",
+        "mp4.minigame.mario_speedwagons",
+        "mp4.minigame.bowsers_bigger_blast",
+        "mp4.minigame.dungeon_duos"
+      ]
+    }
+  },
+  "length": { "turns": 15 },
+  "coins": { "starting": 20 }
+}

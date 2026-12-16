@@ -61,6 +61,7 @@ endfunction()
 
 find_package(SDL3 CONFIG REQUIRED)
 find_package(nlohmann_json CONFIG REQUIRED)
+find_package(nlohmann_json_schema_validator CONFIG REQUIRED)
 
 # asset-import first: core/ reads MPT_KNOWN_DUMPS_JSON from it.
 add_subdirectory(asset-import)
@@ -96,6 +97,10 @@ if(MPT_BUILD_MP4_GAME_MODULE AND NOT TARGET mp4_game AND NOT TARGET mpt_gc_wii_c
   message(FATAL_ERROR "MPT_BUILD_MP4_GAME_MODULE is ON, but runtimes/gc_wii was not built (no Clang toolchain; ADR 0008 §4). "
                       "Install Clang, or set MPT_GC_WII_CLANG_CXX / MPT_GC_WII_CLANG_C.")
 endif()
+
+# Rulesets (P2-40): schema, validator, resolver and presets. After the runtimes, so its tests can
+# cross-check its title data against an adapter catalog when one is built (mpt::mp4_adapter).
+add_subdirectory(rules)
 
 # Every runtime is added above, so the shell's title list is complete.
 mpt_generate_title_registration(mpt_shell)
