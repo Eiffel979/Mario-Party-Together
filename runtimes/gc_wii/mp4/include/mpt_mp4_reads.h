@@ -30,6 +30,19 @@ void* mpt_mp4_humem_find_block(int allocated, size_t min_size);
 void* mpt_mp4_humem_find_stack(void);
 /* For the perturbation test: GWSystem, a registered global the manifest hashes by name. */
 void* mpt_mp4_registered_global(size_t* size);
+#if defined(MPT_HUMEM_ASAN)
+/* AddressSanitizer builds only (issue #111): HuMem's redzones as a function of the heaps' block chains.
+ * Calls `range` in order with poison = 1 for every heap as a whole, then poison = 0 for each allocated
+ * block's data (its rounded size, as HuMemMemorySizeGet reports it), recursing into process heaps.
+ * Applied in that order, the ranges give what patch 0058's hooks maintain while the game runs: headers
+ * and free blocks poisoned, allocated data not. Reads headers only; call it with the heaps unpoisoned.
+ * Returns the number of broken block chains (each is skipped, so its heap stays poisoned). */
+typedef void (*MptMp4AsanRangeFn)(void* user, void* lo, size_t size, int poison);
+int mpt_mp4_humem_asan_layout(MptMp4AsanRangeFn range, void* user);
+/* HuMem heap `heap`'s range (HuMemHeapPtrGet, HuMemHeapSizeGet; NULL and 0 before HuMemInitAll), read
+ * without walking its blocks. Returns 0 for a heap index out of range. */
+int mpt_mp4_heap_extent(int heap, void** base, size_t* size);
+#endif
 /* For memory_use (ABI v1.4): HuMem heap `heap`'s size and its allocated bytes, headers included (0 and
  * 0 before HuMemInitAll). Returns 0 for a heap index out of range. Reads only. */
 int mpt_mp4_heap_use(int heap, size_t* size, size_t* used);

@@ -249,6 +249,54 @@ void* mpt_mp4_humem_find_block(int allocated, size_t min_size) {
   return NULL;
 }
 
+#if defined(MPT_HUMEM_ASAN)
+typedef struct {
+  MptMp4AsanRangeFn range;
+  void* user;
+  int depth;
+} HumemAsanCtx;
+
+static int humem_asan_block(struct mpt_humem_block* block, uint32_t offset, void* ctx) {
+  HumemAsanCtx* c = (HumemAsanCtx*)ctx;
+  (void)offset;
+  if (!block->flag) return 0;
+  unsigned char* data = block_data(block);
+  const size_t size = block_data_size(block);
+  c->range(c->user, data, size, 0);
+  if (c->depth == 0 && is_process_heap(data, size)) {
+    c->range(c->user, data, size, 1); /* HuMemHeapInit poisons a new heap whole (patch 0058) */
+    c->depth = 1;
+    const int r = humem_walk(data, size, humem_asan_block, c);
+    c->depth = 0;
+    if (r < 0) c->range(c->user, data, size, 1);
+  }
+  return 0;
+}
+
+int mpt_mp4_humem_asan_layout(MptMp4AsanRangeFn range, void* user) {
+  int broken = 0;
+  for (int heap = 0; heap < HEAP_MAX; ++heap) {
+    unsigned char* lo = (unsigned char*)HuMemHeapPtrGet((HeapID)heap);
+    const size_t size = HuMemHeapSizeGet((HeapID)heap);
+    if (lo == NULL || size < MPT_HUMEM_HEADER) continue;
+    range(user, lo, size, 1);
+    HumemAsanCtx ctx = {range, user, 0};
+    if (humem_walk(lo, size, humem_asan_block, &ctx) < 0) {
+      range(user, lo, size, 1);
+      ++broken;
+    }
+  }
+  return broken;
+}
+
+int mpt_mp4_heap_extent(int heap, void** base, size_t* size) {
+  if (heap < 0 || heap >= HEAP_MAX) return 0;
+  *base = HuMemHeapPtrGet((HeapID)heap);
+  *size = *base != NULL ? HuMemHeapSizeGet((HeapID)heap) : 0;
+  return 1;
+}
+#endif
+
 void* mpt_mp4_registered_global(size_t* size) {
   *size = sizeof GWSystem;
   return &GWSystem;
