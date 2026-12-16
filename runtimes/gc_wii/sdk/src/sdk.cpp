@@ -625,6 +625,11 @@ Result Sdk::create(const SdkConfig& config, MainFn main, void* arg, std::unique_
 
   I->arena = allocateArena(I->arena_size, config.arena_base);
   if (!I->arena) return Result::failure("could not reserve the SDK arena at the requested address");
+#if defined(MPT_GC_ASAN_ARENA)
+  // The arena is mapped at a fixed base, so it can still carry the shadow of an earlier game in this
+  // process (stack redzones of its coroutines): clear it with the bytes.
+  __asan_unpoison_memory_region(I->arena, I->arena_size);
+#endif
   std::memset(I->arena, 0, I->arena_size);  // fresh pages are zero; be explicit
   I->st = new (I->arena) SdkState{};
 
