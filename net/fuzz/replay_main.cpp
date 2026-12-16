@@ -57,7 +57,7 @@ std::vector<Bytes> seeds() {
   }
 
   DataPrefix prefix;
-  prefix.ack = 7;
+  prefix.ack = 2;  // a packet the fuzzed ReliableLink has sent
   prefix.ack_bits = 0xFFFF0000u;
   MessageStreamWriter w(prefix);
   const std::byte body[40] = {};

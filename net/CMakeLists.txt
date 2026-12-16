@@ -36,6 +36,7 @@ mpt_set_warnings(mpt_net_crypto)
 #                    data channel (ADR 0015 §1.2, §2.1).
 add_library(mpt_net_transport
   src/handshake.cpp
+  src/reliable.cpp
 )
 add_library(mpt::net_transport ALIAS mpt_net_transport)
 target_include_directories(mpt_net_transport PUBLIC include)
@@ -75,6 +76,7 @@ if(MPT_BUILD_TESTS)
   add_executable(mpt_net_transport_tests
     tests/main.cpp
     tests/test_handshake.cpp
+    tests/test_reliable.cpp
   )
   target_link_libraries(mpt_net_transport_tests PRIVATE mpt::net_transport mpt::net_sim doctest::doctest)
   mpt_set_warnings(mpt_net_transport_tests)
@@ -86,7 +88,7 @@ if(MPT_BUILD_TESTS)
     fuzz/fuzz_wire.cpp
     fuzz/replay_main.cpp
   )
-  target_link_libraries(mpt_net_fuzz_replay PRIVATE mpt::net_wire mpt::net_sim)
+  target_link_libraries(mpt_net_fuzz_replay PRIVATE mpt::net_transport mpt::net_sim)
   mpt_set_warnings(mpt_net_fuzz_replay)
   add_test(NAME net_fuzz_wire_replay COMMAND mpt_net_fuzz_replay)
 endif()
@@ -97,7 +99,7 @@ endif()
 option(MPT_NET_LIBFUZZER "Build the netplay wire parser as a libFuzzer target (clang)" OFF)
 if(MPT_NET_LIBFUZZER)
   add_executable(mpt_net_fuzz_wire fuzz/fuzz_wire.cpp)
-  target_link_libraries(mpt_net_fuzz_wire PRIVATE mpt::net_wire)
+  target_link_libraries(mpt_net_fuzz_wire PRIVATE mpt::net_transport)
   target_compile_options(mpt_net_fuzz_wire PRIVATE -fsanitize=fuzzer,address,undefined)
   target_link_options(mpt_net_fuzz_wire PRIVATE -fsanitize=fuzzer,address,undefined)
   mpt_set_warnings(mpt_net_fuzz_wire)

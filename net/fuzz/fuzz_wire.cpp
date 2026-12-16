@@ -1,5 +1,6 @@
 // Fuzz target for the netplay wire parser (ADR 0015 §2, P2-31): datagram classification and
-// parsing, the message stream inside a data packet, fragment reassembly and the replay window.
+// parsing, the message stream inside a data packet, fragment reassembly, the replay window, and
+// the reliable layer that consumes decrypted payloads.
 // Everything here runs on bytes from the network before or right after decryption, so it must
 // never crash, read out of bounds or grow without bound, whatever the input.
 //
@@ -13,6 +14,7 @@
 #include <span>
 #include <vector>
 
+#include "mpt/net/reliable.h"
 #include "mpt/net/wire/messages.h"
 #include "mpt/net/wire/packet.h"
 
@@ -85,6 +87,28 @@ void fuzzReplay(std::span<const std::byte> in) {
   }
 }
 
+// The input as decrypted payloads from a peer: whole, then its second half, then its first.
+void fuzzReliable(std::span<const std::byte> in) {
+  mpt::net::ReliableLink link(0);
+  // Let the link send a few packets first so acks for seqs 1..3 are legal.
+  const std::byte app[4] = {};
+  link.sendReliable(0x0201, app);
+  (void)link.flush(0, 1);
+  (void)link.flush(300'000, 2);
+  (void)link.flush(600'000, 3);
+  const std::span<const std::byte> parts[3] = {in, in.subspan(in.size() / 2), in.first(in.size() / 2)};
+  std::uint64_t now = 1'000'000;
+  for (std::uint64_t i = 0; i < 3; ++i) {
+    link.onPacket(i + 1, parts[i], now);
+    now += 20'000;
+    (void)link.flush(now, 4 + i);
+    for (const auto& d : link.takeDelivered()) require(d.body.size() <= mpt::net::ReliableLink::kMaxMessage);
+  }
+  link.update(now + 11'000'000);
+  require(link.closed());  // silent for over 10 s
+  require(link.queuedBytes() == 0);
+}
+
 }  // namespace
 
 extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size) {
@@ -94,5 +118,6 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
   // The same bytes as the inside of a data packet behind an outer header.
   if (size > kOuterHeaderSize) fuzzStream(in.subspan(kOuterHeaderSize), 0);
   fuzzReplay(in);
+  fuzzReliable(in);
   return 0;
 }
