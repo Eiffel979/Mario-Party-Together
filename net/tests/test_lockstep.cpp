@@ -102,6 +102,19 @@ TEST_CASE("malformed input blocks are refused") {
   auto extra = good;
   extra.push_back(std::byte{0});
   CHECK_FALSE(decodeBlock(extra));
+  // A full pad equal to the seat's pad in the frame before (it must be a repeat byte): the
+  // fuzz replay found the decoder accepting it while the encoder writes it 32 bytes shorter.
+  {
+    std::vector<std::byte> body;
+    encodeBlock(10, 0b0001, std::vector<Pads>{pads(1)}, body);  // frame 0, seat 0 in full
+    const std::vector<std::byte> seat0(body.begin() + static_cast<std::ptrdiff_t>(kBlockHeaderSize), body.end());
+    body[8] = std::byte{2};                                      // two frames
+    body.insert(body.end(), seat0.begin(), seat0.end());         // frame 1: marker 1 + the same pad
+    CHECK_FALSE(decodeBlock(body));
+    auto changed = body;
+    changed.back() ^= std::byte{1};  // the same layout with a pad that differs is fine
+    CHECK(decodeBlock(changed));
+  }
   // A range that would wrap past the last frame number.
   std::vector<std::byte> wrap;
   encodeBlock(UINT64_MAX - 1, 0b0001, std::vector<Pads>{pads(1), pads(2)}, wrap);

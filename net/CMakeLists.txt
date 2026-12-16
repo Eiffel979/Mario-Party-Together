@@ -122,7 +122,9 @@ if(MPT_BUILD_TESTS)
   )
   target_link_libraries(mpt_net_fuzz_replay PRIVATE mpt::net_lockstep mpt::net_sim)
   mpt_set_warnings(mpt_net_fuzz_replay)
-  add_test(NAME net_fuzz_wire_replay COMMAND mpt_net_fuzz_replay)
+  # fuzz/regressions holds inputs that once failed a check, replayed before the mutations.
+  add_test(NAME net_fuzz_wire_replay COMMAND mpt_net_fuzz_replay ${CMAKE_CURRENT_SOURCE_DIR}/fuzz/regressions)
+  set_tests_properties(net_fuzz_wire_replay PROPERTIES TIMEOUT 600)
 endif()
 
 # libFuzzer build of the wire fuzz target (clang only):

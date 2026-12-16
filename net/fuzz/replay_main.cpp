@@ -141,12 +141,40 @@ Bytes mutate(const Bytes& seed, mpt::net::sim::SimRng& rng) {
   return b;
 }
 
+// A .hex file (the checked-in regressions: text, so the compliance scan and reviewers can read
+// them) holds hex byte pairs separated by whitespace; lines starting with '#' are comments.
+Bytes fromHex(const Bytes& text) {
+  Bytes out;
+  int high = -1;
+  bool comment = false;
+  for (std::uint8_t c : text) {
+    if (c == '\n') comment = false;
+    if (comment) continue;
+    if (c == '#') {
+      comment = true;
+      continue;
+    }
+    int v = -1;
+    if (c >= '0' && c <= '9') v = c - '0';
+    if (c >= 'a' && c <= 'f') v = c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') v = c - 'A' + 10;
+    if (v < 0) continue;
+    if (high < 0) {
+      high = v;
+    } else {
+      out.push_back(static_cast<std::uint8_t>(high * 16 + v));
+      high = -1;
+    }
+  }
+  return out;
+}
+
 std::size_t replayPath(const std::filesystem::path& p) {
   std::size_t n = 0;
   auto one = [&](const std::filesystem::path& f) {
     std::ifstream in(f, std::ios::binary);
-    const Bytes b((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-    run(b);
+    const Bytes raw((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    run(f.extension() == ".hex" ? fromHex(raw) : raw);
     ++n;
   };
   if (std::filesystem::is_directory(p)) {

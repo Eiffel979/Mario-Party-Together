@@ -104,10 +104,14 @@ std::optional<InputBlock> decodeBlock(std::span<const std::byte> body) {
       const std::uint8_t marker = r.u8();
       if (marker == 1) {
         b.frames[f][s] = readPad(r);
+        // A full pad equal to the seat's pad in the frame before must be sent as a repeat (0).
+        // Refusing it keeps the encoding canonical: every block the decoder accepts re-encodes
+        // to the same bytes, so two peers never disagree about what a body means.
+        if (f > 0 && b.frames[f][s] == b.frames[f - 1][s]) return std::nullopt;
       } else if (marker == 0 && f > 0) {
         b.frames[f][s] = b.frames[f - 1][s];
       } else {
-        return std::nullopt;  // an unknown marker, or a delta in the first frame
+        return std::nullopt;  // an unknown marker, or a repeat in the first frame
       }
     }
   }
