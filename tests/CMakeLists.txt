@@ -408,3 +408,17 @@ if(Python3_FOUND)
   set_tests_properties(replay_check_agrees_with_scanner PROPERTIES
     ENVIRONMENT "MPT_REPLAY_CHECK=$<TARGET_FILE:mpt_replay_check>;MPT_REQUIRE_REPLAY_CHECK=1")
 endif()
+
+# The MP4 recipe's LLVM pin is written in two places (P2-21): the configure warning's
+# runtimes/gc_wii/cmake/MptClangPin.cmake and the recipe's kPinVersion/kPinRevision. Fails when they differ.
+# The selftest runs the comparison on synthetic file pairs.
+add_test(NAME mp4_clang_pin_in_sync
+  COMMAND ${CMAKE_COMMAND}
+          "-DPIN_CMAKE=${CMAKE_SOURCE_DIR}/runtimes/gc_wii/cmake/MptClangPin.cmake"
+          "-DRECIPE_CPP=${CMAKE_SOURCE_DIR}/runtimes/gc_wii/mp4/recipe/src/recipe.cpp"
+          -P "${CMAKE_CURRENT_SOURCE_DIR}/support/check_clang_pin_sync.cmake")
+set_tests_properties(mp4_clang_pin_in_sync PROPERTIES PASS_REGULAR_EXPRESSION "The MP4 LLVM pin agrees")
+add_test(NAME mp4_clang_pin_in_sync_selftest
+  COMMAND ${CMAKE_COMMAND} -DSELFTEST=ON "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/clang_pin_sync_selftest"
+          -P "${CMAKE_CURRENT_SOURCE_DIR}/support/check_clang_pin_sync.cmake")
+set_tests_properties(mp4_clang_pin_in_sync_selftest PROPERTIES PASS_REGULAR_EXPRESSION "all cases as expected")
