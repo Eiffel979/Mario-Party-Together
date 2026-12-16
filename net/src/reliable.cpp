@@ -420,8 +420,9 @@ void ReliableLink::onPacket(std::uint64_t seq, std::span<const std::byte> plaint
   if (seq > recv_highest_) {
     const std::uint64_t shift = seq - recv_highest_;
     if (recv_highest_ == 0 || shift > 32) {
+      // Bit i stands for ack - 1 - i, so 32 bits reach back to ack - 32: an old highest further
+      // back than that cannot be acknowledged here (its packet's resend will be).
       recv_bits_ = 0;
-      if (recv_highest_ != 0 && shift == 33) recv_bits_ = 1u << 31;
     } else {
       recv_bits_ = shift == 32 ? 0 : recv_bits_ << shift;
       recv_bits_ |= 1u << (shift - 1);

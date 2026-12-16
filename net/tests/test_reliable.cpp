@@ -353,3 +353,67 @@ TEST_CASE("two links exchange messages over the bad network profile") {
   CHECK_FALSE(a.link.closed());
   CHECK_FALSE(b.link.closed());
 }
+
+TEST_CASE("ack bits reach back exactly 32 packets (qa B1)") {
+  // The sender has sent 34 packets so the acks are legal; only 1 and 34 arrive.
+  ReliableLink sender(0);
+  for (std::uint64_t seq = 1; seq <= 34; ++seq) {
+    REQUIRE(sender.sendReliable(kAppType, numbered(static_cast<std::uint32_t>(seq))));
+    (void)sender.flush(seq * kMs, seq);
+  }
+  auto ackOf = [](ReliableLink& link, std::uint64_t now, std::uint64_t seq) {
+    auto out = link.flush(now, seq);
+    REQUIRE_FALSE(out.empty());
+    wire::ByteReader r(out[0]);
+    wire::DataPrefix p;
+    p.ack = r.u64();
+    p.ack_bits = r.u32();
+    return p;
+  };
+  SUBCASE("1 then 34: packet 1 is 33 back and cannot be acknowledged") {
+    ReliableLink link(0);
+    link.onPacket(1, craft(0, {}), 0);
+    link.onPacket(34, craft(0, {}), 0);
+    const auto p = ackOf(link, 1 * kMs, 1);
+    CHECK(p.ack == 34);
+    CHECK(p.ack_bits == 0);
+  }
+  SUBCASE("2 then 34: packet 2 is 32 back, bit 31") {
+    ReliableLink link(0);
+    link.onPacket(2, craft(0, {}), 0);
+    link.onPacket(34, craft(0, {}), 0);
+    const auto p = ackOf(link, 1 * kMs, 1);
+    CHECK(p.ack == 34);
+    CHECK(p.ack_bits == 0x80000000u);
+  }
+}
+
+TEST_CASE("a stream that loses 32 packets in a row recovers once the loss stops (qa B1)") {
+  Side a(0), b(0);
+  pump(a, b, 0);  // packet 1: the first ping, delivered
+  // Full-size messages: one per packet, so message i travels in packet i + 2.
+  const std::size_t size = ReliableLink::maxReliableBody();
+  for (std::uint32_t i = 0; i < 34; ++i) REQUIRE(a.link.sendReliable(kAppType, numbered(i, size)));
+  std::uint64_t now = 0;
+  while (a.next_seq <= 35) {
+    for (auto& payload : a.link.flush(now, a.next_seq)) {
+      const std::uint64_t seq = a.next_seq++;
+      if (seq == 2 || seq == 35) b.link.onPacket(seq, payload, now);  // 3..34 are lost
+    }
+  }
+  b.collect();
+  REQUIRE(b.got.size() == 1);  // message 0; message 33 waits for 1..32
+  // b acknowledges what it has. Packet 2 is 33 back and cannot be acknowledged yet; before the
+  // fix, bit 31 claimed packet 3 (35 - 32), so message 1 was never resent and the stream stalled.
+  pump(b, a, now);
+  CHECK(a.link.reliableInFlight() == 34);
+  // Now the loss stops: everything arrives, in order, exactly once.
+  for (int round = 0; round < 400 && (b.got.size() < 34 || a.link.reliableInFlight() > 0); ++round) {
+    now += 16 * kMs;
+    pump(a, b, now);
+    pump(b, a, now);
+  }
+  REQUIRE(b.got.size() == 34);
+  for (std::uint32_t i = 0; i < 34; ++i) CHECK(b.got[i].body == numbered(i, size));
+  CHECK(a.link.reliableInFlight() == 0);
+}
