@@ -70,7 +70,7 @@ jobs:
         run: |
           sudo apt-get update
           # llvm: unversioned llvm-nm, llvm-objcopy and llvm-ar for the MP4 REL tools and link checks.
-          sudo apt-get install -y clang llvm lld ninja-build pkg-config autoconf automake libtool python3 \
+          sudo apt-get install -y clang llvm lld ninja-build pkg-config autoconf autoconf-archive automake libtool python3 \
             libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev \
             libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev wayland-protocols \
             libegl1-mesa-dev libgl1-mesa-dev libdrm-dev libgbm-dev \
