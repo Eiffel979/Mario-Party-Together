@@ -17,6 +17,7 @@ mpt_set_warnings(mpt_net_sim)
 add_library(mpt_net_wire
   src/wire/messages.cpp
   src/wire/packet.cpp
+  src/wire/stun.cpp
 )
 add_library(mpt::net_wire ALIAS mpt_net_wire)
 target_include_directories(mpt_net_wire PUBLIC include)
@@ -80,6 +81,7 @@ if(MPT_BUILD_TESTS)
     tests/test_wire_packet.cpp
     tests/test_wire_messages.cpp
   )
+    tests/test_stun_codec.cpp
   target_link_libraries(mpt_net_wire_tests PRIVATE mpt::net_wire doctest::doctest)
   mpt_set_warnings(mpt_net_wire_tests)
   add_test(NAME net_wire COMMAND mpt_net_wire_tests)
