@@ -151,8 +151,9 @@ class PeerDriver {
 
   SessionState state() const { return state_; }
   PauseCause pauseCause() const { return pause_cause_; }
-  // The seat named by the last Pause{peer_lost}, for "Player n left" (seat labels only, R15-14).
-  std::optional<std::uint8_t> pausedSeat() const { return paused_seat_; }
+  // Seats named by every Pause{peer_lost} so far, as a mask, for "Player n left" (seat labels
+  // only, R15-14).
+  std::uint8_t lostSeats() const { return lost_seats_; }
   EndReason endReason() const { return end_reason_; }
   std::optional<FrameHash> desync() const { return desync_; }
   const DriverStats& stats() const { return stats_; }
@@ -181,7 +182,7 @@ class PeerDriver {
   SessionState state_ = SessionState::running;
   PauseCause pause_cause_ = PauseCause::none;
   std::uint64_t pause_frame_ = 0;  // while paused: the first frame not to step
-  std::optional<std::uint8_t> paused_seat_;
+  std::uint8_t lost_seats_ = 0;
   bool leaving_ = false;  // Leave sent; close once it is acknowledged
   EndReason end_reason_ = EndReason::none;
   std::optional<FrameHash> desync_;

@@ -157,7 +157,7 @@ std::vector<std::byte> encodePause(const Pause& v) {
   std::vector<std::byte> out;
   ByteWriter w(out, 10);
   w.u8(static_cast<std::uint8_t>(v.reason));
-  w.u8(v.seat);
+  w.u8(v.seat_mask);
   w.u64(v.frame);
   return out;
 }
@@ -167,9 +167,9 @@ std::optional<Pause> decodePause(std::span<const std::byte> body) {
   ByteReader r(body);
   const std::uint8_t reason = r.u8();
   Pause v;
-  v.seat = r.u8();
+  v.seat_mask = r.u8();
   v.frame = r.u64();
-  if (reason != static_cast<std::uint8_t>(PauseReason::peer_lost) || v.seat >= kMaxPlayers) return std::nullopt;
+  if (reason != static_cast<std::uint8_t>(PauseReason::peer_lost) || !maskValid(v.seat_mask)) return std::nullopt;
   v.reason = static_cast<PauseReason>(reason);
   return v;
 }

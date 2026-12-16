@@ -9,7 +9,7 @@
 //   0x0204 HostCheckpoint  host -> peer, reliable     {frame u64, hash u64}
 //   0x0205 Desync          host -> peer, reliable     {frame u64, host_hash u64}
 //   0x0206 SetInputDelay   host -> peer, reliable     {new_delay u8, effective_frame u64}
-//   0x0207 Pause           host -> peer, reliable     {reason u8, seat u8, frame u64}
+//   0x0207 Pause           host -> peer, reliable     {reason u8, seat_mask u8, frame u64}
 //   0x0208 End             host -> peer, reliable     {reason u8, frame u64}
 //   0x0209 Leave           peer -> host, reliable     empty: a clean leave (§3.6)
 //
@@ -88,7 +88,7 @@ std::optional<SetInputDelay> decodeSetInputDelay(std::span<const std::byte> body
 
 // Values on the wire; anything else is malformed.
 enum class PauseReason : std::uint8_t {
-  peer_lost = 1,  // nothing for 10 s, or a clean Leave (§3.6); `seat` is the peer's first seat
+  peer_lost = 1,  // nothing for 10 s, a clean Leave or a protocol break (§3.6)
 };
 enum class EndWireReason : std::uint8_t {
   host_ended = 1,  // the host ended the session (from a pause, or at any time)
@@ -98,7 +98,7 @@ enum class EndWireReason : std::uint8_t {
 
 struct Pause {
   PauseReason reason = PauseReason::peer_lost;
-  std::uint8_t seat = 0;  // below kMaxPlayers
+  std::uint8_t seat_mask = 0;  // every seat of the lost peer; not 0, bits below kMaxPlayers only
   std::uint64_t frame = 0;
 };
 std::vector<std::byte> encodePause(const Pause& v);

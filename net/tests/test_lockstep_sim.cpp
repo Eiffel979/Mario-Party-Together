@@ -92,6 +92,7 @@ struct PartyOptions {
   std::size_t peer_count = 3;
   std::optional<std::pair<std::size_t, std::uint64_t>> diverge;  // peer index, first diverging frame
   std::optional<std::uint64_t> host_halts_at;
+  bool peer1_holds_seat3 = false;  // peer 1 plays seats 1 and 3 (needs peer_count <= 2)
 };
 
 struct Party {
@@ -118,6 +119,7 @@ struct Party {
     for (std::size_t i = 0; i < kMaxPlayers - 1; ++i) {
       seats[i + 1] = i < peer_count ? Seat{SeatKind::human, static_cast<PeerId>(i + 1)} : Seat{SeatKind::cpu, kHostPeer};
     }
+    if (options.peer1_holds_seat3) seats[3] = Seat{SeatKind::human, PeerId{1}};
 
     // Connect every peer to the host over the real handshake.
     const auto keys = crypto::generateKeyPair();
@@ -146,7 +148,11 @@ struct Party {
       const std::size_t seat = i + 1;
       peer_drivers.push_back(std::make_unique<PeerDriver>(peers[i]->endpoint, peer_conn[i], seats,
                                                           static_cast<PeerId>(i + 1), delay, peers[i]->stepper(),
-                                                          [seat](std::uint64_t t) { return changingPads(t, seat); }));
+                                                          [seat, two = options.peer1_holds_seat3](std::uint64_t t) {
+                                                            Pads p = changingPads(t, seat);
+                                                            if (seat == 1 && two) p[3] = changingPads(t + 7, 3)[3];
+                                                            return p;
+                                                          }));
     }
   }
 
@@ -295,8 +301,7 @@ TEST_CASE("net_sim_fake: a lost peer pauses everyone at one frame, and the host 
     const auto& d = *party.peer_drivers[i];
     CHECK(d.state() == SessionState::paused);
     CHECK(d.pauseCause() == PauseCause::peer_lost);
-    REQUIRE(d.pausedSeat());
-    CHECK(*d.pausedSeat() == 1);
+    CHECK(d.lostSeats() == 0b0010);
     CHECK(d.trail() == host_trail);
   }
   const auto frames = host_trail.size();
@@ -326,8 +331,7 @@ TEST_CASE("net_sim_fake o2: a peer that leaves cleanly is dropped at once, not a
   party.ticks(60);
   for (std::size_t i = 0; i < 2; ++i) {
     CHECK(party.peer_drivers[i]->state() == SessionState::paused);
-    REQUIRE(party.peer_drivers[i]->pausedSeat());
-    CHECK(*party.peer_drivers[i]->pausedSeat() == 3);
+    CHECK(party.peer_drivers[i]->lostSeats() == 0b1000);
     CHECK(party.peer_drivers[i]->trail() == party.host_driver->trail());
   }
 }
@@ -372,4 +376,23 @@ TEST_CASE("net_sim_fake: a host whose title halts ends every peer's session with
     CHECK(d->endReason() == EndReason::halted);
     CHECK(d->trail().size() <= 200);
   }
+}
+
+TEST_CASE("net_sim_fake: losing a peer that holds two seats names both in Pause") {
+  PartyOptions opts;
+  opts.peer_count = 2;
+  opts.peer1_holds_seat3 = true;
+  Party party(23, "lan", 2, opts);
+  party.runFrames(180);
+  REQUIRE(party.host_driver->state() == SessionState::running);
+  CHECK(party.peer_drivers[1]->trail() == std::vector<std::uint64_t>(party.host_driver->trail().begin(),
+                                                                      party.host_driver->trail().begin() +
+                                                                          static_cast<std::ptrdiff_t>(party.peer_drivers[1]->trail().size())));
+  party.peer_drivers[0]->leave();
+  party.ticks(60);
+  REQUIRE(party.host_driver->state() == SessionState::paused);
+  CHECK(party.host_driver->lostSeats() == 0b1010);
+  CHECK(party.peer_drivers[1]->state() == SessionState::paused);
+  CHECK(party.peer_drivers[1]->lostSeats() == 0b1010);
+  CHECK(party.peer_drivers[1]->trail() == party.host_driver->trail());
 }

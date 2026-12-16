@@ -135,16 +135,19 @@ TEST_CASE("small lockstep messages round-trip and refuse wrong sizes") {
 }
 
 TEST_CASE("pause and end round-trip and refuse unknown reasons, seats and sizes") {
-  const auto p = decodePause(encodePause(Pause{PauseReason::peer_lost, 3, 12345}));
+  const auto p = decodePause(encodePause(Pause{PauseReason::peer_lost, 0b1010, 12345}));
   REQUIRE(p);
-  CHECK(p->seat == 3);
+  CHECK(p->seat_mask == 0b1010);  // one peer may hold two seats
   CHECK(p->frame == 12345);
-  auto bad = encodePause(Pause{PauseReason::peer_lost, 0, 1});
+  auto bad = encodePause(Pause{PauseReason::peer_lost, 0b0001, 1});
   bad[0] = std::byte{2};  // an unknown reason
   CHECK_FALSE(decodePause(bad));
-  bad = encodePause(Pause{PauseReason::peer_lost, 0, 1});
-  bad[1] = std::byte{kMaxPlayers};  // a seat past the table
+  bad = encodePause(Pause{PauseReason::peer_lost, 0b0001, 1});
+  bad[1] = std::byte{0};  // no seat
   CHECK_FALSE(decodePause(bad));
+  bad[1] = std::byte{1u << kMaxPlayers};  // a seat past the table
+  CHECK_FALSE(decodePause(bad));
+  bad[1] = std::byte{1};
   bad.push_back(std::byte{0});
   CHECK_FALSE(decodePause(bad));
 

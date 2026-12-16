@@ -1,7 +1,6 @@
 #include "mpt/net/lockstep/session.h"
 
 #include <algorithm>
-#include <bit>
 #include <utility>
 
 namespace mpt::net::lockstep {
@@ -66,14 +65,15 @@ void HostDriver::losePeer(PeerId peer, std::optional<CloseReason> close) {
   senders_.erase(peer);
   const std::uint8_t mask = seatMaskOf(seats_, peer);
   lost_seats_ = static_cast<std::uint8_t>(lost_seats_ | mask);
-  if (state_ == SessionState::ended) return;
+  // A peer with no seat holds no frame back, so losing it pauses nothing.
+  if (state_ == SessionState::ended || mask == 0) return;
   // A desync pause stays a desync pause; the others still learn which seat left.
   if (state_ == SessionState::running) {
     state_ = SessionState::paused;
     pause_cause_ = PauseCause::peer_lost;
   }
   Pause p;
-  p.seat = mask == 0 ? std::uint8_t{0} : static_cast<std::uint8_t>(std::countr_zero(mask));
+  p.seat_mask = mask;
   p.frame = core_.nextFrame();
   broadcastReliable(MsgType::pause, encodePause(p));
 }
@@ -258,7 +258,7 @@ void PeerDriver::handle(const EndpointEvent& e) {
       const auto p = decodePause(m.body);
       // The host stops confirming at `frame`, so this peer cannot have stepped past it.
       if (!p || p->frame < core_.nextFrame()) return malformed();
-      paused_seat_ = p->seat;
+      lost_seats_ = static_cast<std::uint8_t>(lost_seats_ | p->seat_mask);
       pauseAt(PauseCause::peer_lost, p->frame);
       return;
     }
