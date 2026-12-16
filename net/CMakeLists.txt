@@ -43,10 +43,12 @@ add_library(mpt_net_transport
   src/rate_limit.cpp
   src/stun_client.cpp
   src/candidates.cpp
+  src/resolver.cpp
 )
 add_library(mpt::net_transport ALIAS mpt_net_transport)
 target_include_directories(mpt_net_transport PUBLIC include)
-target_link_libraries(mpt_net_transport PUBLIC mpt::net_wire mpt::net_crypto mpt::net_sim)
+find_package(Threads REQUIRED)  # the resolver's worker thread
+target_link_libraries(mpt_net_transport PUBLIC mpt::net_wire mpt::net_crypto mpt::net_sim PRIVATE Threads::Threads)
 if(WIN32)
   target_link_libraries(mpt_net_transport PRIVATE ws2_32)
 endif()
@@ -105,6 +107,7 @@ if(MPT_BUILD_TESTS)
     tests/test_rate_limit.cpp
     tests/test_stun_client.cpp
     tests/test_candidates.cpp
+    tests/test_resolver.cpp
   )
   target_link_libraries(mpt_net_transport_tests PRIVATE mpt::net_transport mpt::net_sim doctest::doctest)
   mpt_set_warnings(mpt_net_transport_tests)
