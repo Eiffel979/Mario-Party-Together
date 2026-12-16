@@ -1845,3 +1845,70 @@ Open MP4 issues at Phase 1 exit. Only #111 gates anything: it is a Phase 2 entry
 - [#114](https://github.com/Eiffel979/Mario-Party-Together/issues/114): the shader cache is rebuilt after every module build, and the first use of a pipeline hitches. Non-blocking (ruling E7-WARM).
 - [#115](https://github.com/Eiffel979/Mario-Party-Together/issues/115): worktree builds don't protect the main checkout (`MPT_REPO_ROOT`). Non-blocking.
 - [#137](https://github.com/Eiffel979/Mario-Party-Together/issues/137): follow-ups from #134 (Dawn teardown order, supervisor tests, paths in crash reports). Non-blocking.
+
+## 27. Spike S-P1: numbers for ADR 0014 (2026-12-13 to 12-15)
+
+Phase 2 item S-P1 (`docs/phases/phase-2.md` §5), local only. `main` at `7b71fe7`, a RelWithDebInfo clang-cl host build with the null GX backend, Windows 11, the machine of the Phase 1 runs. Every run is `mpt_dump_lane` in its own process. The experiment code (the audit below, a fixed-cookie module, a switch that prints every checkpoint of a `--party` run) stayed in a local worktree and is not committed. Nothing in it ships.
+
+### 27.1 Re-simulation from frame 0 (point 1)
+
+The seed 1 party on the autopilot: 233,820 frames, 20 turns, 23 minigames. That is 3,897 s (65 min) at 60 frames/s on the console. Machine: AMD Ryzen 5 3600 (6 cores), 16 GB. One thread, null backend, no audio output, nothing else running. Wall time is measured around the whole process.
+
+| Run | Wall time | Frames/s (whole process) | Notes |
+|---|---|---|---|
+| Boot only: start, identify the dump, check the module, boot, 10 frames, exit | 21.1 s | — | the fixed cost of every run below |
+| `--verify-replay R1`: the whole party from frame 0 from the recorded inputs, with `stateHash()` checked at all 3,897 checkpoints | **388.4 s** | 602 | PASS, 233,820 of 233,820 frames, last hash `695a1cd52febdda6` (the §25.5 reference) |
+| `--party --every 60 --replay R1`: the same party, recorded | 421.6 s | 555 | 3,897 hashes at 7.5 ms each = 29 s; the autopilot and the recorder cost the rest |
+| `--party --every 1000`: the same party, 234 hashes | 373.6 s | 626 | stepping alone, after the fixed cost: about 350 s, **about 665 frames/s, 11 times real time** |
+
+- **Rejoin or recovery by re-simulation from frame 0** costs about 21 s plus 1.5 ms per frame to replay: about 3.3 min at mid-party (frame 117,000) and 6.2 min at the end of the party. A peer catching up has to step those frames while the others wait, or while they keep playing and the peer chases them at 11 times real time. Checking the hash at every 60th frame adds about 8 % (29 s of `stateHash()`).
+- **Re-simulation from a checkpoint state instead of frame 0** has to move the state first: 22.7 MB with zstd -3 (§27.3).
+- `saveState` takes 0.2 to 1.1 s and `loadState` 15 to 30 ms in these runs.
+
+### 27.2 A fresh-process load with a fixed module guard value (point 2, candidate (i))
+
+- **The experiment module.** One extra source file defines `__security_cookie` (and `__security_cookie_complement`, so vcruntime's `gs_cookie.obj` stays out of the link) as a constant that is not the CRT default. Neither the Windows loader nor `__security_init_cookie` replaces a non-default cookie, so the module ran with the build constant: the lane read it back through the load config directory in every run. That is all candidate (i) needs on Windows. Nothing else changed, and `/GS` stays on.
+- **The run.** Process A plays the seed 1 party with the autopilot, saves the state before frame N with `--party-save-at` and plays on to N + 5,000. Process B boots, loads that file with `--party-resume` and plays to N + 5,000. Checkpoints every 100 frames.
+
+  | Module | Saved before frame | Live guard words in the state | Process B |
+  |---|---|---|---|
+  | Stock (cookie made per load) | 120,000 | 6 | Fails fast after the resume: 0xC0000409, `__report_gsfailure`, a /GS check of a frame made under the other cookie (the M4-03 failure) |
+  | Fixed cookie | 120,000 | 6 | 50 of 50 checkpoints equal to A's, frame 125,000 `ae593c84bc7b4176` |
+  | Fixed cookie | 60,000 | 3 | 50 of 50 checkpoints equal to A's, frame 65,000 `a014fbca5b0ca59e` |
+
+- **How the comparison was checked.** A first try compared nothing: `--party` prints a checkpoint line only every 100 intervals (every 10,000 frames at `--every 100`), so a 5,000-frame window had no line to compare and an empty diff looked like a match. The runs above use the experiment switch that prints every checkpoint. The comparison counts the lines on each side (50 and 50, frames N + 100 to N + 5,000) before it diffs them, and the hashes change along the trail.
+- **What it does not show.** Linux: the module has not run there (M4-U2), and Linux needs the other half of candidate (i), a module that reads its guard from its own global instead of the thread pointer. Cost: with a constant cookie, `/GS` still catches accidental overruns, but the value is public.
+
+### 27.3 Save state size (point 3)
+
+The state is 148,974,577 bytes at any frame (format 4; the arena, the registered globals and the virtual hardware state, §11). About a quarter of it is non-zero. Compressed on this machine (one thread, zstd 1.5.7 through Git for Windows' `libzstd.dll`, zlib and xz from Python):
+
+| State | non-zero bytes | zstd -1 | zstd -3 | zstd -9 | zstd -19 | zlib -6 | xz -6 |
+|---|---|---|---|---|---|---|---|
+| seed 1, frame 120,000 (board) | 36,878,784 | 25,354,744 (17.0 %), 128 ms | 22,683,842 (15.2 %), 271 ms | 22,066,521 (14.8 %), 1.1 s | 20,976,311 (14.1 %), 15.6 s | 26,433,119 (17.7 %), 2.8 s | 19,786,524 (13.3 %), 28 s |
+| seed 1, frame 233,000 (end of the party) | 37,295,643 | 25,311,067 (17.0 %), 377 ms | 23,052,196 (15.5 %), 514 ms | 22,534,250 (15.1 %), 2.9 s | 21,425,241 (14.4 %), 24 s | 26,482,057 (17.8 %), 8.6 s | 20,249,276 (13.6 %), 30 s |
+
+zstd decompresses either in 66 to 123 ms at levels 1 to 9. At level 3, about 22.7 to 23.1 MB has to cross the link: about 18 s at 10 Mbit/s upload, 6 s at 30 Mbit/s. In the lane, `saveState` takes 0.2 to 1.1 s and `loadState` 15 to 30 ms.
+
+### 27.4 Per-process values in suspended frames and saved registers (point 5 of the amendment)
+
+Two methods, on the stock module:
+
+- **An audit at 24 frames of the seed 1 party** (every 10,000 frames, 5,000 to 230,000). It walks every suspended stack: the HuPrc coroutine stacks (found by their libco record) and the SDK thread stacks (from `SdkState` at the arena base). For the live part, from the saved stack pointer to the top, it classifies every word, the 272-byte switch frame (xmm6 to xmm15, MXCSR and x87 control word, the four TIB words, the eight callee-saved registers, the return address) and the frames above it. Classes: arena, game module, /GS guard (the word XOR the module's cookie is within 64 KiB of the word's address), host image (which DLL), host stack, other host memory, or plain data. 5 to 87 stacks per frame (15.5 on average), 9.4 KB of live stack on average.
+- **A two-process diff.** Two processes, each saved at frame 120,000 of the same run. The state files differ in 256 words of 8 bytes, every one of them in a stack. The system DLLs sat at different bases in the two processes (a reboot came between them), so the diff also shows values that last until reboot.
+
+Results:
+
+| Where | Per-process values found |
+|---|---|
+| Saved registers (every switch frame, 24 frames) | **None.** Every callee-saved register, return address and TIB word is an arena or module value or plain data. |
+| Live frames of game code | **/GS guard words** of the module only, 3 to 8 per frame in the audit (4.5 on average). One of them is the cookie XOR a small offset, not XOR its own address. The audit's guard test missed that one; the diff found it. **One other value:** in `omWatchOverlayProc`'s process, a host file-mapping address (64 KiB aligned) sits in the 32-byte home area of its call into the switch, a slot that the callee owns and that an earlier callee spilled into. No code was seen to read it after a resume. It was there at all 24 frames and differs in every process. |
+| Live frames of code we do not build | **None.** No live word in any suspended stack, at any of the 24 frames, points into `ucrtbase`, `KERNELBASE`, `ntdll`, `MSVCP140` or the host executable. So no switch happened under a C library frame at those frames. The switch sites are `co_switch` and the SDK's call boundary, both reached from game code. |
+| Dead stack below the saved stack pointer | **Many.** 248 of the 256 differing words. Return addresses into `ucrtbase.dll`, `KERNELBASE.dll`, `ntdll.dll` and `MSVCP140.dll`, host heap pointers, and guard words under the module's cookie and under another image's cookie. Left there by CRT and Windows calls (formatting, memory, I/O) that ran on the arena stacks and returned. Summed over the 24 audits: 2,917 `ucrtbase` words, 449 `KERNELBASE`, 37 `ntdll`, 13 `MSVCP140`, 868 host heap and 2,163 guard words. |
+| The rest of the arena and the module's game sections | No difference between the two processes. The audit's range test reports some words in host ranges (one word in `.mpxb` and about one in the arena per frame), but they are equal across the two processes, so they are data: for example `0x7ff4ffffc4f7`, a NaN that falls into the reserved CFG range. |
+
+What this means for ADR 0014:
+
+- **A fixed cookie covers every per-process value that a resumed game reads.** The fresh-process runs of 27.2 agree: with the home-area pointer and the dead stack carried over from another process, both trails matched for 5,000 frames. That is evidence, not proof, that nothing reads them.
+- **A raw state leaks the sender's host layout.** The dead stack carries the sending process's `ucrtbase`, `KERNELBASE` and `ntdll` bases, valid until reboot, plus host heap addresses and guard values under the cookies of other images. Sending a raw state to a peer discloses them, whatever is decided about trust in the receiving direction. Scrubbing every stack below its saved stack pointer at save time (as `co_delete` already does for a freed stack) and zeroing the home area of the switch call would remove all of it. That leaves only the guard words, and with candidate (i) those are build constants.
+- **The audit samples frames; it does not prove anything for all frames.** A switch under a CRT frame that calls back into game code (qsort with a game comparator, for example) would put a CRT guard and return address into a live frame. None was seen. A rule that no SDK call boundary and no `co_switch` runs inside such a callback would make it a guarantee.
