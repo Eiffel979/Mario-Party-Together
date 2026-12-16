@@ -48,6 +48,18 @@ if(WIN32)
 endif()
 mpt_set_warnings(mpt_net_transport)
 
+# mpt_net_lockstep  input exchange, confirmation, checkpoints and delay changes over the
+#                   transport, driving a Session or a bare runtime (ADR 0015 §3.3-3.5, P2-33).
+add_library(mpt_net_lockstep
+  src/lockstep/core.cpp
+  src/lockstep/input_sender.cpp
+  src/lockstep/messages.cpp
+)
+add_library(mpt::net_lockstep ALIAS mpt_net_lockstep)
+target_include_directories(mpt_net_lockstep PUBLIC include)
+target_link_libraries(mpt_net_lockstep PUBLIC mpt::net_transport mpt::core)
+mpt_set_warnings(mpt_net_lockstep)
+
 if(MPT_BUILD_TESTS)
   find_package(doctest CONFIG REQUIRED)
   enable_testing()
@@ -88,6 +100,14 @@ if(MPT_BUILD_TESTS)
   target_link_libraries(mpt_net_transport_tests PRIVATE mpt::net_transport mpt::net_sim doctest::doctest)
   mpt_set_warnings(mpt_net_transport_tests)
   add_test(NAME net_transport COMMAND mpt_net_transport_tests)
+
+  add_executable(mpt_net_lockstep_tests
+    tests/main.cpp
+    tests/test_lockstep.cpp
+  )
+  target_link_libraries(mpt_net_lockstep_tests PRIVATE mpt::net_lockstep doctest::doctest)
+  mpt_set_warnings(mpt_net_lockstep_tests)
+  add_test(NAME net_lockstep COMMAND mpt_net_lockstep_tests --test-case-exclude=net_sim_fake*)
 
   # The wire fuzz target replayed over seeded mutations: runs everywhere as a plain test. qa
   # runs the libFuzzer build in CI (P2-73).
