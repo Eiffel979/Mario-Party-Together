@@ -10,7 +10,9 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
+#include <source_location>
 #include <span>
 #include <vector>
 
@@ -20,13 +22,30 @@
 #include "mpt/net/wire/messages.h"
 #include "mpt/net/wire/packet.h"
 
+// Set by mpt_net_fuzz_replay to the index of the mutation being run (UINT64_MAX for seeds and
+// corpus files), so a failed check names the case that broke it.
+std::uint64_t g_mpt_fuzz_case = UINT64_MAX;
+
 namespace {
 
 using namespace mpt::net::wire;
 
-[[noreturn]] void violated() { std::abort(); }
-void require(bool ok) {
-  if (!ok) violated();
+std::span<const std::uint8_t> g_input;  // the input being run, printed when a check fails
+
+[[noreturn]] void violated(const std::source_location& where) {
+  std::fprintf(stderr, "fuzz check failed: %s:%u in %s\n", where.file_name(), static_cast<unsigned>(where.line()),
+               where.function_name());
+  if (g_mpt_fuzz_case != UINT64_MAX) {
+    std::fprintf(stderr, "mutation index: %llu\n", static_cast<unsigned long long>(g_mpt_fuzz_case));
+  }
+  std::fprintf(stderr, "input (%zu bytes):", g_input.size());
+  for (std::size_t i = 0; i < g_input.size(); ++i) std::fprintf(stderr, "%s%02x", i % 32 == 0 ? "\n  " : " ", g_input[i]);
+  std::fprintf(stderr, "\n");
+  std::fflush(stderr);
+  std::abort();
+}
+void require(bool ok, const std::source_location where = std::source_location::current()) {
+  if (!ok) violated(where);
 }
 
 void fuzzDatagram(std::span<const std::byte> in) {
@@ -136,6 +155,7 @@ void fuzzLockstep(std::span<const std::byte> in) {
 }  // namespace
 
 extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size) {
+  g_input = std::span(data, size);
   const std::span<const std::byte> in(reinterpret_cast<const std::byte*>(data), size);
   fuzzDatagram(in);
   fuzzStream(in, size);

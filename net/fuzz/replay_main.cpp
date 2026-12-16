@@ -15,12 +15,17 @@
 #include <string>
 #include <vector>
 
+#if defined(_WIN32)
+#include <crtdbg.h>
+#endif
+
 #include "mpt/net/lockstep/messages.h"
 #include "mpt/net/sim/sim_rng.h"
 #include "mpt/net/wire/messages.h"
 #include "mpt/net/wire/packet.h"
 
 extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size);
+extern std::uint64_t g_mpt_fuzz_case;  // fuzz_wire.cpp
 
 namespace {
 
@@ -189,7 +194,23 @@ std::size_t replayPath(const std::filesystem::path& p) {
 
 }  // namespace
 
+// A failed check aborts. On Windows a debug build would then open a modal "abort() has been
+// called" dialog and hang CI or a desktop run until someone clicks it: send every CRT report
+// to stderr and skip the abort message box and Windows Error Reporting instead.
+void neverOpenDialogs() {
+#if defined(_WIN32)
+  _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
+#if defined(_DEBUG)  // the report functions are empty macros outside the debug CRT
+  for (int type : {_CRT_WARN, _CRT_ERROR, _CRT_ASSERT}) {
+    _CrtSetReportMode(type, _CRTDBG_MODE_FILE);
+    _CrtSetReportFile(type, _CRTDBG_FILE_STDERR);
+  }
+#endif
+#endif
+}
+
 int main(int argc, char** argv) {
+  neverOpenDialogs();
   std::uint64_t iterations = 200'000;
   std::size_t files = 0;
   for (int i = 1; i < argc; ++i) {
@@ -202,12 +223,13 @@ int main(int argc, char** argv) {
   }
 
   const auto base = seeds();
-  for (const auto& s : base) run(s);
+  for (const auto& s : base) run(s);  // seeds and corpus files leave g_mpt_fuzz_case unset
   mpt::net::sim::SimRng rng(20261215);
   for (std::uint64_t i = 0; i < iterations; ++i) {
     // Mutations stack on earlier mutations a third of the time, to reach deeper states.
     Bytes b = mutate(base[rng.below(base.size())], rng);
     if (rng.below(3) == 0) b = mutate(b, rng);
+    g_mpt_fuzz_case = i;
     run(b);
   }
   std::printf("fuzz replay: %zu corpus files, %zu seeds, %llu mutations, no failures\n", files, base.size(),
