@@ -44,6 +44,7 @@ add_library(mpt_net_transport
   src/stun_client.cpp
   src/candidates.cpp
   src/resolver.cpp
+  src/upnp.cpp
 )
 add_library(mpt::net_transport ALIAS mpt_net_transport)
 target_include_directories(mpt_net_transport PUBLIC include)
@@ -108,6 +109,7 @@ if(MPT_BUILD_TESTS)
     tests/test_stun_client.cpp
     tests/test_candidates.cpp
     tests/test_resolver.cpp
+    tests/test_upnp.cpp
   )
   target_link_libraries(mpt_net_transport_tests PRIVATE mpt::net_transport mpt::net_sim doctest::doctest)
   mpt_set_warnings(mpt_net_transport_tests)
