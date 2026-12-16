@@ -54,6 +54,7 @@ add_library(mpt_net_lockstep
   src/lockstep/core.cpp
   src/lockstep/input_sender.cpp
   src/lockstep/messages.cpp
+  src/lockstep/session.cpp
 )
 add_library(mpt::net_lockstep ALIAS mpt_net_lockstep)
 target_include_directories(mpt_net_lockstep PUBLIC include)
@@ -104,10 +105,14 @@ if(MPT_BUILD_TESTS)
   add_executable(mpt_net_lockstep_tests
     tests/main.cpp
     tests/test_lockstep.cpp
+    tests/test_lockstep_sim.cpp
   )
+  # FakeRuntime is qa's test runtime (tests/support), used read-only.
+  target_include_directories(mpt_net_lockstep_tests PRIVATE ${PROJECT_SOURCE_DIR}/tests/support)
   target_link_libraries(mpt_net_lockstep_tests PRIVATE mpt::net_lockstep doctest::doctest)
   mpt_set_warnings(mpt_net_lockstep_tests)
   add_test(NAME net_lockstep COMMAND mpt_net_lockstep_tests --test-case-exclude=net_sim_fake*)
+  add_test(NAME net_sim_fake_lockstep COMMAND mpt_net_lockstep_tests --test-case=net_sim_fake*)
 
   # The wire fuzz target replayed over seeded mutations: runs everywhere as a plain test. qa
   # runs the libFuzzer build in CI (P2-73).
