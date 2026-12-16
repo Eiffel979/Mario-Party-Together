@@ -21,6 +21,12 @@ struct NetAddress {
     return a;
   }
 
+  std::uint32_t simEndpoint() const {
+    std::uint32_t e = 0;
+    for (int i = 0; i < 4; ++i) e |= static_cast<std::uint32_t>(ip[static_cast<std::size_t>(i)]) << (8 * i);
+    return e;
+  }
+
   // A canonical byte form (family, all 16 address bytes, port): keys for cookies and tables.
   std::array<std::uint8_t, 19> bytes() const {
     std::array<std::uint8_t, 19> out{};

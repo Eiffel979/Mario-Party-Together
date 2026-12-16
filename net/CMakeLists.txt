@@ -37,10 +37,15 @@ mpt_set_warnings(mpt_net_crypto)
 add_library(mpt_net_transport
   src/handshake.cpp
   src/reliable.cpp
+  src/socket.cpp
+  src/endpoint.cpp
 )
 add_library(mpt::net_transport ALIAS mpt_net_transport)
 target_include_directories(mpt_net_transport PUBLIC include)
-target_link_libraries(mpt_net_transport PUBLIC mpt::net_wire mpt::net_crypto)
+target_link_libraries(mpt_net_transport PUBLIC mpt::net_wire mpt::net_crypto mpt::net_sim)
+if(WIN32)
+  target_link_libraries(mpt_net_transport PRIVATE ws2_32)
+endif()
 mpt_set_warnings(mpt_net_transport)
 
 if(MPT_BUILD_TESTS)
@@ -77,6 +82,7 @@ if(MPT_BUILD_TESTS)
     tests/main.cpp
     tests/test_handshake.cpp
     tests/test_reliable.cpp
+    tests/test_endpoint.cpp
   )
   target_link_libraries(mpt_net_transport_tests PRIVATE mpt::net_transport mpt::net_sim doctest::doctest)
   mpt_set_warnings(mpt_net_transport_tests)
