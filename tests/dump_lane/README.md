@@ -380,6 +380,14 @@ mpt_dump_lane --supervise [--crash-report FILE] --boot mp4 ...
 - `--crash-selftest MODULE gs|av|abort` needs no dump: it crashes the synthetic stub
   `tests/mp4_loader/overrun_stub.cpp` with made-up breadcrumbs. CTest runs it under `--supervise` on
   Windows (`dump_lane_crash_report_*`, `crash_report_check.cmake`).
+- **AddressSanitizer builds** (issue #111: a host built with `-fsanitize=address` and
+  `-DMPT_MP4_RECIPE_SANITIZE=address`): the in-process handler is not installed, because ASan
+  handles its own faults first-chance and reports memory errors itself; `--supervise` still reports
+  crashes. The lane and the module load the dynamic runtime, so put the clang resource directory's
+  `lib/windows` (the one holding `clang_rt.asan_dynamic-x86_64.dll`) on PATH before running. Set
+  `ASAN_OPTIONS=halt_on_error=0` to go on past a report (the module is built with
+  `-fsanitize-recover=address`, one report per site), and `poison_history_size=4096` to see who
+  poisoned a block in a use-after-poison report.
 
 ## Paths outside the repository
 
