@@ -41,6 +41,7 @@ add_library(mpt_net_transport
   src/socket.cpp
   src/endpoint.cpp
   src/rate_limit.cpp
+  src/stun_client.cpp
 )
 add_library(mpt::net_transport ALIAS mpt_net_transport)
 target_include_directories(mpt_net_transport PUBLIC include)
@@ -80,8 +81,8 @@ if(MPT_BUILD_TESTS)
     tests/main.cpp
     tests/test_wire_packet.cpp
     tests/test_wire_messages.cpp
-  )
     tests/test_stun_codec.cpp
+  )
   target_link_libraries(mpt_net_wire_tests PRIVATE mpt::net_wire doctest::doctest)
   mpt_set_warnings(mpt_net_wire_tests)
   add_test(NAME net_wire COMMAND mpt_net_wire_tests)
@@ -101,6 +102,7 @@ if(MPT_BUILD_TESTS)
     tests/test_reliable.cpp
     tests/test_endpoint.cpp
     tests/test_rate_limit.cpp
+    tests/test_stun_client.cpp
   )
   target_link_libraries(mpt_net_transport_tests PRIVATE mpt::net_transport mpt::net_sim doctest::doctest)
   mpt_set_warnings(mpt_net_transport_tests)
