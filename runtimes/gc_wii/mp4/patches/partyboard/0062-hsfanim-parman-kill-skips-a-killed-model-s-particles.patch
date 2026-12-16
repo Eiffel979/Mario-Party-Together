@@ -1,0 +1,40 @@
+Apply order 0062 against mariopartyrd/partyboard 98ac07fd1e8f7ab938bbb6fe75789fad99419010 (CC0-1.0; ADR 0009 section 5).
+hsfanim: Hu3DParManKill leaves a killed model's particles alone, on MPT_PC
+Applied in order by runtimes/gc_wii/mp4/CMakeLists.txt with `git apply`.
+
+Issue #111 (ASan sweep, SR-6). Hu3DModelAllKill kills every model, which frees each particle model's
+record (hookData) and data under its mallocNo, and only then calls Hu3DParManAllKill. Each
+Hu3DParManKill then followed the stale hookData, read maxCnt and the data pointer from the freed
+record and stored scale = 0 into the freed data (the ASan sweep caught the reads and the 4-byte
+stores at every overlay end with a particle manager, through omOvlKill and Hu3DAllKill). Nothing
+allocates in between and a free block's data never holds a live header, so the stores landed in free
+bytes, which are never hashed and are cleared when allocated (patch 0026). On PC the loop is skipped
+when the model is already killed (hsf NULL, which Hu3DModelKill sets on every path); a live model,
+including a reused slot, is handled as before.
+
+diff --git a/src/game/hsfanim.c b/src/game/hsfanim.c
+index 0f767cc..d246a5c 100644
+--- a/src/game/hsfanim.c
++++ b/src/game/hsfanim.c
+@@ -963,6 +963,13 @@ void Hu3DParManKill(HU3DPARMANID parManId)
+     if (parManProc[parManId]) {
+         parManP = parManProc[parManId]->user_data;
+         modelP = &Hu3DData[parManP->modelId];
++#ifdef MPT_PC
++        /* A killed model (hsf NULL) has freed its particle record and data (Hu3DModelKill), as
++         * Hu3DModelAllKill does before Hu3DParManAllKill: the loop below would only read and store
++         * into freed blocks, so it is skipped then (patch 0062). */
++        if (modelP->hsf != NULL)
++#endif
++        {
+         particleP = modelP->hookData;
+         particleDataP = particleP->data;
+         for (i = 0; i < particleP->maxCnt; i++, particleDataP++) {
+@@ -970,6 +977,7 @@ void Hu3DParManKill(HU3DPARMANID parManId)
+                 particleDataP->scale = 0.0f;
+             }
+         }
++        }
+         for (i = 0; i < HU3D_PARMAN_MAX; i++) {
+             if (parManProc[i] && i != parManId) {
+                 temp_r26 = parManProc[i]->user_data;

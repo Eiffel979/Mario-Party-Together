@@ -1,0 +1,90 @@
+Apply order 0065 against mariopartyrd/partyboard 98ac07fd1e8f7ab938bbb6fe75789fad99419010 (CC0-1.0; ADR 0009 section 5).
+m418, m435, m436, m437: an object clears its func before omOvlReturnEx, not after, on MPT_PC
+Applied in order by runtimes/gc_wii/mp4/CMakeLists.txt with `git apply`.
+
+Issue #111 (ASan sweep, SR-6). The last object function of Hide and Go Boom (m418, fn_1_93FC) and of
+three more minigames (m435, m436, m437) calls omOvlReturnEx and then stores func = NULL into its
+object. omOvlReturnEx kills the overlay, and omOvlKill frees every default-numbered HEAP_SYSTEM
+block, the object array included, so the 8-byte store went into a freed block (the ASan sweep caught
+it in m418; ASan's poison history named HuMemMemoryFreeNum under omOvlKill, called from
+fn_1_93FC). On PC the store comes first. omOvlReturnEx does not read the object, and omMain, which
+called the function, breaks out of its loop when omcurovl is DLL_NONE without reading func again, so
+only the freed-block store goes away (free bytes are never hashed and are cleared when allocated,
+patch 0026).
+
+diff --git a/src/REL/m418Dll/main.c b/src/REL/m418Dll/main.c
+index 86d1a1e..b020c0e 100644
+--- a/src/REL/m418Dll/main.c
++++ b/src/REL/m418Dll/main.c
+@@ -2640,8 +2640,14 @@ void fn_1_93FC(omObjData *object)
+         CharModelKill(-1);
+         MGSeqKillAll();
+         HuAudAllStop();
++#ifdef MPT_PC
++        /* omOvlReturnEx frees the object array (omOvlKill): clear func first (patch 0065). */
++        object->func = NULL;
++        omOvlReturnEx(1, 1);
++#else
+         omOvlReturnEx(1, 1);
+         object->func = NULL;
++#endif
+     }
+ }
+ 
+diff --git a/src/REL/m435Dll/main.c b/src/REL/m435Dll/main.c
+index 33125f0..a71805a 100644
+--- a/src/REL/m435Dll/main.c
++++ b/src/REL/m435Dll/main.c
+@@ -4127,8 +4127,14 @@ void fn_1_134AC(omObjData* arg0) {
+             GWPlayerCoinWinSet(i, 0);
+         }
+         GWPlayerCoinWinSet(temp_r29->unk24, 1);
++#ifdef MPT_PC
++        /* omOvlReturnEx frees the object array (omOvlKill): clear func first (patch 0065). */
++        arg0->func = NULL;
++        omOvlReturnEx(1, 1);
++#else
+         omOvlReturnEx(1, 1);
+         arg0->func = NULL;
++#endif
+     }
+ }
+ 
+diff --git a/src/REL/m436Dll/main.c b/src/REL/m436Dll/main.c
+index 0265a0e..fca6499 100644
+--- a/src/REL/m436Dll/main.c
++++ b/src/REL/m436Dll/main.c
+@@ -3144,8 +3144,14 @@ void fn_1_F824(omObjData *arg0)
+             GWPlayerCoinWinSet(i, 0);
+         }
+         GWPlayerCoinWinSet(temp_r29->unk04, 1);
++#ifdef MPT_PC
++        /* omOvlReturnEx frees the object array (omOvlKill): clear func first (patch 0065). */
++        arg0->func = NULL;
++        omOvlReturnEx(1, 1);
++#else
+         omOvlReturnEx(1, 1);
+         arg0->func = NULL;
++#endif
+     }
+ }
+ 
+diff --git a/src/REL/m437Dll/main.c b/src/REL/m437Dll/main.c
+index c529e48..f661c3f 100644
+--- a/src/REL/m437Dll/main.c
++++ b/src/REL/m437Dll/main.c
+@@ -3320,8 +3320,14 @@ void fn_1_F7A8(omObjData *arg0)
+             GWPlayerCoinWinSet(i, 0);
+         }
+         GWPlayerCoinWinSet(temp_r29->unk2C, 1);
++#ifdef MPT_PC
++        /* omOvlReturnEx frees the object array (omOvlKill): clear func first (patch 0065). */
++        arg0->func = NULL;
++        omOvlReturnEx(1, 1);
++#else
+         omOvlReturnEx(1, 1);
+         arg0->func = NULL;
++#endif
+     }
+ }
+ 
