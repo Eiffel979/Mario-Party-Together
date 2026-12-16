@@ -6,6 +6,9 @@ lockstep over `Session`. The design is ADR 0015 (`docs/adr/0015-netplay-protocol
 | Target | Contents | Dependencies |
 |---|---|---|
 | `mpt::net_sim` | Deterministic network simulator (ADR 0015 §8, P2-32) | none |
+| `mpt::net_wire` | Datagram framing, message stream, reassembly, replay window (§2) | none |
+| `mpt::net_crypto` | Noise NK handshake and AEAD on libsodium (§1.2) | libsodium (ISC, ADR 0012) |
+| `mpt::net_transport` | Handshake on the wire, secure channel, reliable layer, sockets, endpoint (§1, §3.6, §4.4) | the three above; ws2_32 on Windows |
 
 ## Network simulator (`mpt/net/sim/network_sim.h`)
 Every netplay test runs on it, in public CI and on the dump lane (O2, O3, O6).
@@ -33,3 +36,45 @@ Every netplay test runs on it, in public CI and on the dump lane (O2, O3, O6).
   `bad` (burst loss and a 2 Mbit/s uplink).
 
 Tests: `net_sim_selftest` (`tests/test_network_sim.cpp`, `tests/test_sim_rng.cpp`).
+
+## Transport (P2-31)
+Layers, bottom up. None of them reads a clock: callers pass the monotonic time (§3.8).
+
+- **Wire** (`mpt/net/wire/`): the 16-byte outer header and per-type sizes (`packet.h`), the
+  decrypted data payload (ack prefix, then messages) with fragment reassembly and the 1024-packet
+  replay window (`messages.h`). Every length is checked before it is read.
+- **Crypto** (`mpt/net/crypto/noise.h`): `Noise_NK_25519_ChaChaPoly_BLAKE2b`, revision 34.
+  Checked against a known-answer vector from an independent Python implementation and the
+  published cacophony vector. `tests/data/noise_nk_25519_chachapoly_blake2b.json` holds only
+  that suite's entry from cacophony's `vectors/cacophony.txt` at commit `8ee9d41e` (Unlicense,
+  public domain), with its source URL inside.
+- **Handshake** (`mpt/net/handshake.h`): hs_init, hs_cookie, hs_init with the cookie, then
+  hs_resp. The host keeps no state before a valid cookie, and no reply is larger than its
+  request. Half-open sessions are capped at 2 per address and 16 in all, evicting the oldest,
+  and expire after 5 s. `SecureChannel` seals data packets with nonce = seq and the header as
+  associated data.
+- **Reliable layer** (`mpt/net/reliable.h`): acks in every packet, reliable ordered messages (a
+  256-message window, RTO from ping RTT with backoff, fragments up to 64 KiB), unreliable
+  messages with ack tags, a keep-alive at least every 250 ms, and closing on violations or
+  10 s of silence.
+- **Endpoint** (`mpt/net/endpoint.h`, `mpt/net/socket.h`): one non-blocking UDP socket
+  (dual-stack IPv6 where available) or a simulator endpoint. It listens as host, connects as
+  joiner, punches holes (every 50 ms for up to 10 s, token-checked) and passes STUN datagrams to
+  the caller. `poll(now)` returns events.
+
+Transport messages (range 0x0001-0x00FF, all unreliable):
+
+| Type | Name | Body |
+|---|---|---|
+| 0x0001 | Ping | `token u64` (sender's clock) |
+| 0x0002 | Pong | the Ping's `token u64` |
+| 0x0003 | Close | `reason u8`: 0 normal, 1 malformed, 2 timeout, 3 protocol |
+
+An empty payload (the ack prefix alone) is an ack or a keep-alive.
+
+Tests: `net_wire`, `net_crypto`, `net_transport` (over the simulator and real loopback UDP).
+
+Fuzzing: `fuzz/fuzz_wire.cpp` feeds datagram parsing, the message stream, reassembly, the
+replay window and the reliable layer. `net_fuzz_wire_replay` runs it over 200,000 seeded
+mutations (plus any corpus paths given) on every compiler. Configure with
+`-DMPT_NET_LIBFUZZER=ON` and clang for the libFuzzer build (CI: qa, P2-73).
