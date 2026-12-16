@@ -6,9 +6,11 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
+#include "mpt/asset_import/toolchain_pin.h"
 #include "mpt/mp4/recipe.h"
 
 namespace fs = std::filesystem;
@@ -19,7 +21,10 @@ namespace {
 struct FakeRunner final : ProcessRunner {
   std::vector<std::vector<std::string>> calls;
   std::vector<std::map<std::string, std::string>> envs;  // each call's environment overrides
-  std::string version_output = "clang version 22.1.3\nTarget: x86_64-pc-windows-msvc\nThread model: posix\n";
+  // Synthetic, in the shape of the pinned compiler's output (P2-21).
+  std::string version_output =
+      "clang version 22.1.3 (https://github.com/llvm/llvm-project e9846648fd6183ee6d8cbdb4502213fcf902a211)\n"
+      "Target: x86_64-pc-windows-msvc\nThread model: posix\n";
   std::string module_id = "mp4-test";  // the build ID the fake module build reports
   ProcessResult run(const ProcessRequest& request) override {
     calls.push_back(request.argv);
@@ -66,6 +71,52 @@ TEST_CASE("clang --version output gives the toolchain") {
   CHECK(info.version == "22.1.3");
   CHECK(info.target == "x86_64-unknown-linux-gnu");
   CHECK_FALSE(mpt::mp4::parse_clang_version("gcc (GCC) 14.2.0\n", info));
+}
+
+TEST_CASE("clang --version output gives the upstream revision when there is one (P2-21)") {
+  ToolchainInfo with;
+  REQUIRE(mpt::mp4::parse_clang_version(
+      "clang version 22.1.3 (https://github.com/llvm/llvm-project e9846648fd6183ee6d8cbdb4502213fcf902a211)\n"
+      "Target: x86_64-pc-windows-msvc\n",
+      with));
+  CHECK(with.revision == "e9846648fd6183ee6d8cbdb4502213fcf902a211");
+  ToolchainInfo short_hash;
+  REQUIRE(mpt::mp4::parse_clang_version(
+      "clang version 22.1.3 (https://github.com/llvm/llvm-project e9846648)\nTarget: x86_64-pc-windows-msvc\n", short_hash));
+  CHECK(short_hash.revision == "e9846648");
+  ToolchainInfo without;
+  REQUIRE(mpt::mp4::parse_clang_version("clang version 22.1.3\nTarget: x86_64-pc-windows-msvc\n", without));
+  CHECK(without.revision.empty());
+  ToolchainInfo no_hash;
+  REQUIRE(mpt::mp4::parse_clang_version(
+      "clang version 22.1.3 (https://github.com/llvm/llvm-project)\nTarget: x86_64-unknown-linux-gnu\n", no_hash));
+  CHECK(no_hash.revision.empty());
+}
+
+TEST_CASE("the recipe pins LLVM 22.1.3 and refuses any other clang (P2-21)") {
+  std::string error;
+  auto recipe = mpt::mp4::make_recipe(config(), error);
+  REQUIRE_MESSAGE(recipe != nullptr, error);
+  const std::optional<mpt::asset_import::ToolchainPin> pin = recipe->toolchain_pin();
+  REQUIRE(pin.has_value());
+  CHECK(pin->compiler == "clang");
+  CHECK(pin->version == "22.1.3");
+  CHECK(pin->product == "LLVM");
+  CHECK(pin->revision == "e9846648fd6183ee6d8cbdb4502213fcf902a211");
+
+  FakeRunner runner;
+  ToolchainInfo info;
+  REQUIRE(recipe->check_toolchain(runner, info).ok());
+  CHECK(info.revision == pin->revision);
+  CHECK(mpt::asset_import::check_toolchain_pin(*pin, info).ok());
+
+  runner.version_output = "clang version 22.1.4 (https://github.com/llvm/llvm-project 0123456789abcdef)\n"
+                          "Target: x86_64-pc-windows-msvc\n";
+  ToolchainInfo newer;
+  REQUIRE(recipe->check_toolchain(runner, newer).ok());
+  const mpt::Result refused = mpt::asset_import::check_toolchain_pin(*pin, newer);
+  REQUIRE_FALSE(refused.ok());
+  CHECK(refused.error().find("LLVM 22.1.3") != std::string::npos);
 }
 
 TEST_CASE("the recipe pins the lock's sources and extracts the disc") {
