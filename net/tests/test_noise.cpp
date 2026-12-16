@@ -6,6 +6,9 @@
 #include <string_view>
 #include <vector>
 
+#include <fstream>
+#include <nlohmann/json.hpp>
+
 #include "mpt/net/crypto/noise.h"
 
 using namespace mpt::net::crypto;
@@ -50,8 +53,7 @@ TEST_CASE("libsodium starts") { REQUIRE(initialize()); }
 // rev. 34 NK pattern over the `cryptography` package and hashlib (not this code). Inputs: the
 // responder's static private key is bytes 1..32, the initiator's ephemeral 33..64, the
 // responder's ephemeral 65..96, prologue "MPT KAT prologue", payloads 01020304 and AABBCCDD.
-// TODO(P2-31): add the published cacophony test vector for this suite once fetching the vector
-// file is approved.
+// The published vector for this suite is replayed in the next test case.
 TEST_CASE("Noise NK matches the known-answer vector") {
   REQUIRE(initialize());
   const KeyPair rs = keyPairFromPrivate(sequentialKey(1));
@@ -89,6 +91,64 @@ TEST_CASE("Noise NK matches the known-answer vector") {
   std::vector<std::byte> ct;
   aeadEncrypt(ik.send, 7, bytesOf("ad"), bytesOf("transport i->r"), ct);
   CHECK(ct == fromHex("3efd1558e18b56aa5692d97632d173b4e2a78775e34c6794ff33ca24a803"));
+}
+
+// The published test vector for this suite from cacophony (the Noise test vectors), stored in
+// tests/data/noise_nk_25519_chachapoly_blake2b.json with its source, commit and licence. The
+// first two messages are the handshake; the rest are transport messages after Split, alternating
+// initiator -> responder and back, each direction counting its nonce from 0, with empty AD.
+TEST_CASE("Noise NK matches the published cacophony test vector") {
+  REQUIRE(initialize());
+  std::ifstream file(std::string(MPT_NET_TEST_DATA_DIR) + "/noise_nk_25519_chachapoly_blake2b.json");
+  REQUIRE(file.good());
+  const auto doc = nlohmann::json::parse(file);
+  CHECK(doc.at("commit") == "8ee9d41e34a1a596cfa3ab12aa4069ff87dc1247");
+  REQUIRE(doc.at("vectors").size() == 1);
+  const auto& v = doc.at("vectors")[0];
+  REQUIRE(v.at("protocol_name") == std::string(NoiseNK::kProtocolName));
+  auto hex = [&](const char* key) { return fromHex(v.at(key).get<std::string>()); };
+  auto key32 = [&](const char* key) { return arrayFromHex<32>(v.at(key).get<std::string>()); };
+
+  const KeyPair resp_static = keyPairFromPrivate(key32("resp_static"));
+  CHECK(resp_static.public_key == key32("init_remote_static"));
+  auto i = NoiseNK::initiator(key32("init_remote_static"), hex("init_prologue"),
+                              keyPairFromPrivate(key32("init_ephemeral")));
+  auto r = NoiseNK::responder(resp_static, hex("resp_prologue"), keyPairFromPrivate(key32("resp_ephemeral")));
+
+  const auto& messages = v.at("messages");
+  REQUIRE(messages.size() >= 2);
+  auto field = [&](std::size_t n, const char* key) { return fromHex(messages[n].at(key).get<std::string>()); };
+
+  std::vector<std::byte> m1, m2, p;
+  REQUIRE(i.writeMessage(field(0, "payload"), m1));
+  CHECK(m1 == field(0, "ciphertext"));
+  REQUIRE(r.readMessage(m1, p));
+  CHECK(p == field(0, "payload"));
+  REQUIRE(r.writeMessage(field(1, "payload"), m2));
+  CHECK(m2 == field(1, "ciphertext"));
+  p.clear();
+  REQUIRE(i.readMessage(m2, p));
+  CHECK(p == field(1, "payload"));
+  REQUIRE(i.complete());
+  CHECK(i.handshakeHash() == arrayFromHex<64>(v.at("handshake_hash").get<std::string>()));
+  CHECK(r.handshakeHash() == i.handshakeHash());
+
+  const auto ik = i.split();
+  const auto rk = r.split();
+  std::uint64_t n_i_to_r = 0, n_r_to_i = 0;
+  for (std::size_t n = 2; n < messages.size(); ++n) {
+    CAPTURE(n);
+    const bool from_initiator = n % 2 == 0;
+    const Key32& send_key = from_initiator ? ik.send : rk.send;
+    const Key32& recv_key = from_initiator ? rk.recv : ik.recv;
+    std::uint64_t& nonce = from_initiator ? n_i_to_r : n_r_to_i;
+    std::vector<std::byte> ct, pt;
+    aeadEncrypt(send_key, nonce, {}, field(n, "payload"), ct);
+    CHECK(ct == field(n, "ciphertext"));
+    REQUIRE(aeadDecrypt(recv_key, nonce, {}, ct, pt));
+    CHECK(pt == field(n, "payload"));
+    nonce++;
+  }
 }
 
 TEST_CASE("HMAC-BLAKE2b matches the reference for an empty key and message") {

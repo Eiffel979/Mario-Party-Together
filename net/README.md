@@ -44,7 +44,10 @@ Layers, bottom up. None of them reads a clock: callers pass the monotonic time (
   decrypted data payload (ack prefix, then messages) with fragment reassembly and the 1024-packet
   replay window (`messages.h`). Every length is checked before it is read.
 - **Crypto** (`mpt/net/crypto/noise.h`): `Noise_NK_25519_ChaChaPoly_BLAKE2b`, revision 34.
-  Checked against a known-answer vector from an independent Python implementation.
+  Checked against a known-answer vector from an independent Python implementation and the
+  published cacophony vector. `tests/data/noise_nk_25519_chachapoly_blake2b.json` holds only
+  that suite's entry from cacophony's `vectors/cacophony.txt` at commit `8ee9d41e` (Unlicense,
+  public domain), with its source URL inside.
 - **Handshake** (`mpt/net/handshake.h`): hs_init, hs_cookie, hs_init with the cookie, then
   hs_resp. The host keeps no state before a valid cookie, and no reply is larger than its
   request. Half-open sessions are capped at 2 per address and 16 in all, evicting the oldest,

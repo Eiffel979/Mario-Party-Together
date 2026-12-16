@@ -74,7 +74,8 @@ if(MPT_BUILD_TESTS)
     tests/main.cpp
     tests/test_noise.cpp
   )
-  target_link_libraries(mpt_net_crypto_tests PRIVATE mpt::net_crypto doctest::doctest)
+  target_link_libraries(mpt_net_crypto_tests PRIVATE mpt::net_crypto doctest::doctest nlohmann_json::nlohmann_json)
+  target_compile_definitions(mpt_net_crypto_tests PRIVATE MPT_NET_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")
   mpt_set_warnings(mpt_net_crypto_tests)
   add_test(NAME net_crypto COMMAND mpt_net_crypto_tests)
 
