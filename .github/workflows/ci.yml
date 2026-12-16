@@ -81,7 +81,7 @@ jobs:
           # clang: runtimes/gc_wii is built with Clang on every platform (ADR 0008 rule 4).
           # llvm: unversioned llvm-nm, llvm-objcopy and llvm-ar for the MP4 REL tools and link checks.
           # lld: shared objects at the MP4 module's fixed image base (--image-base, mp4/layout.cmake).
-          sudo apt-get install -y clang llvm lld ninja-build pkg-config autoconf automake libtool \
+          sudo apt-get install -y clang llvm lld ninja-build pkg-config autoconf autoconf-archive automake libtool \
             libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev \
             libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev wayland-protocols \
             libegl1-mesa-dev libgl1-mesa-dev libdrm-dev libgbm-dev \
@@ -267,7 +267,7 @@ jobs:
           sudo apt-get update
           # Same set as the build job: clang for runtimes/gc_wii (ADR 0008 rule 4), llvm for the
           # MP4 REL tools and link checks, lld for the module's fixed image base.
-          sudo apt-get install -y clang llvm lld ninja-build pkg-config autoconf automake libtool \
+          sudo apt-get install -y clang llvm lld ninja-build pkg-config autoconf autoconf-archive automake libtool \
             libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev \
             libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev wayland-protocols \
             libegl1-mesa-dev libgl1-mesa-dev libdrm-dev libgbm-dev \
