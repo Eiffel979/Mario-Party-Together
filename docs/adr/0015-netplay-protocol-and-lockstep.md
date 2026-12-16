@@ -310,7 +310,7 @@ Each dependency is added to `vcpkg.json` only in the PR that first uses it, and 
 ## User decision
 - **U-2 (2026-12-15): Cloudflare Workers with Durable Objects.** The user created the account. Deployment is a GitHub Actions job using a scoped API token and the account ID that the user stores as repository secrets; agents never see, request or handle the token. The Worker and the deploy job are built in P2-36, after this ADR is accepted (§5.5).
 
-## Amendment for P2-33: session-state messages (drafted by netplay, 2026-12-16; pending architect)
+## Amendment for P2-33: session-state messages (drafted by netplay, 2026-12-16; accepted by architect, 2026-12-16)
 Building the lockstep session states (§3.6) needed message numbers and a few rulings the text above left open. The coordinator's rulings of 2026-12-16 are folded in. Nothing has shipped, so `protocol_version` does not change.
 
 1. **Message numbers (§2.3 lockstep range).** All three are reliable, critical, and sent at a frame boundary.
@@ -328,8 +328,8 @@ Building the lockstep session states (§3.6) needed message numbers and a few ru
 3. **States (§3.6).**
    - A lost peer (10 s of silence, `Leave`, or a protocol break, item 4) is dropped by the host, which broadcasts `Pause{peer_lost}`; everyone is `paused(peer_lost)`. A peer that holds no seat pauses nothing.
    - A `Desync` (§3.5) is itself the move to `paused(desync)`; no `Pause` is sent.
-   - From a pause the host's only way on in Phase 2 is `End`: `ended(desync)` after a desync, else `ended(host_ended)`. Peers close their connection when `End` arrives.
+   - Until P2-35 the host's only way on from a pause is `End`: `ended(desync)` after a desync, else `ended(host_ended)`. Peers close their connection when `End` arrives.
    - A peer sends `Leave` when its user leaves, when it refuses a host value (`host_values`, R15-9, R15-17) and when its own title halts, so the host drops it at once instead of after 10 s.
-   - **No `Resume` yet:** leaving a pause for `running` needs rejoin or resync and comes with ADR 0014 (P2-35).
+   - **No `Resume` yet:** leaving a pause for `running` needs rejoin or resync and comes with ADR 0014 (P2-35), whose messages use the 0x0300 range.
 4. **A protocol fault belongs to the peer, not the session.** A malformed or unknown critical message from one peer closes that peer's connection (`malformed` or `protocol`) and is handled as a lost peer: the session pauses for the others instead of ending.
 5. **Reserved: late-peer notice.** The "waiting for Player *n*" overlay after 2 s (§3.6) needs the host to tell peers which seat is late. That message is reserved for frontend-ui's overlay item (P2-62) and has no number yet.
