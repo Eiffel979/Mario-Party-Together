@@ -42,6 +42,7 @@ add_library(mpt_net_transport
   src/endpoint.cpp
   src/rate_limit.cpp
   src/stun_client.cpp
+  src/candidates.cpp
 )
 add_library(mpt::net_transport ALIAS mpt_net_transport)
 target_include_directories(mpt_net_transport PUBLIC include)
@@ -103,6 +104,7 @@ if(MPT_BUILD_TESTS)
     tests/test_endpoint.cpp
     tests/test_rate_limit.cpp
     tests/test_stun_client.cpp
+    tests/test_candidates.cpp
   )
   target_link_libraries(mpt_net_transport_tests PRIVATE mpt::net_transport mpt::net_sim doctest::doctest)
   mpt_set_warnings(mpt_net_transport_tests)
