@@ -112,6 +112,34 @@ TEST_CASE("a joiner connects to a host over o2 and they exchange messages both w
   CHECK(joiner.endpoint.connectionCount() == 0);
 }
 
+TEST_CASE("joiners connect over very long one-way delays (qa A1)") {
+  REQUIRE(crypto::initialize());
+  for (std::uint32_t one_way_ms : {300u, 400u}) {
+    CAPTURE(one_way_ms);
+    NetworkSim net(21 + one_way_ms);
+    LinkProfile slow;
+    slow.latency_us = one_way_ms * 1000;
+    net.setDefaultProfile(slow);
+    Peer host(net), joiner(net);
+    const auto keys = crypto::generateKeyPair();
+    host.endpoint.listen(keys);
+    const ConnectionId id = joiner.endpoint.connect(host.address(), keys.public_key, net.now());
+    run(net, {&host, &joiner}, 6 * kSecond);
+    CHECK(joiner.take<EvConnectFailed>().empty());
+    auto jc = joiner.take<EvConnected>();
+    auto hc = host.take<EvConnected>();
+    REQUIRE(jc.size() == 1);
+    REQUIRE(hc.size() == 1);
+    REQUIRE(joiner.endpoint.sendReliable(id, kAppType, text("far away")));
+    run(net, {&host, &joiner}, 2 * kSecond);
+    auto got = host.take<EvMessage>();
+    REQUIRE(got.size() == 1);
+    CHECK(got[0].message.body == text("far away"));
+    CHECK(host.take<EvClosed>().empty());
+    CHECK(joiner.take<EvClosed>().empty());
+  }
+}
+
 TEST_CASE("a host accepts four joiners in a star") {
   REQUIRE(crypto::initialize());
   NetworkSim net(12);

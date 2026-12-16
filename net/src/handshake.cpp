@@ -198,6 +198,13 @@ std::optional<HandshakeResponder::Reply> HandshakeResponder::onInit(const NetAdd
   }
 
   expire(now_us);
+  crypto::Key32 ephemeral{};
+  std::memcpy(ephemeral.data(), message1.data(), ephemeral.size());
+  for (const HalfOpen& h : half_open_) {
+    if (h.from == from && crypto::equalConstantTime(h.initiator_ephemeral, ephemeral)) {
+      return Reply{h.response, std::nullopt};  // a resend or a replay: answer the same, keep the session
+    }
+  }
   crypto::NoiseNK noise = crypto::NoiseNK::responder(static_keys_, prologue());
   std::vector<std::byte> payload;
   if (!noise.readMessage(message1, payload)) return std::nullopt;
@@ -211,12 +218,14 @@ std::optional<HandshakeResponder::Reply> HandshakeResponder::onInit(const NetAdd
   makeRoomFor(from);
   HalfOpen h;
   h.from = from;
+  h.initiator_ephemeral = ephemeral;
   h.created_us = now_us;
   h.session.local_conn_id = local_id;
   h.session.remote_conn_id = *initiator_id;
   h.session.keys = noise.split();
-  half_open_.push_back(h);
-  return Reply{handshakeDatagram(PacketType::hs_resp, *initiator_id, message2), local_id};
+  h.response = handshakeDatagram(PacketType::hs_resp, *initiator_id, message2);
+  half_open_.push_back(std::move(h));
+  return Reply{half_open_.back().response, local_id};
 }
 
 HandshakeResponder::~HandshakeResponder() {

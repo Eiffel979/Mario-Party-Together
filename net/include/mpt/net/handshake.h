@@ -110,7 +110,10 @@ class HandshakeResponder {
     std::vector<std::byte> datagram;
     std::optional<std::uint32_t> half_open_conn_id;  // set when a session became half-open
   };
-  // Answers an hs_init from `from`. nullopt means drop it silently.
+  // Answers an hs_init from `from`. nullopt means drop it silently. A repeat of an hs_init this
+  // table already answered (the same address and initiator ephemeral key: a resend, or a replay)
+  // gets the same hs_resp again and changes nothing, so resends never evict the session the
+  // joiner accepted (qa A1).
   std::optional<Reply> onInit(const NetAddress& from, const wire::ParsedDatagram& init, std::uint64_t now_us);
 
   // A half-open session's keys, for trying its first data packet.
@@ -124,8 +127,10 @@ class HandshakeResponder {
  private:
   struct HalfOpen {
     NetAddress from;
+    crypto::Key32 initiator_ephemeral{};
     std::uint64_t created_us = 0;
     Established session;
+    std::vector<std::byte> response;  // the hs_resp datagram, resent for repeats
   };
   std::uint32_t newConnId() const;
   void makeRoomFor(const NetAddress& from);

@@ -360,3 +360,35 @@ TEST_CASE("the handshake completes over the o2 network profile with resends") {
   }
   CHECK(completed == 50);
 }
+
+TEST_CASE("resent and replayed hs_init get the same answer and evict nothing (qa A1)") {
+  Fixture f;
+  HandshakeInitiator joiner(f.host_keys.public_key, 42);
+  auto cookie = f.responder.onInit(v4(1), *parseDatagram(joiner.initDatagram()), 0);
+  const auto init = *joiner.onCookie(*parseDatagram(cookie->datagram));
+  auto first = f.responder.onInit(v4(1), *parseDatagram(init), 0);
+  REQUIRE(first);
+  REQUIRE(first->half_open_conn_id);
+  const std::uint32_t id = *first->half_open_conn_id;
+  // The joiner resends every 250 ms until it hears back; an attacker on the path may replay it.
+  for (int i = 1; i <= 5; ++i) {
+    auto again = f.responder.onInit(v4(1), *parseDatagram(init), static_cast<std::uint64_t>(i) * 250'000);
+    REQUIRE(again);
+    CHECK_FALSE(again->half_open_conn_id);
+    CHECK(again->datagram == first->datagram);
+  }
+  CHECK(f.responder.halfOpenCount() == 1);
+  REQUIRE(f.responder.halfOpen(id));
+  // The joiner accepts the (first or any repeated) answer, and the host still has that session.
+  auto joined = joiner.onResponse(*parseDatagram(first->datagram));
+  REQUIRE(joined);
+  CHECK(joined->remote_conn_id == id);
+  CHECK(f.responder.halfOpen(id)->keys.recv == joined->keys.send);
+
+  // The same init from another address is another joiner as far as the cookie goes: it needs
+  // its own cookie, and the first session stays.
+  auto elsewhere = f.responder.onInit(v4(2), *parseDatagram(init), 0);
+  REQUIRE(elsewhere);
+  CHECK(parseDatagram(elsewhere->datagram)->header.type == PacketType::hs_cookie);
+  CHECK(f.responder.halfOpen(id));
+}
