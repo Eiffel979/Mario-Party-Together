@@ -55,6 +55,27 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
       message(FATAL_ERROR "MPT_MP4_SANITIZE is only for the MP4 game module build (MPT_BUILD_MP4_GAME_MODULE=ON)")
     endif()
     add_compile_options("-fsanitize=${MPT_MP4_SANITIZE}")
+    # AddressSanitizer (issue #111): the module links the dynamic ASan runtime, which the host loads at
+    # start (the host must be an ASan build too). The MSVC STL's container annotations stay off: Dawn's
+    # prebuilt libraries are not instrumented, and the linker refuses a mix (/failifmismatch).
+    if(MPT_MP4_SANITIZE MATCHES "(^|,)address(,|$)")
+      if(NOT MSVC)
+        message(FATAL_ERROR "MPT_MP4_SANITIZE=address is set up for clang-cl only so far")
+      endif()
+      # No redzones around globals: the runtime handles data and bss as byte images (state regions,
+      # stateHash, save states, the pristine copies of game, REL and musyx data), and those copies cross
+      # every global's redzone. Static arrays are covered by the array-bounds sweep instead.
+      add_compile_options("SHELL:-mllvm -asan-globals=0")
+      add_compile_definitions(_DISABLE_STL_ANNOTATION _DISABLE_STRING_ANNOTATION _DISABLE_VECTOR_ANNOTATION _DISABLE_OPTIONAL_ANNOTATION)
+      execute_process(COMMAND "${CMAKE_CXX_COMPILER}" /clang:-print-resource-dir
+                      OUTPUT_VARIABLE _mpt_clang_resource OUTPUT_STRIP_TRAILING_WHITESPACE RESULT_VARIABLE _rc)
+      set(_mpt_asan_dir "${_mpt_clang_resource}/lib/windows")
+      if(NOT _rc EQUAL 0 OR NOT EXISTS "${_mpt_asan_dir}/clang_rt.asan_dynamic-x86_64.lib")
+        message(FATAL_ERROR "MPT_MP4_SANITIZE=address: no ASan runtime in ${_mpt_asan_dir}")
+      endif()
+      add_link_options("${_mpt_asan_dir}/clang_rt.asan_dynamic-x86_64.lib"
+                       "/wholearchive:${_mpt_asan_dir}/clang_rt.asan_dynamic_runtime_thunk-x86_64.lib")
+    endif()
   endif()
   add_subdirectory(sdk)
   add_subdirectory(gx)
