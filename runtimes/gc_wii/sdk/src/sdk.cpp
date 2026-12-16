@@ -28,6 +28,13 @@
 #endif
 #include <stdexcept>
 
+#if defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define MPT_GC_ASAN_ARENA 1
+#include <sanitizer/asan_interface.h>
+#endif
+#endif
+
 namespace mpt::gc {
 
 namespace detail {
@@ -888,6 +895,24 @@ std::size_t regionBytes(const SdkConfig& c) {
   for (const auto& r : c.state_regions) n += r.size();
   return n;
 }
+
+// Copies the arena out for a save state. Under AddressSanitizer (issue #111) the arena holds the game
+// coroutines' stacks, whose suspended frames carry stack redzones, and the HuMem heaps between steps
+// are plain; the copy reads it as bytes, uninstrumented and without the intercepted memcpy.
+#if defined(MPT_GC_ASAN_ARENA)
+__attribute__((no_sanitize("address"), no_builtin("memcpy"))) void copyArenaOut(std::byte* out, const std::byte* arena,
+                                                                                  std::size_t size) {
+  std::size_t i = 0;
+  for (; i + 8 <= size; i += 8) {
+    std::uint64_t w;
+    __builtin_memcpy_inline(&w, arena + i, 8);
+    __builtin_memcpy_inline(out + i, &w, 8);
+  }
+  for (; i < size; ++i) out[i] = arena[i];
+}
+#else
+void copyArenaOut(std::byte* out, const std::byte* arena, std::size_t size) { std::memcpy(out, arena, size); }
+#endif
 }  // namespace
 
 std::vector<std::byte> Sdk::saveState() const {
@@ -902,7 +927,7 @@ std::vector<std::byte> Sdk::saveState() const {
   std::vector<std::byte> out(sizeof h + impl_->arena_size + h.region_bytes);
   std::memcpy(out.data(), &h, sizeof h);
   std::byte* at = out.data() + sizeof h;
-  std::memcpy(at, impl_->arena, impl_->arena_size);
+  copyArenaOut(at, impl_->arena, impl_->arena_size);
   at += impl_->arena_size;
   for (const auto& r : impl_->config.state_regions) {
     std::memcpy(at, r.data(), r.size());
@@ -928,6 +953,11 @@ Result Sdk::loadState(std::span<const std::byte> state) {
   if (state.size() != sizeof h + impl_->arena_size + h.region_bytes)
     return Result::failure("save state has the wrong size");
   const std::byte* at = state.data() + sizeof h;
+#if defined(MPT_GC_ASAN_ARENA)
+  // The shadow describes the frames and heaps from before the load, not the loaded ones: clear it.
+  // Stack redzones come back as functions run, HuMem's at the next step (the MP4 module).
+  __asan_unpoison_memory_region(impl_->arena, impl_->arena_size);
+#endif
   std::memcpy(impl_->arena, at, impl_->arena_size);
   at += impl_->arena_size;
   for (const auto& r : impl_->config.state_regions) {

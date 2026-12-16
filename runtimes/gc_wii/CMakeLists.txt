@@ -66,6 +66,8 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
       # stateHash, save states, the pristine copies of game, REL and musyx data), and those copies cross
       # every global's redzone. Static arrays are covered by the array-bounds sweep instead.
       add_compile_options("SHELL:-mllvm -asan-globals=0")
+      # A sweep run can go on past a report (ASAN_OPTIONS=halt_on_error=0), one report per site.
+      add_compile_options(-fsanitize-recover=address)
       add_compile_definitions(_DISABLE_STL_ANNOTATION _DISABLE_STRING_ANNOTATION _DISABLE_VECTOR_ANNOTATION _DISABLE_OPTIONAL_ANNOTATION)
       execute_process(COMMAND "${CMAKE_CXX_COMPILER}" /clang:-print-resource-dir
                       OUTPUT_VARIABLE _mpt_clang_resource OUTPUT_STRIP_TRAILING_WHITESPACE RESULT_VARIABLE _rc)
@@ -79,6 +81,16 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
   endif()
   add_subdirectory(sdk)
   add_subdirectory(gx)
+  if(MPT_MP4_SANITIZE MATCHES "(^|,)address(,|$)")
+    # aurora inlines abseil's SwissTable from headers that change its layout under ASan, while
+    # abseil's compiled part comes prebuilt without it; the mix crashes in flat_hash_map. The GX
+    # layer is built without ASan (game, SDK and musyx code keep it).
+    foreach(_t mpt_gx_frontend mpt_gx_renderer_null mpt_gx_renderer_dawn)
+      if(TARGET ${_t})
+        target_compile_options(${_t} PRIVATE -fno-sanitize=address)
+      endif()
+    endforeach()
+  endif()
   add_subdirectory(musyx)
   if(MPT_BUILD_MP4_GAME_MODULE)
     add_subdirectory(mp4)
