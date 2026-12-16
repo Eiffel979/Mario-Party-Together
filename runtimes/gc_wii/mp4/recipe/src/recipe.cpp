@@ -2,7 +2,9 @@
 #include "mpt/mp4/recipe.h"
 
 #include <fstream>
+#include <optional>
 #include <regex>
+#include <string_view>
 #include <system_error>
 #include <utility>
 
@@ -28,6 +30,12 @@ std::string program(const fs::path& configured, const char* name) {
   return {};
 }
 
+// The pinned LLVM (P2-21; docs/BUILDING.md, "The pinned LLVM"). The CMake side warns at configure time
+// when the configured clang is another version (runtimes/gc_wii/cmake/MptClangPin.cmake).
+constexpr std::string_view kPinProduct = "LLVM";
+constexpr std::string_view kPinVersion = "22.1.3";
+constexpr std::string_view kPinRevision = "e9846648fd6183ee6d8cbdb4502213fcf902a211";
+
 #if defined(_WIN32)
 constexpr const char* kClangC = "clang-cl";
 constexpr const char* kClangCxx = "clang-cl";
@@ -46,7 +54,8 @@ Result findTools(const RecipeConfig& config, Tools& tools) {
   tools.cmake = program(config.cmake, "cmake");
   tools.ninja = program(config.ninja, "ninja");
   if (tools.c.empty() || tools.cxx.empty())
-    return Result::failure(std::string(kClangC) + " was not found. Install LLVM (Clang) and try again.");
+    return Result::failure(std::string(kClangC) + " was not found. Install " + std::string(kPinProduct) + " " +
+                           std::string(kPinVersion) + " and try again (docs/BUILDING.md, \"The pinned LLVM\").");
   if (tools.cmake.empty()) return Result::failure("cmake was not found. Install CMake 3.25 or later and try again.");
   if (tools.ninja.empty()) return Result::failure("ninja was not found. Install Ninja and try again.");
   return Result::success();
@@ -241,10 +250,18 @@ class Mp4Recipe final : public asset_import::BuildRecipe {
     Tools tools;
     if (Result r = findTools(config_, tools); !r) return r;
     const ProcessResult r = runner.run({{tools.c, "--version"}, {}, tool_environment(config_.env)});
-    if (!r.ok()) return Result::failure(std::string(kClangC) + " --version failed. Reinstall LLVM and try again.");
+    if (!r.ok())
+      return Result::failure(std::string(kClangC) + " --version failed. Install " + std::string(kPinProduct) + " " +
+                             std::string(kPinVersion) + " and try again (docs/BUILDING.md, \"The pinned LLVM\").");
     if (!parse_clang_version(r.output, info))
       return Result::failure(std::string(kClangC) + " did not report a Clang version and target.");
     return Result::success();
+  }
+  // P2-21: the one LLVM every MP4 module is built with (ADR 0009, amendment "exact toolchain pin").
+  // Peers can only join each other with modules built by the same compiler (phase 2 plan, section 3.3).
+  std::optional<asset_import::ToolchainPin> toolchain_pin() const override {
+    return asset_import::ToolchainPin{"clang", std::string(kPinVersion), std::string(kPinProduct),
+                                      std::string(kPinRevision)};
   }
   // On a cache miss, before asset-import extracts the disc (issue #116).
   Result check_before_build(const BuildContext& context) const override {
@@ -272,6 +289,11 @@ bool parse_clang_version(const std::string& output, ToolchainInfo& info) {
   if (!std::regex_search(output, m, version)) return false;
   info.compiler = "clang";
   info.version = m[1].str();
+  // "clang version 22.1.3 (https://github.com/llvm/llvm-project[.git] <hash>)": the upstream revision, when
+  // the compiler prints one. Checked against the pin (P2-21); not part of the build key.
+  static const std::regex revision(R"(clang version [0-9.]+[^\n]*llvm-project(?:\.git)? ([0-9a-f]{7,40})\b)");
+  std::smatch rm;
+  info.revision = std::regex_search(output, rm, revision) ? rm[1].str() : std::string();
   if (!std::regex_search(output, m, target)) return false;
   info.target = m[1].str();
   return true;
