@@ -58,6 +58,19 @@ struct DivergingStepper final : IStepper {
   std::uint64_t from_frame;
 };
 
+// Halts the title at frame `at`, as a runtime that faulted would.
+struct HaltingStepper final : IStepper {
+  HaltingStepper(test::FakeRuntime& r, std::uint64_t at) : runtime(r), halt_at(at) {}
+  bool step(const InputFrame& in) override {
+    if (in.frame >= halt_at) return false;
+    runtime.stepFrame(in);
+    return true;
+  }
+  std::uint64_t stateHash() override { return runtime.stateHash(); }
+  test::FakeRuntime& runtime;
+  std::uint64_t halt_at;
+};
+
 struct Process {
   Process(NetworkSim& net) : ep(net.addEndpoint()), socket(net, ep), endpoint(socket) {
     VerifiedDump dump;
@@ -78,6 +91,7 @@ struct Process {
 struct PartyOptions {
   std::size_t peer_count = 3;
   std::optional<std::pair<std::size_t, std::uint64_t>> diverge;  // peer index, first diverging frame
+  std::optional<std::uint64_t> host_halts_at;
 };
 
 struct Party {
@@ -86,6 +100,7 @@ struct Party {
   std::vector<std::unique_ptr<Process>> peers;
   std::unique_ptr<HostDriver> host_driver;
   std::vector<std::unique_ptr<PeerDriver>> peer_drivers;
+  std::vector<ConnectionId> peer_conn;  // each peer's connection to the host
   SeatTable seats;
 
   Party(std::uint64_t seed, const char* profile, std::uint8_t delay, PartyOptions options = {}) : net(seed) {
@@ -98,6 +113,7 @@ struct Party {
       Process& p = *peers.at(options.diverge->first);
       p.custom = std::make_unique<DivergingStepper>(p.runtime, options.diverge->second);
     }
+    if (options.host_halts_at) host->custom = std::make_unique<HaltingStepper>(host->runtime, *options.host_halts_at);
     seats[0] = Seat{SeatKind::human, kHostPeer};
     for (std::size_t i = 0; i < kMaxPlayers - 1; ++i) {
       seats[i + 1] = i < peer_count ? Seat{SeatKind::human, static_cast<PeerId>(i + 1)} : Seat{SeatKind::cpu, kHostPeer};
@@ -106,7 +122,7 @@ struct Party {
     // Connect every peer to the host over the real handshake.
     const auto keys = crypto::generateKeyPair();
     host->endpoint.listen(keys);
-    std::vector<ConnectionId> peer_conn(peer_count);
+    peer_conn.resize(peer_count);
     for (std::size_t i = 0; i < peer_count; ++i) {
       peer_conn[i] = peers[i]->endpoint.connect(host->socket.address(), keys.public_key, net.now());
     }
@@ -138,6 +154,9 @@ struct Party {
     net.advanceBy(kFrameUs);
     host_driver->tick(net.now());
     for (auto& d : peer_drivers) d->tick(net.now());
+  }
+  void ticks(int n) {
+    for (int t = 0; t < n; ++t) tick();
   }
 
   // Runs until the host has stepped `frames` frames and every peer has too (or the limit).
@@ -204,24 +223,39 @@ TEST_CASE("net_sim_fake o2: CPU seats fill in and the session survives loss with
   CHECK(party.seats[3].kind == SeatKind::cpu);
 }
 
-TEST_CASE("net_sim_fake: a diverging peer is caught at the next checkpoint and every side ends") {
+TEST_CASE("net_sim_fake: a diverging peer is caught at the next checkpoint, pauses everyone, and the host ends") {
   PartyOptions opts;
   opts.diverge = std::pair<std::size_t, std::uint64_t>{1, 150};  // peer 2 (seat 2) from frame 150
   Party party(9, "o2", delayFor(100, 80), opts);
   party.runFrames(600);
-  REQUIRE(party.host_driver->state() == SessionState::ended);
-  CHECK(party.host_driver->endReason() == EndReason::desync);
+  REQUIRE(party.host_driver->state() == SessionState::paused);
+  CHECK(party.host_driver->pauseCause() == PauseCause::desync);
   REQUIRE(party.host_driver->desync());
   CHECK(party.host_driver->desync()->frame == 180);  // the first checkpoint at or after 150
   CHECK(party.host_driver->desync()->hash == party.host_driver->trail()[180]);
   // The host never ran more than 120 frames past a checkpoint it lacked a hash for.
   CHECK(party.host_driver->trail().size() <= 180 + kCheckpointHoldFrames + 1);
-  for (int t = 0; t < 120; ++t) party.tick();  // let the Desync message arrive
+  const auto host_frames = party.host_driver->trail().size();
+  party.ticks(120);  // let the Desync message arrive
+  CHECK(party.host_driver->trail().size() == host_frames);  // paused: nothing more is confirmed
+  CHECK_FALSE(party.host_driver->changeInputDelay(6));
   for (const auto& d : party.peer_drivers) {
-    CHECK(d->state() == SessionState::ended);
-    CHECK(d->endReason() == EndReason::desync);
+    CHECK(d->state() == SessionState::paused);
+    CHECK(d->pauseCause() == PauseCause::desync);
     REQUIRE(d->desync());
     CHECK(d->desync()->frame == 180);
+  }
+
+  // §3.5: before ADR 0014 the host's only way on is to end, with ended(desync) on every side.
+  REQUIRE(party.host_driver->endSession());
+  CHECK_FALSE(party.host_driver->endSession());
+  CHECK(party.host_driver->state() == SessionState::ended);
+  CHECK(party.host_driver->endReason() == EndReason::desync);
+  party.ticks(120);
+  for (std::size_t i = 0; i < party.peer_drivers.size(); ++i) {
+    CHECK(party.peer_drivers[i]->state() == SessionState::ended);
+    CHECK(party.peer_drivers[i]->endReason() == EndReason::desync);
+    CHECK(party.peers[i]->endpoint.connection(party.peer_conn[i]) == nullptr);  // closed on End
   }
 }
 
@@ -244,17 +278,98 @@ TEST_CASE("net_sim_fake o2: input delay changes during the session keep everyone
   }
 }
 
-TEST_CASE("net_sim_fake: a lost peer ends the host's session with peer_lost") {
+TEST_CASE("net_sim_fake: a lost peer pauses everyone at one frame, and the host ends the session") {
   Party party(13, "lan", 2);
   party.runFrames(120);
   party.net.disconnect(party.peers[0]->ep);
-  for (int t = 0; t < 60 * 12; ++t) party.tick();
+  party.ticks(60 * 9);
+  CHECK(party.host_driver->state() == SessionState::running);  // late, not lost, before 10 s
+  party.ticks(60 * 3);
+  REQUIRE(party.host_driver->state() == SessionState::paused);
+  CHECK(party.host_driver->pauseCause() == PauseCause::peer_lost);
+  CHECK(party.host_driver->lostSeats() == 0b0010);  // peer 1 plays seat 1
+  party.ticks(60);
+  // The others step every frame the host confirmed and none after: all three trails are equal.
+  const auto& host_trail = party.host_driver->trail();
+  for (std::size_t i = 1; i < party.peer_drivers.size(); ++i) {
+    const auto& d = *party.peer_drivers[i];
+    CHECK(d.state() == SessionState::paused);
+    CHECK(d.pauseCause() == PauseCause::peer_lost);
+    REQUIRE(d.pausedSeat());
+    CHECK(*d.pausedSeat() == 1);
+    CHECK(d.trail() == host_trail);
+  }
+  const auto frames = host_trail.size();
+  party.ticks(60);
+  CHECK(party.host_driver->trail().size() == frames);
+  CHECK(party.peer_drivers[1]->trail().size() == frames);
+
+  REQUIRE(party.host_driver->endSession());
+  CHECK(party.host_driver->endReason() == EndReason::host_ended);
+  party.ticks(60);
+  for (std::size_t i = 1; i < party.peer_drivers.size(); ++i) {
+    CHECK(party.peer_drivers[i]->state() == SessionState::ended);
+    CHECK(party.peer_drivers[i]->endReason() == EndReason::host_ended);
+  }
+}
+
+TEST_CASE("net_sim_fake o2: a peer that leaves cleanly is dropped at once, not after 10 s") {
+  Party party(15, "o2", delayFor(100, 80));
+  party.runFrames(300);
+  party.peer_drivers[2]->leave();
+  CHECK(party.peer_drivers[2]->state() == SessionState::ended);
+  CHECK(party.peer_drivers[2]->endReason() == EndReason::left);
+  party.ticks(60);  // one second, under o2's loss
+  REQUIRE(party.host_driver->state() == SessionState::paused);
+  CHECK(party.host_driver->lostSeats() == 0b1000);
+  CHECK(party.peers[2]->endpoint.connection(party.peer_conn[2]) == nullptr);
+  party.ticks(60);
+  for (std::size_t i = 0; i < 2; ++i) {
+    CHECK(party.peer_drivers[i]->state() == SessionState::paused);
+    REQUIRE(party.peer_drivers[i]->pausedSeat());
+    CHECK(*party.peer_drivers[i]->pausedSeat() == 3);
+    CHECK(party.peer_drivers[i]->trail() == party.host_driver->trail());
+  }
+}
+
+TEST_CASE("net_sim_fake: a peer that breaks the protocol is dropped and the others pause") {
+  Party party(17, "lan", 2);
+  party.runFrames(120);
+  // A malformed Inputs body from peer 2: the host drops that peer, not the session.
+  const std::byte junk[3] = {std::byte{1}, std::byte{2}, std::byte{3}};
+  party.peers[1]->endpoint.sendReliable(party.peer_conn[1], static_cast<std::uint16_t>(MsgType::inputs), junk, true);
+  party.ticks(30);
+  REQUIRE(party.host_driver->state() == SessionState::paused);
+  CHECK(party.host_driver->lostSeats() == 0b0100);
+  CHECK(party.peer_drivers[0]->state() == SessionState::paused);
+  CHECK(party.peer_drivers[2]->state() == SessionState::paused);
+}
+
+TEST_CASE("net_sim_fake: a lost host ends every peer's session with host_lost") {
+  Party party(19, "lan", 2);
+  party.runFrames(120);
+  party.net.disconnect(party.host->ep);
+  party.ticks(60 * 9);
+  for (const auto& d : party.peer_drivers) CHECK(d->state() == SessionState::running);  // waiting
+  party.ticks(60 * 3);
+  for (const auto& d : party.peer_drivers) {
+    CHECK(d->state() == SessionState::ended);
+    CHECK(d->endReason() == EndReason::host_lost);
+  }
+}
+
+TEST_CASE("net_sim_fake: a host whose title halts ends every peer's session with halted") {
+  PartyOptions opts;
+  opts.host_halts_at = 200;
+  Party party(21, "lan", 2, opts);
+  party.runFrames(400);
   CHECK(party.host_driver->state() == SessionState::ended);
-  CHECK(party.host_driver->endReason() == EndReason::peer_lost);
-  // The other peers get no frames past what the host confirmed: they wait rather than run on.
-  // (Telling them, with Pause/End, comes with the session states of §3.6.)
-  const auto stalled_at = party.peer_drivers[1]->trail().size();
-  for (int t = 0; t < 60; ++t) party.tick();
-  CHECK(party.peer_drivers[1]->trail().size() == stalled_at);
-  CHECK(stalled_at <= party.host_driver->trail().size());
+  CHECK(party.host_driver->endReason() == EndReason::halted);
+  CHECK(party.host_driver->trail().size() == 200);
+  party.ticks(60);
+  for (const auto& d : party.peer_drivers) {
+    CHECK(d->state() == SessionState::ended);
+    CHECK(d->endReason() == EndReason::halted);
+    CHECK(d->trail().size() <= 200);
+  }
 }

@@ -8,6 +8,7 @@
 // (MPT_NET_LIBFUZZER=ON, clang), and always as mpt_net_fuzz_replay, which runs the same entry
 // point over a seeded set of mutated inputs and any corpus files given on the command line.
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -150,6 +151,14 @@ void fuzzLockstep(std::span<const std::byte> in) {
   }
   (void)ls::decodeFrameHash(in);
   (void)ls::decodeSetInputDelay(in);
+  if (const auto p = ls::decodePause(in)) {
+    const auto again = ls::encodePause(*p);
+    require(again.size() == in.size() && std::equal(again.begin(), again.end(), in.begin()));
+  }
+  if (const auto e = ls::decodeEnd(in)) {
+    const auto again = ls::encodeEnd(*e);
+    require(again.size() == in.size() && std::equal(again.begin(), again.end(), in.begin()));
+  }
 }
 
 }  // namespace

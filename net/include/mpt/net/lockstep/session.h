@@ -1,6 +1,6 @@
 #pragma once
 
-// Lockstep drivers (ADR 0015 §3.3-3.5): one per process, ticked by the caller's pacer once per
+// Lockstep drivers (ADR 0015 §3.3-3.6): one per process, ticked by the caller's pacer once per
 // frame period with the network layer's monotonic time. Each tick receives, steps confirmed frames
 // (up to 2 when behind, R15-14), samples the local pads for the frames they apply to (§3.4), and
 // sends with redundancy. Stepping goes through IStepper, so the same driver runs a Session in the
@@ -54,15 +54,23 @@ class SessionStepper final : public IStepper {
 // The local pads sampled when this process steps local frame t (only its own seats are used).
 using PadSource = std::function<Pads(std::uint64_t t)>;
 
-enum class SessionState : std::uint8_t { running, ended };
+// §3.6: running ⇄ paused(reason) ─▶ ended(reason). Nothing resumes a pause before ADR 0014
+// (rejoin, resync), so in Phase 2 a pause ends with the host's End.
+enum class SessionState : std::uint8_t { running, paused, ended };
+enum class PauseCause : std::uint8_t {
+  none,
+  peer_lost,  // a peer sent Leave, timed out (10 s) or broke the protocol
+  desync,     // §3.5: a checkpoint mismatch
+};
 enum class EndReason : std::uint8_t {
   none,
-  desync,      // §3.5: until ADR 0014, a desync ends the session
-  peer_lost,   // §3.6 (pause and rejoin come with ADR 0014 / P2-35)
-  host_lost,
-  host_values, // a peer refused a host value (R15-9, R15-17)
-  malformed,   // the other side broke the protocol
-  halted,      // the title halted or faulted
+  host_ended,   // the host ended the session (End)
+  desync,       // the host ended it after a desync (§3.5, until ADR 0014)
+  host_lost,    // peer: nothing from the host for 10 s, or the host closed
+  host_values,  // peer: it refused a host value (R15-9, R15-17) and left
+  malformed,    // peer: the host broke the protocol
+  halted,       // the title halted or faulted (the host's, when a peer gets End{halted})
+  left,         // peer: it left with Leave
 };
 
 struct DriverStats {
@@ -79,12 +87,19 @@ class HostDriver {
              IStepper& stepper, PadSource local_pads);
 
   void tick(std::uint64_t now_us);
-  // §3.4: announce a new delay. False if it is outside 2-15.
+  // §3.4: announce a new delay. False if it is outside 2-15 or the session is not running.
   bool changeInputDelay(std::uint8_t new_delay);
+  // §3.5/§3.6: end the session for everyone (End). ended(desync) after a desync, else
+  // ended(host_ended). The driver keeps ticking the endpoint so End reaches the peers, which
+  // close their connections when it arrives. False if already ended.
+  bool endSession();
 
   SessionState state() const { return state_; }
+  PauseCause pauseCause() const { return pause_cause_; }
   EndReason endReason() const { return end_reason_; }
   std::optional<FrameHash> desync() const { return desync_; }
+  // Seats of the peers lost so far, as a mask.
+  std::uint8_t lostSeats() const { return lost_seats_; }
   const DriverStats& stats() const { return stats_; }
   // stateHash() after every stepped frame, from frame 0.
   const std::vector<std::uint64_t>& trail() const { return trail_; }
@@ -94,6 +109,9 @@ class HostDriver {
   void handle(const EndpointEvent& e);
   bool stepOne();
   void broadcastReliable(MsgType type, const std::vector<std::byte>& body);
+  void loseDesync(const FrameHash& d);
+  // Drops a peer (Leave, timeout or a protocol break) and pauses everyone (§3.6).
+  void losePeer(PeerId peer, std::optional<CloseReason> close);
   void end(EndReason reason);
   std::optional<PeerId> peerOf(ConnectionId id) const;
 
@@ -105,8 +123,10 @@ class HostDriver {
   PadSource local_pads_;
   std::map<PeerId, InputSender> senders_;
   SessionState state_ = SessionState::running;
+  PauseCause pause_cause_ = PauseCause::none;
   EndReason end_reason_ = EndReason::none;
   std::optional<FrameHash> desync_;
+  std::uint8_t lost_seats_ = 0;
   DriverStats stats_;
   std::vector<std::uint64_t> trail_;
 };
@@ -125,8 +145,14 @@ class PeerDriver {
              IStepper& stepper, PadSource local_pads);
 
   void tick(std::uint64_t now_us);
+  // §3.6: leave cleanly. Sends Leave and goes to ended(left); later ticks close the connection
+  // once Leave is acknowledged (or the host closes it first).
+  void leave();
 
   SessionState state() const { return state_; }
+  PauseCause pauseCause() const { return pause_cause_; }
+  // The seat named by the last Pause{peer_lost}, for "Player n left" (seat labels only, R15-14).
+  std::optional<std::uint8_t> pausedSeat() const { return paused_seat_; }
   EndReason endReason() const { return end_reason_; }
   std::optional<FrameHash> desync() const { return desync_; }
   const DriverStats& stats() const { return stats_; }
@@ -140,6 +166,9 @@ class PeerDriver {
   void handle(const EndpointEvent& e);
   bool stepOne();
   void end(EndReason reason);
+  void pauseAt(PauseCause cause, std::uint64_t frame);
+  // Ends with Leave, so the host drops this peer at once instead of after 10 s.
+  void endAndLeave(EndReason reason);
 
   Endpoint& endpoint_;
   ConnectionId host_;
@@ -150,6 +179,10 @@ class PeerDriver {
   InputSender sender_;
   bool started_ = false;  // ticks count from the arrival of frame 0, as from Go (§3.2)
   SessionState state_ = SessionState::running;
+  PauseCause pause_cause_ = PauseCause::none;
+  std::uint64_t pause_frame_ = 0;  // while paused: the first frame not to step
+  std::optional<std::uint8_t> paused_seat_;
+  bool leaving_ = false;  // Leave sent; close once it is acknowledged
   EndReason end_reason_ = EndReason::none;
   std::optional<FrameHash> desync_;
   DriverStats stats_;

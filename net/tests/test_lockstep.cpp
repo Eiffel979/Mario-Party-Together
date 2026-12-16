@@ -134,6 +134,34 @@ TEST_CASE("small lockstep messages round-trip and refuse wrong sizes") {
   CHECK_FALSE(decodeSetInputDelay(std::span(db).first(8)));
 }
 
+TEST_CASE("pause and end round-trip and refuse unknown reasons, seats and sizes") {
+  const auto p = decodePause(encodePause(Pause{PauseReason::peer_lost, 3, 12345}));
+  REQUIRE(p);
+  CHECK(p->seat == 3);
+  CHECK(p->frame == 12345);
+  auto bad = encodePause(Pause{PauseReason::peer_lost, 0, 1});
+  bad[0] = std::byte{2};  // an unknown reason
+  CHECK_FALSE(decodePause(bad));
+  bad = encodePause(Pause{PauseReason::peer_lost, 0, 1});
+  bad[1] = std::byte{kMaxPlayers};  // a seat past the table
+  CHECK_FALSE(decodePause(bad));
+  bad.push_back(std::byte{0});
+  CHECK_FALSE(decodePause(bad));
+
+  for (auto r : {EndWireReason::host_ended, EndWireReason::desync, EndWireReason::halted}) {
+    const auto e = decodeEnd(encodeEnd(End{r, 77}));
+    REQUIRE(e);
+    CHECK(e->reason == r);
+    CHECK(e->frame == 77);
+  }
+  for (std::uint8_t r : {std::uint8_t{0}, std::uint8_t{4}, std::uint8_t{255}}) {
+    auto b = encodeEnd(End{EndWireReason::host_ended, 1});
+    b[0] = std::byte{r};
+    CHECK_FALSE(decodeEnd(b));
+  }
+  CHECK_FALSE(decodeEnd(std::vector<std::byte>(8)));
+}
+
 TEST_CASE("the input sender starts at the oldest unacknowledged frame and adds a block ending at the newest") {
   InputSender sender(kAllSeats, 0);
   for (std::uint32_t f = 0; f < 30; ++f) sender.set(f, pads(f));  // every pad changes every frame

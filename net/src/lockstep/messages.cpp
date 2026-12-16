@@ -153,4 +153,47 @@ std::optional<SetInputDelay> decodeSetInputDelay(std::span<const std::byte> body
   return v;
 }
 
+std::vector<std::byte> encodePause(const Pause& v) {
+  std::vector<std::byte> out;
+  ByteWriter w(out, 10);
+  w.u8(static_cast<std::uint8_t>(v.reason));
+  w.u8(v.seat);
+  w.u64(v.frame);
+  return out;
+}
+
+std::optional<Pause> decodePause(std::span<const std::byte> body) {
+  if (body.size() != 10) return std::nullopt;
+  ByteReader r(body);
+  const std::uint8_t reason = r.u8();
+  Pause v;
+  v.seat = r.u8();
+  v.frame = r.u64();
+  if (reason != static_cast<std::uint8_t>(PauseReason::peer_lost) || v.seat >= kMaxPlayers) return std::nullopt;
+  v.reason = static_cast<PauseReason>(reason);
+  return v;
+}
+
+std::vector<std::byte> encodeEnd(const End& v) {
+  std::vector<std::byte> out;
+  ByteWriter w(out, 9);
+  w.u8(static_cast<std::uint8_t>(v.reason));
+  w.u64(v.frame);
+  return out;
+}
+
+std::optional<End> decodeEnd(std::span<const std::byte> body) {
+  if (body.size() != 9) return std::nullopt;
+  ByteReader r(body);
+  const std::uint8_t reason = r.u8();
+  End v;
+  v.frame = r.u64();
+  if (reason < static_cast<std::uint8_t>(EndWireReason::host_ended) ||
+      reason > static_cast<std::uint8_t>(EndWireReason::halted)) {
+    return std::nullopt;
+  }
+  v.reason = static_cast<EndWireReason>(reason);
+  return v;
+}
+
 }  // namespace mpt::net::lockstep
