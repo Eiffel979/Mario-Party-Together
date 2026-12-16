@@ -169,7 +169,7 @@ bool UdpSocket::send(const NetAddress& to, std::span<const std::byte> payload) {
   if (!toSockaddr(to, dual_stack_, ss, len)) return false;
   const auto sent = ::sendto(native(handle_), reinterpret_cast<const char*>(payload.data()),
                              static_cast<IoLen>(payload.size()), 0, reinterpret_cast<const sockaddr*>(&ss), len);
-  return sent == static_cast<decltype(sent)>(payload.size());
+  return sent >= 0 && static_cast<std::size_t>(sent) == payload.size();
 }
 
 std::optional<ReceivedDatagram> UdpSocket::receive() {
