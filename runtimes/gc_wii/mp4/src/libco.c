@@ -12,6 +12,16 @@
 #include "mpt_gc/coro.h"
 #include "mpt_gc/os.h"
 
+#if defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define MPT_CO_ASAN 1
+#include <sanitizer/asan_interface.h>
+#endif
+#endif
+#ifndef MPT_CO_ASAN
+#define MPT_CO_ASAN 0
+#endif
+
 typedef struct MptCoThread {
   void* sp;            /* saved context while suspended */
   void (*entry)(void); /* 0 for the calling context's record */
@@ -133,6 +143,11 @@ void co_delete(cothread_t thread) {
     OSPanic(__FILE__, __LINE__, "co_delete: the running coroutine");
   }
   check(t, "co_delete");
+#if MPT_CO_ASAN
+  /* A killed coroutine never returns from its frames, so their ASan stack redzones are still in the
+   * shadow; the scan and the scrub below read and write the whole stack (issue #111). */
+  __asan_unpoison_memory_region((unsigned char*)t + MPT_CO_OVERHEAD, (size_t)t->usable);
+#endif
   measure(t);
   /* The stack itself belongs to the process heap, which process.c frees, and the game may hand the
    * memory out again. Host frames left values on it that differ per process (stack cookies, host
