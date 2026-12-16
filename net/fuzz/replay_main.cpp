@@ -15,6 +15,7 @@
 #include <string>
 #include <vector>
 
+#include "mpt/net/lockstep/messages.h"
 #include "mpt/net/sim/sim_rng.h"
 #include "mpt/net/wire/messages.h"
 #include "mpt/net/wire/packet.h"
@@ -83,6 +84,18 @@ std::vector<Bytes> seeds() {
     frags.add(f);
   }
   out.push_back(toU8(frags.payload()));
+
+  // A lockstep InputBlock with repeats and changes.
+  std::vector<mpt::net::lockstep::Pads> frames(5);
+  for (std::size_t f = 0; f < frames.size(); ++f) {
+    for (std::size_t s = 0; s < mpt::kMaxPlayers; ++s) {
+      frames[f][s].connected = 1;
+      frames[f][s].buttons = static_cast<std::uint32_t>((f / 2) * 3 + s);
+    }
+  }
+  std::vector<std::byte> block;
+  mpt::net::lockstep::encodeBlock(40, mpt::net::lockstep::kAllSeats, frames, block);
+  out.push_back(toU8(block));
   out.push_back({});
   return out;
 }
