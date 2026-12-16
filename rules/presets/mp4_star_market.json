@@ -1,0 +1,11 @@
+{
+  "format": "mpt.ruleset",
+  "version": 1,
+  "name": "Star Market",
+  "description": "Stars cost more, everyone starts richer and there are no bonus stars at the end: only the stars you buy count. 25 turns.",
+  "titles": ["mp4"],
+  "length": { "turns": 25 },
+  "coins": { "starting": 30 },
+  "stars": { "cost": 30 },
+  "bonus_stars": { "enabled": false }
+}

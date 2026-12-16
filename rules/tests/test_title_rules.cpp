@@ -1,0 +1,97 @@
+// Title rules files: strict parsing, and the built-in set.
+#include <algorithm>
+#include <filesystem>
+#include <set>
+
+#include "support.h"
+
+namespace mpt::rules::test {
+namespace {
+
+std::string replace(std::string s, std::string_view from, std::string_view to) {
+  const std::size_t at = s.find(from);
+  REQUIRE(at != std::string::npos);
+  return s.replace(at, from.size(), to);
+}
+
+std::string parse_error(const std::string& json) {
+  auto parsed = parse_title_rules(json);
+  const Result* bad = std::get_if<Result>(&parsed);
+  REQUIRE(bad != nullptr);
+  return bad->error();
+}
+
+}  // namespace
+
+TEST_CASE("synthetic title rules parse") {
+  TitleRules t = synthetic_title();
+  CHECK(t.title == TitleId::mp5);
+  CHECK(t.boards.size() == 4);
+  CHECK(t.minigames.size() == 8);
+  CHECK(t.capability("board").supported);
+  CHECK_FALSE(synthetic_title("mp5", "turns", {"board"}).capability("board").supported);
+  CHECK(t.board("mp5.board.east")->unlock_required);
+  CHECK_FALSE(t.minigame("mp5.minigame.foxtrot")->excludable);
+}
+
+TEST_CASE("title rules are strict") {
+  const std::string good = synthetic_title_json();
+  CHECK(parse_error(replace(good, R"("frame_rate":60,)", R"("frame_rate":60,"extra":1,)")).find("unknown key") != std::string::npos);
+  CHECK(parse_error(replace(good, R"("cpu_difficulty":{"status":"supported","hook":"synthetic hook"})", R"("x":{})"))
+            .find("unknown option") != std::string::npos);
+  CHECK(parse_error(replace(good, R"(,"cpu_difficulty":{"status":"supported","hook":"synthetic hook"})", ""))
+            .find("no row for 'cpu_difficulty'") != std::string::npos);
+  CHECK(parse_error(replace(good, R"({"status":"supported","hook":"synthetic hook"})", R"({"status":"supported","reason":"r"})"))
+            .find("hook") != std::string::npos);
+  CHECK(parse_error(replace(good, "mp5.minigame.alpha", "mp6.minigame.alpha")).find("not a mp5.minigame ID") != std::string::npos);
+  CHECK(parse_error(replace(good, "mp5.minigame.bravo", "mp5.minigame.alpha")).find("twice") != std::string::npos);
+  CHECK(parse_error(replace(good, R"("type":"2v2")", R"("type":"3v1")")).find("unknown type") != std::string::npos);
+  CHECK(parse_error(replace(good, R"("step":5)", R"("step":0)")).find("length") != std::string::npos);
+  CHECK(parse_error("[]").size() > 0);
+  CHECK(parse_error(replace(good, R"("frame_rate":60,)", R"("frame_rate":60,"unconfirmed":{"owner":"x","fields":["speed"]},)"))
+            .find("unknown member") != std::string::npos);
+  CHECK(synthetic_title().unconfirmed.empty());
+}
+
+TEST_CASE("the built-in title rules") {
+  const std::vector<TitleRules>& all = builtin_title_rules();
+  REQUIRE(all.size() == 1);
+  const TitleRules& mp4 = all[0];
+  CHECK(mp4.title == TitleId::mp4);
+  CHECK(mp4.boards.size() == 8);
+  CHECK(mp4.minigames.size() == 61);
+  CHECK(std::count_if(mp4.minigames.begin(), mp4.minigames.end(), [](const MinigameRule& m) { return m.party_eligible; }) == 46);
+  CHECK(std::count_if(mp4.boards.begin(), mp4.boards.end(), [](const BoardRule& b) { return b.party; }) == 6);
+  // Phase 2's O7 options are the ones P2-12 hooks; the rest are reported as unsupported.
+  for (const char* option : {"board", "turn_count", "starting_coins", "star_cost", "starting_stars", "bonus_stars", "minigame_pool"})
+    CHECK_MESSAGE(mp4.capability(option).supported, option);
+  for (const char* option : {"rounds", "stars_to_win", "bonus_star_awards", "minigame_time_limit", "items", "spaces", "cpu_difficulty",
+                             "per_seat_starting_coins"})
+    CHECK_FALSE_MESSAGE(mp4.capability(option).supported, option);
+  CHECK(mp4.length.default_value == 20);
+  CHECK_FALSE(mp4.capability("cpu_difficulty").supported);
+  // Ranges, defaults and pool rules stay marked until runtime-gc-wii confirms them (P2-12).
+  CHECK(mp4.unconfirmed_owner.find("runtime-gc-wii") != std::string::npos);
+  for (const char* field : {"length", "defaults", "limits", "pool_required_types", "excludable", "unlock_required"})
+    CHECK_MESSAGE(std::find(mp4.unconfirmed.begin(), mp4.unconfirmed.end(), field) != mp4.unconfirmed.end(), field);
+}
+
+TEST_CASE("every data file in presets/ and titles/ is embedded") {
+  std::set<std::string> listed;
+  std::string data = MPT_RULES_DATA;
+  for (std::size_t start = 0;;) {
+    const std::size_t bar = data.find('|', start);
+    listed.insert(data.substr(start, bar - start));
+    if (bar == std::string::npos) break;
+    start = bar + 1;
+  }
+  namespace fs = std::filesystem;
+  for (const char* dir : {"presets", "titles", "schema"}) {
+    for (const fs::directory_entry& e : fs::directory_iterator(fs::path(MPT_RULES_DIR) / dir)) {
+      const std::string rel = std::string(dir) + "/" + e.path().filename().string();
+      CHECK_MESSAGE(listed.count(rel) == 1, (rel + " is not listed in MPT_RULES_DATA (rules/CMakeLists.txt)"));
+    }
+  }
+}
+
+}  // namespace mpt::rules::test

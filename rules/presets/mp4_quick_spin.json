@@ -1,0 +1,19 @@
+{
+  "format": "mpt.ruleset",
+  "version": 1,
+  "name": "Quick Spin",
+  "description": "A short party: 10 turns on a random board, with a few extra coins to get going.",
+  "titles": ["mp4"],
+  "boards": {
+    "pool": [
+      "mp4.board.toads_midway_madness",
+      "mp4.board.goombas_greedy_gala",
+      "mp4.board.shy_guys_jungle_jam",
+      "mp4.board.boos_haunted_bash",
+      "mp4.board.koopas_seaside_soiree"
+    ],
+    "selection": "random"
+  },
+  "length": { "turns": 10 },
+  "coins": { "starting": 20 }
+}

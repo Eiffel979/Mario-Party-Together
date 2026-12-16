@@ -1,0 +1,261 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://mario-party-together.invalid/rules/schema/ruleset.v1.schema.json",
+  "title": "Mario Party Together ruleset, version 1",
+  "description": "A ruleset file (rules/README.md). Every option is optional: an absent option keeps the title's own behaviour. This schema checks the shape only. Whether a title can honour an option, and the ranges a title allows, are checked by the resolver against rules/titles/<id>.json, and an option a title cannot honour is an error, never ignored.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["format", "version", "name", "titles"],
+  "properties": {
+    "format": { "const": "mpt.ruleset" },
+    "version": { "const": 1 },
+    "name": { "allOf": [{ "$ref": "#/definitions/display_text" }, { "maxLength": 48 }] },
+    "description": { "allOf": [{ "$ref": "#/definitions/display_text" }, { "maxLength": 240 }] },
+    "titles": {
+      "description": "Titles whose content the ruleset uses. More than one title needs cross-title support (capability cross_title, Phase 5).",
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 10,
+      "uniqueItems": true,
+      "items": { "$ref": "#/definitions/title_id" }
+    },
+    "boards": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["pool", "selection"],
+      "properties": {
+        "pool": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 64,
+          "uniqueItems": true,
+          "items": { "$ref": "#/definitions/board_id" }
+        },
+        "selection": {
+          "description": "fixed: the pool holds exactly one board. random: one board is drawn from the pool with the session seed.",
+          "enum": ["fixed", "random"]
+        }
+      }
+    },
+    "minigames": {
+      "description": "The minigame pool: every party-eligible minigame of the ruleset's titles that matches include (all of it when include is absent), minus every minigame that matches exclude.",
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "include": { "$ref": "#/definitions/minigame_filter" },
+        "exclude": { "$ref": "#/definitions/minigame_filter" }
+      }
+    },
+    "length": {
+      "description": "How long the party is, in the title's own unit.",
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["turns"],
+          "properties": { "turns": { "type": "integer", "minimum": 1, "maximum": 99 } }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["rounds"],
+          "properties": { "rounds": { "type": "integer", "minimum": 1, "maximum": 99 } }
+        }
+      ]
+    },
+    "minigame_time_limit_seconds": {
+      "description": "Upper limit for every minigame, in seconds. The resolver turns it into frames at the title's frame rate.",
+      "type": "integer",
+      "minimum": 5,
+      "maximum": 600
+    },
+    "coins": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "starting": { "type": "integer", "minimum": 0, "maximum": 999 }
+      }
+    },
+    "stars": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "cost": { "type": "integer", "minimum": 0, "maximum": 999 },
+        "starting": {
+          "description": "Stars every player starts with. Per-seat values go in handicaps.starting_stars.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 99
+        },
+        "to_win": {
+          "description": "The party ends when a player holds this many stars.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 99
+        }
+      }
+    },
+    "bonus_stars": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled"],
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "awards": {
+          "description": "Which bonus stars are given, by the title's award names (rules/titles/<id>.json). Absent: all of the title's awards. Only meaningful with enabled true.",
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 16,
+          "uniqueItems": true,
+          "items": { "$ref": "#/definitions/snake_name" }
+        }
+      }
+    },
+    "items": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["exclude"],
+      "properties": {
+        "exclude": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 128,
+          "uniqueItems": true,
+          "items": { "$ref": "#/definitions/item_id" }
+        }
+      }
+    },
+    "spaces": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["exclude"],
+      "properties": {
+        "exclude": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 64,
+          "uniqueItems": true,
+          "items": { "$ref": "#/definitions/space_id" }
+        }
+      }
+    },
+    "handicaps": {
+      "description": "Per-seat values, seat 1 first. kMaxPlayers is 4 (ruling R-4).",
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "starting_stars": { "$ref": "#/definitions/per_seat_count" },
+        "starting_coins": { "$ref": "#/definitions/per_seat_coins" }
+      }
+    },
+    "cpu": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["difficulty"],
+      "properties": {
+        "difficulty": {
+          "description": "One level for every CPU seat, or one per seat (seat 1 first; the level of a human seat is not used).",
+          "oneOf": [
+            { "$ref": "#/definitions/cpu_level" },
+            {
+              "type": "array",
+              "minItems": 4,
+              "maxItems": 4,
+              "items": { "$ref": "#/definitions/cpu_level" }
+            }
+          ]
+        }
+      }
+    }
+  },
+  "definitions": {
+    "display_text": {
+      "description": "Free text shown to players. The validator also refuses control characters (U+0000-U+001F, U+007F), which a draft-07 pattern cannot express portably.",
+      "type": "string",
+      "minLength": 1
+    },
+    "title_id": {
+      "enum": ["mp1", "mp2", "mp3", "mp4", "mp5", "mp6", "mp7", "mp8", "mp9", "mp10"]
+    },
+    "snake_name": {
+      "type": "string",
+      "maxLength": 64,
+      "pattern": "^[a-z][a-z0-9]*(_[a-z0-9]+)*$"
+    },
+    "board_id": {
+      "type": "string",
+      "maxLength": 96,
+      "pattern": "^mp(10|[1-9])\\.board\\.[a-z][a-z0-9]*(_[a-z0-9]+)*$"
+    },
+    "minigame_id": {
+      "type": "string",
+      "maxLength": 96,
+      "pattern": "^mp(10|[1-9])\\.minigame\\.[a-z][a-z0-9]*(_[a-z0-9]+)*$"
+    },
+    "item_id": {
+      "type": "string",
+      "maxLength": 96,
+      "pattern": "^mp(10|[1-9])\\.item\\.[a-z][a-z0-9]*(_[a-z0-9]+)*$"
+    },
+    "space_id": {
+      "type": "string",
+      "maxLength": 96,
+      "pattern": "^mp(10|[1-9])\\.space\\.[a-z][a-z0-9]*(_[a-z0-9]+)*$"
+    },
+    "minigame_type": {
+      "description": "4p: free for all. 1v3, 2v2: team splits. battle: coins at stake. duel: one against one. bowser: a Bowser event. special: launched by a board event outside the roulette (fortune, story).",
+      "enum": ["4p", "1v3", "2v2", "battle", "duel", "bowser", "special"]
+    },
+    "minigame_filter": {
+      "description": "A minigame matches when it matches every field present (titles AND types AND tags), or when it is listed in ids. An empty filter matches nothing.",
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "titles": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "$ref": "#/definitions/title_id" }
+        },
+        "types": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "$ref": "#/definitions/minigame_type" }
+        },
+        "tags": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 32,
+          "uniqueItems": true,
+          "items": { "$ref": "#/definitions/snake_name" }
+        },
+        "ids": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 512,
+          "uniqueItems": true,
+          "items": { "$ref": "#/definitions/minigame_id" }
+        }
+      }
+    },
+    "per_seat_count": {
+      "type": "array",
+      "minItems": 4,
+      "maxItems": 4,
+      "items": { "type": "integer", "minimum": 0, "maximum": 99 }
+    },
+    "per_seat_coins": {
+      "type": "array",
+      "minItems": 4,
+      "maxItems": 4,
+      "items": { "type": "integer", "minimum": 0, "maximum": 999 }
+    },
+    "cpu_level": { "enum": ["easy", "normal", "hard", "very_hard"] }
+  }
+}
