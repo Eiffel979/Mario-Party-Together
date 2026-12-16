@@ -155,6 +155,46 @@ void NatProbe::poll(std::uint64_t now_us) {
   collect();
 }
 
+// ---- StunKeepalive ----
+
+StunKeepalive::StunKeepalive(StunClient::Send send, const NetAddress& server, const NetAddress& mapped,
+                             std::uint64_t now_us, std::uint64_t interval_us, StunConfig config)
+    : client_(std::move(send), config),
+      server_(server),
+      mapped_(mapped),
+      interval_us_(interval_us),
+      next_us_(now_us + interval_us) {}
+
+void StunKeepalive::collect() {
+  for (const auto& r : client_.takeResults()) {
+    if (!r.mapped) {
+      ++misses_;
+      continue;
+    }
+    misses_ = 0;
+    if (!(*r.mapped == mapped_)) {
+      mapped_ = *r.mapped;
+      changed_ = true;
+    }
+  }
+}
+
+bool StunKeepalive::onDatagram(const NetAddress& from, std::span<const std::byte> datagram, std::uint64_t now_us) {
+  const bool ours = client_.onDatagram(from, datagram, now_us);
+  if (ours) collect();
+  return ours;
+}
+
+void StunKeepalive::poll(std::uint64_t now_us) {
+  client_.poll(now_us);
+  collect();
+  // One refresh at a time: the next starts an interval after the previous one began.
+  if (now_us >= next_us_ && client_.waiting() == 0) {
+    client_.query(server_, now_us);
+    next_us_ = now_us + interval_us_;
+  }
+}
+
 bool directPathPossible(const NatSide& a, const NatSide& b) {
   auto open = [](const NatSide& s) { return s.mapping != NatMapping::endpoint_dependent || s.upnp || s.manual_port; };
   return open(a) || open(b);

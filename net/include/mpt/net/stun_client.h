@@ -15,6 +15,7 @@
 //
 // Times are the network layer's monotonic clock (§3.8); nothing here reaches Session.
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -22,12 +23,20 @@
 #include <optional>
 #include <span>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "mpt/net/address.h"
 #include "mpt/net/wire/stun.h"
 
 namespace mpt::net {
+
+// Public STUN servers to ask by default (ADR 0015 §4.2), as host:port for Resolver and
+// parseHostPort. They see the player's address; that is unavoidable.
+// TODO(frontend-ui): the configurable list and the settings text telling the player that STUN
+// servers see their address belong to the settings screen (coordinator ruling 2026-12-16).
+inline constexpr std::array<std::string_view, 2> kDefaultStunServers = {"stun.l.google.com:19302",
+                                                                        "stun.cloudflare.com:3478"};
 
 struct StunConfig {
   std::uint64_t initial_rto_us = 500'000;
@@ -129,6 +138,42 @@ class NatProbe {
   std::vector<std::pair<NetAddress, NetAddress>> answers_;  // server, mapped
   NatReport report_;
   bool done_ = false;
+};
+
+// Keeps the NAT binding of the game socket open while a room waits in the lobby, and notices
+// when the mapping changes (P2-37). Sends a Binding request to the server every interval: NATs
+// drop idle UDP bindings after as little as 30 s (RFC 4787 REQ-5 asks for at least 2 minutes,
+// many give less), so 15 s by default. A changed mapped address means the published candidate is
+// stale and must be published again; two failed refreshes in a row mean the server is gone.
+class StunKeepalive {
+ public:
+  static constexpr std::uint64_t kDefaultIntervalUs = 15'000'000;
+  static constexpr unsigned kMaxMisses = 2;
+
+  StunKeepalive(StunClient::Send send, const NetAddress& server, const NetAddress& mapped, std::uint64_t now_us,
+                std::uint64_t interval_us = kDefaultIntervalUs, StunConfig config = {});
+
+  bool onDatagram(const NetAddress& from, std::span<const std::byte> datagram, std::uint64_t now_us);
+  void poll(std::uint64_t now_us);
+
+  // The current server-reflexive address.
+  const NetAddress& mapped() const { return mapped_; }
+  // True once after the mapped address changed.
+  bool takeChanged() { return std::exchange(changed_, false); }
+  // The last kMaxMisses refreshes all failed.
+  bool lost() const { return misses_ >= kMaxMisses; }
+  const StunClient& client() const { return client_; }
+
+ private:
+  void collect();
+
+  StunClient client_;
+  NetAddress server_;
+  NetAddress mapped_;
+  std::uint64_t interval_us_;
+  std::uint64_t next_us_;
+  unsigned misses_ = 0;
+  bool changed_ = false;
 };
 
 // One side of a join, for the check before punching (§4.3, D-3: no TURN).

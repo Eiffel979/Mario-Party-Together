@@ -60,13 +60,18 @@ struct FakeStunServer {
 
   NetAddress address() const { return socket.address(); }
 
+  // Moves every client's mapping to a new port, as a NAT that dropped and re-made the binding.
+  std::uint16_t remap = 0;
+
   void serve() {
     while (auto d = socket.receive()) {
       const auto& req = d->payload;
       // A Binding request: type 0x0001, length 0, the magic cookie.
       if (req.size() != 20 || req[0] != std::byte{0} || req[1] != std::byte{1}) continue;
       ++requests;
-      auto resp = successFor(req, natMapping(d->from.simEndpoint(), index, dependent));
+      NetAddress mapped = natMapping(d->from.simEndpoint(), index, dependent);
+      mapped.port = static_cast<std::uint16_t>(mapped.port + remap);
+      auto resp = successFor(req, mapped);
       switch (mode) {
         case Mode::answer:
           socket.send(d->from, resp);
@@ -414,4 +419,41 @@ TEST_CASE("a join is refused before punching only when both sides are symmetric 
   CHECK(directPathPossible(sym, NatSide{NatMapping::endpoint_dependent, true, false}));   // UPnP on one side
   CHECK(directPathPossible(NatSide{NatMapping::endpoint_dependent, false, true}, sym));   // a forwarded port
   CHECK(std::string(kBothSymmetricMessage) == "Both networks block direct connections; forward a port on one side");
+}
+
+TEST_CASE("the lobby keepalive refreshes every 15 s, reports a new mapping and a lost server") {
+  World w(1);
+  Client c(w.net);
+  const NetAddress first = natMapping(c.ep, 0, false);
+  StunKeepalive ka(c.sender(), w.servers[0]->address(), first, w.net.now());
+  auto run = [&](std::uint64_t ms) {
+    const std::uint64_t until = w.net.now() + ms * kMs;
+    while (w.net.now() < until) {
+      w.step(100 * kMs);
+      c.pump(w.net.now(), [&](const NetAddress& from, const std::vector<std::byte>& d) { ka.onDatagram(from, d, w.net.now()); });
+      ka.poll(w.net.now());
+    }
+  };
+  run(14'900);
+  CHECK(w.servers[0]->requests == 0);
+  run(46'000);  // refreshes at 15, 30, 45 and 60 s
+  CHECK(w.servers[0]->requests == 4);
+  CHECK_FALSE(ka.takeChanged());
+  CHECK(ka.mapped() == first);
+  CHECK_FALSE(ka.lost());
+
+  w.servers[0]->remap = 7;  // the NAT moved us
+  run(15'000);
+  CHECK(ka.takeChanged());
+  CHECK_FALSE(ka.takeChanged());  // reported once
+  CHECK(ka.mapped().port == first.port + 7);
+
+  w.servers[0]->mode = FakeStunServer::Mode::silent;
+  run(15'000 + 5'000);
+  CHECK_FALSE(ka.lost());  // one miss
+  run(15'000);
+  CHECK(ka.lost());
+  w.servers[0]->mode = FakeStunServer::Mode::answer;
+  run(15'000);
+  CHECK_FALSE(ka.lost());  // back
 }
