@@ -58,6 +58,7 @@ Cross-platform identity is a **Phase 1 exit requirement** (D5): the same replay 
     - (b) a semantic (manifest-driven) serializer that writes state by value and rebuilds the pointers;
     - (c) recover from desyncs by reloading the last agreed checkpoint state **only among peers on the same platform and build**, and otherwise by re-simulating from a checkpoint the host broadcasts;
     - (d) restrict netplay to peers on the same platform.
+    - *Closed 2026-12-15 by ADR 0014 (Accepted): states are portable across processes and machines of the same build and platform (a)+(d), with re-simulation (c) for public peers.*
     - *Note 2026-12-13 (architect, Phase 2 plan): the time box now runs to gate G2b of `docs/phases/phase-2.md`, the acceptance of ADR 0014, which closes this exception. Phase 2 work that loads no state from another process (transport, lockstep, rulesets, the room list) starts before it; desync recovery, rejoin and any cross-process load wait for it.*
 
 ### Save states into a fresh process (Phase 1 exit criterion E5)
@@ -738,6 +739,8 @@ M4-03 found this while probing soft locks with `--party-save-at` and `--party-re
 - **One thing found by reading, not by a run.** The narrowed E5 is "save, destroy the runtime, create a fresh runtime in the same process, load". Destroying the last `Mp4Runtime` unloads the game module (`runtimes/gc_wii/mp4/host/src/module_loader.h`), and the fresh runtime loads it again. On Windows a reload makes a new cookie. So the in-process round trip may fail the same way when a guarded frame is suspended at the save. Whether it does depends on the frame it saves at. On Linux the canary belongs to the process, so a reload does not change it.
 
 ### Decision
+*Decided 2026-12-15 by ADR 0014: candidate (i), a fixed guard value per build, plus a scrub of dead stack at save time.*
+
 **1. Fresh-process save states with stack guards are a Phase 2 item.** They are decided in the ADR that closes the §10 exception, with the rest of the fresh-process case (M4-D). Nothing is fixed for it in Phase 1.
 - **Why.** No Phase 1 exit criterion loads a state in another process. The fixes that work (below) all touch how the game module is built or what a save state holds, which is exactly what the §10 ADR decides. A Phase 1 patch would pick one of its candidates early, without the netplay requirements on the table.
 - **Until then:** `--party-resume` stays diagnosis only, and no shell, netplay or UI feature loads a state made by another process. A clean refusal of such a state (a `Result` failure instead of a fail-fast) is part of the Phase 2 work. It is not needed in Phase 1, because no shipped path can reach it.

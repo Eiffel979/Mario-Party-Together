@@ -1,0 +1,123 @@
+// Fuzz target for the netplay wire parser (ADR 0015 §2, P2-31): datagram classification and
+// parsing, the message stream inside a data packet, fragment reassembly, the replay window, and
+// the reliable layer that consumes decrypted payloads.
+// Everything here runs on bytes from the network before or right after decryption, so it must
+// never crash, read out of bounds or grow without bound, whatever the input.
+//
+// Built two ways (see net/CMakeLists.txt): with -fsanitize=fuzzer as a libFuzzer target
+// (MPT_NET_LIBFUZZER=ON, clang), and always as mpt_net_fuzz_replay, which runs the same entry
+// point over a seeded set of mutated inputs and any corpus files given on the command line.
+
+#include <cstddef>
+#include <cstdint>
+#include <cstdlib>
+#include <span>
+#include <vector>
+
+#include "mpt/net/reliable.h"
+#include "mpt/net/wire/messages.h"
+#include "mpt/net/wire/packet.h"
+
+namespace {
+
+using namespace mpt::net::wire;
+
+[[noreturn]] void violated() { std::abort(); }
+void require(bool ok) {
+  if (!ok) violated();
+}
+
+void fuzzDatagram(std::span<const std::byte> in) {
+  const DatagramKind kind = classifyDatagram(in);
+  const auto parsed = parseDatagram(in);
+  if (!parsed) return;
+  require(kind == DatagramKind::ours);
+  require(in.size() <= kMaxDatagram);
+  require(parsed->header_bytes.size() == kOuterHeaderSize);
+  require(parsed->header_bytes.size() + parsed->body.size() == in.size());
+  // The header writes back to the same bytes.
+  std::vector<std::byte> again;
+  writeOuterHeader(parsed->header, again);
+  require(again.size() == kOuterHeaderSize);
+  for (std::size_t i = 0; i < kOuterHeaderSize; ++i) require(again[i] == in[i]);
+}
+
+void fuzzStream(std::span<const std::byte> in, std::uint64_t now_us) {
+  MessageStreamReader reader(in);
+  Reassembler reassembler;
+  std::size_t messages = 0;
+  MessageView m;
+  for (;;) {
+    const auto next = reader.next(m);
+    if (next != MessageStreamReader::Next::message) break;
+    require(reader.prefix().has_value());
+    require(m.body.size() <= in.size());
+    // Every message the reader accepts re-encodes to a stream the reader accepts again.
+    MessageStreamWriter writer(*reader.prefix());
+    if (writer.add(m)) {
+      MessageStreamReader again(writer.payload());
+      MessageView m2;
+      require(again.next(m2) == MessageStreamReader::Next::message);
+      require(m2.type == m.type && m2.flags == m.flags && m2.body.size() == m.body.size());
+    }
+    if (m.fragment()) {
+      Reassembler::Complete done;
+      const auto r = reassembler.add(m, now_us, done);
+      require(reassembler.inProgress() <= Reassembler::kMaxConcurrent);
+      if (r == Reassembler::Result::complete) require(done.body.size() <= Reassembler::kMaxMessage);
+      if (r == Reassembler::Result::malformed) break;
+    }
+    now_us += 1000;
+    require(++messages <= in.size());  // each message consumes at least one byte
+  }
+  reassembler.timedOut(now_us + Reassembler::kTimeoutUs);
+  require(reassembler.inProgress() == 0);
+}
+
+void fuzzReplay(std::span<const std::byte> in) {
+  ReplayWindow window;
+  for (std::size_t i = 0; i + 8 <= in.size(); i += 8) {
+    std::uint64_t seq = 0;
+    for (std::size_t b = 0; b < 8; ++b) seq |= std::to_integer<std::uint64_t>(in[i + b]) << (8 * b);
+    seq >>= std::to_integer<unsigned>(in[i]) & 0x3Fu;  // mostly small, nearby numbers
+    if (window.fresh(seq)) {
+      window.accept(seq);
+      require(!window.fresh(seq));
+    }
+  }
+}
+
+// The input as decrypted payloads from a peer: whole, then its second half, then its first.
+void fuzzReliable(std::span<const std::byte> in) {
+  mpt::net::ReliableLink link(0);
+  // Let the link send a few packets first so acks for seqs 1..3 are legal.
+  const std::byte app[4] = {};
+  link.sendReliable(0x0201, app);
+  (void)link.flush(0, 1);
+  (void)link.flush(300'000, 2);
+  (void)link.flush(600'000, 3);
+  const std::span<const std::byte> parts[3] = {in, in.subspan(in.size() / 2), in.first(in.size() / 2)};
+  std::uint64_t now = 1'000'000;
+  for (std::uint64_t i = 0; i < 3; ++i) {
+    link.onPacket(i + 1, parts[i], now);
+    now += 20'000;
+    (void)link.flush(now, 4 + i);
+    for (const auto& d : link.takeDelivered()) require(d.body.size() <= mpt::net::ReliableLink::kMaxMessage);
+  }
+  link.update(now + 11'000'000);
+  require(link.closed());  // silent for over 10 s
+  require(link.queuedBytes() == 0);
+}
+
+}  // namespace
+
+extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size) {
+  const std::span<const std::byte> in(reinterpret_cast<const std::byte*>(data), size);
+  fuzzDatagram(in);
+  fuzzStream(in, size);
+  // The same bytes as the inside of a data packet behind an outer header.
+  if (size > kOuterHeaderSize) fuzzStream(in.subspan(kOuterHeaderSize), 0);
+  fuzzReplay(in);
+  fuzzReliable(in);
+  return 0;
+}

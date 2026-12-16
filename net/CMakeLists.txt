@@ -1,8 +1,8 @@
 # net/: online play (owner: netplay, ADR 0015).
 #
-# mpt_net_sim  deterministic network simulator (ADR 0015 §8, P2-32): virtual time, seeded
-#              per-link PRNG, no sockets, no wall clock, no threads. Plain C++20, no
-#              dependencies, so every netplay test in public CI can run on it.
+# mpt_net_sim   deterministic network simulator (ADR 0015 §8, P2-32): virtual time, seeded
+#               per-link PRNG, no sockets, no wall clock, no threads. Plain C++20, no
+#               dependencies, so every netplay test in public CI can run on it.
 
 add_library(mpt_net_sim
   src/sim/network_sim.cpp
@@ -10,6 +10,43 @@ add_library(mpt_net_sim
 add_library(mpt::net_sim ALIAS mpt_net_sim)
 target_include_directories(mpt_net_sim PUBLIC include)
 mpt_set_warnings(mpt_net_sim)
+
+# mpt_net_wire  netplay wire format (ADR 0015 §2): outer datagram framing, the inner message
+#               stream, fragment reassembly and the replay window. No crypto, no sockets: every
+#               parser takes a bounded span and never trusts it (§2.4).
+add_library(mpt_net_wire
+  src/wire/messages.cpp
+  src/wire/packet.cpp
+)
+add_library(mpt::net_wire ALIAS mpt_net_wire)
+target_include_directories(mpt_net_wire PUBLIC include)
+mpt_set_warnings(mpt_net_wire)
+
+# mpt_net_crypto  Noise NK handshake and packet encryption on libsodium (ADR 0015 §1.2).
+find_package(unofficial-sodium CONFIG REQUIRED)
+add_library(mpt_net_crypto
+  src/crypto/noise.cpp
+)
+add_library(mpt::net_crypto ALIAS mpt_net_crypto)
+target_include_directories(mpt_net_crypto PUBLIC include)
+target_link_libraries(mpt_net_crypto PRIVATE unofficial-sodium::sodium)
+mpt_set_warnings(mpt_net_crypto)
+
+# mpt_net_transport  the handshake on the wire (cookies, half-open table) and the encrypted
+#                    data channel (ADR 0015 §1.2, §2.1).
+add_library(mpt_net_transport
+  src/handshake.cpp
+  src/reliable.cpp
+  src/socket.cpp
+  src/endpoint.cpp
+)
+add_library(mpt::net_transport ALIAS mpt_net_transport)
+target_include_directories(mpt_net_transport PUBLIC include)
+target_link_libraries(mpt_net_transport PUBLIC mpt::net_wire mpt::net_crypto mpt::net_sim)
+if(WIN32)
+  target_link_libraries(mpt_net_transport PRIVATE ws2_32)
+endif()
+mpt_set_warnings(mpt_net_transport)
 
 if(MPT_BUILD_TESTS)
   find_package(doctest CONFIG REQUIRED)
@@ -23,4 +60,54 @@ if(MPT_BUILD_TESTS)
   target_link_libraries(mpt_net_sim_tests PRIVATE mpt::net_sim doctest::doctest)
   mpt_set_warnings(mpt_net_sim_tests)
   add_test(NAME net_sim_selftest COMMAND mpt_net_sim_tests)
+
+  add_executable(mpt_net_wire_tests
+    tests/main.cpp
+    tests/test_wire_packet.cpp
+    tests/test_wire_messages.cpp
+  )
+  target_link_libraries(mpt_net_wire_tests PRIVATE mpt::net_wire doctest::doctest)
+  mpt_set_warnings(mpt_net_wire_tests)
+  add_test(NAME net_wire COMMAND mpt_net_wire_tests)
+
+  add_executable(mpt_net_crypto_tests
+    tests/main.cpp
+    tests/test_noise.cpp
+  )
+  target_link_libraries(mpt_net_crypto_tests PRIVATE mpt::net_crypto doctest::doctest nlohmann_json::nlohmann_json)
+  target_compile_definitions(mpt_net_crypto_tests PRIVATE MPT_NET_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")
+  mpt_set_warnings(mpt_net_crypto_tests)
+  add_test(NAME net_crypto COMMAND mpt_net_crypto_tests)
+
+  add_executable(mpt_net_transport_tests
+    tests/main.cpp
+    tests/test_handshake.cpp
+    tests/test_reliable.cpp
+    tests/test_endpoint.cpp
+  )
+  target_link_libraries(mpt_net_transport_tests PRIVATE mpt::net_transport mpt::net_sim doctest::doctest)
+  mpt_set_warnings(mpt_net_transport_tests)
+  add_test(NAME net_transport COMMAND mpt_net_transport_tests)
+
+  # The wire fuzz target replayed over seeded mutations: runs everywhere as a plain test. qa
+  # runs the libFuzzer build in CI (P2-73).
+  add_executable(mpt_net_fuzz_replay
+    fuzz/fuzz_wire.cpp
+    fuzz/replay_main.cpp
+  )
+  target_link_libraries(mpt_net_fuzz_replay PRIVATE mpt::net_transport mpt::net_sim)
+  mpt_set_warnings(mpt_net_fuzz_replay)
+  add_test(NAME net_fuzz_wire_replay COMMAND mpt_net_fuzz_replay)
+endif()
+
+# libFuzzer build of the wire fuzz target (clang only):
+#   cmake -DMPT_NET_LIBFUZZER=ON -DCMAKE_CXX_COMPILER=clang++ ...
+#   ./mpt_net_fuzz_wire -max_total_time=60 corpus_dir
+option(MPT_NET_LIBFUZZER "Build the netplay wire parser as a libFuzzer target (clang)" OFF)
+if(MPT_NET_LIBFUZZER)
+  add_executable(mpt_net_fuzz_wire fuzz/fuzz_wire.cpp)
+  target_link_libraries(mpt_net_fuzz_wire PRIVATE mpt::net_transport)
+  target_compile_options(mpt_net_fuzz_wire PRIVATE -fsanitize=fuzzer,address,undefined)
+  target_link_options(mpt_net_fuzz_wire PRIVATE -fsanitize=fuzzer,address,undefined)
+  mpt_set_warnings(mpt_net_fuzz_wire)
 endif()

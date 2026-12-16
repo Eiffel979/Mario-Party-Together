@@ -33,9 +33,11 @@ Every source we currently pin or install, with its license. All are compatible w
 | Dawn's fetched dependencies: abseil-cpp, SPIRV-Tools (Apache-2.0); SPIRV-Headers (MIT AND CC-BY-4.0); Vulkan-Headers (Apache-2.0 AND MIT); Vulkan-Utility-Libraries (Apache-2.0 AND MIT AND CC-BY-4.0); webgpu-headers (BSD-3-Clause); jinja2, markupsafe (BSD-3-Clause, build-time code generation only) | `dawn.lock` | as listed | Yes. Apache-2.0 is compatible with GPL-3.0 (either form), not with GPL-2.0. |
 | SDL3 | `vcpkg.json` (baseline `9e593bb`) | Zlib (with some Apache-2.0 and MIT parts per vcpkg's SPDX) | Yes |
 | nlohmann-json, doctest, fmt, RmlUi, itlib, robin-hood-hashing, brotli | `vcpkg.json` and transitive | MIT | Yes |
+| json-schema-validator (`pboettch/json-schema-validator`, 2.4.0 at the baseline; validates ruleset files in `rules/`, P2-40) | `vcpkg.json` | MIT | Yes. Built on nlohmann-json (MIT, the row above), which `rules/` also links directly. |
 | FreeType (RmlUi dependency) | transitive | FTL OR GPL-2.0-or-later | Yes (FTL is GPL-3.0-compatible; we may also elect GPL-2.0-or-later) |
 | abseil (gc-wii feature) | `vcpkg.json` | Apache-2.0 | Yes |
 | xxhash | `vcpkg.json` | BSD-2-Clause | Yes |
+| libsodium (netplay crypto, ADR 0015 §1; added with P2-31, row drafted by netplay, approved (architect, 2026-12-15)) | `vcpkg.json` (port 1.0.22 at baseline `9e593bb`) | ISC | Yes |
 | libpng, zlib, bzip2 | `vcpkg.json` and transitive | libpng-2.0, Zlib, bzip2-1.0.6 | Yes |
 | sqlite3 | `vcpkg.json` | public domain (blessing) | Yes |
 | tracy (headers only) | `vcpkg.json` | BSD-3-Clause | Yes |
