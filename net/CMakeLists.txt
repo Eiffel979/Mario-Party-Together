@@ -45,11 +45,14 @@ add_library(mpt_net_transport
   src/candidates.cpp
   src/resolver.cpp
   src/upnp.cpp
+  src/upnp_miniupnpc.cpp
 )
 add_library(mpt::net_transport ALIAS mpt_net_transport)
 target_include_directories(mpt_net_transport PUBLIC include)
 find_package(Threads REQUIRED)  # the resolver's worker thread
 target_link_libraries(mpt_net_transport PUBLIC mpt::net_wire mpt::net_crypto mpt::net_sim PRIVATE Threads::Threads)
+find_package(miniupnpc CONFIG REQUIRED)  # UPnP-IGD (ADR 0012), used by upnp_miniupnpc.cpp only
+target_link_libraries(mpt_net_transport PRIVATE miniupnpc::miniupnpc)
 if(WIN32)
   target_link_libraries(mpt_net_transport PRIVATE ws2_32)
 endif()

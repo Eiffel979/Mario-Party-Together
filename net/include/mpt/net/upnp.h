@@ -34,6 +34,11 @@ class IUpnpBackend {
   virtual void remove(const Mapping& mapping) = 0;
 };
 
+// The miniupnpc backend (net/src/upnp_miniupnpc.cpp): SSDP discovery, then a UDP mapping on a
+// connected gateway with a public IPv4 address. Not exercised in CI (no router there); tests use
+// a fake backend.
+std::shared_ptr<IUpnpBackend> makeMiniupnpcBackend();
+
 class UpnpPortMapper {
  public:
   static constexpr std::uint32_t kLeaseS = 3600;            // asked for; renewed at half
