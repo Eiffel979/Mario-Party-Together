@@ -3,6 +3,7 @@
 #include <sodium.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdlib>
 #include <cstring>
 
@@ -42,12 +43,16 @@ bool initialize() { return sodium_init() >= 0; }
 
 void requireInitialized() {
   // Never run crypto without a working libsodium: no keys, no randomness, no handshakes.
+  static std::atomic<bool> started{false};
+  if (started.load(std::memory_order_acquire)) return;
   if (!initialize()) std::abort();
+  started.store(true, std::memory_order_release);
 }
 
 void wipe(void* data, std::size_t size) { sodium_memzero(data, size); }
 
 KeyPair generateKeyPair() {
+  requireInitialized();  // a host makes its room key before listen() (#153)
   KeyPair kp;
   randombytes_buf(kp.private_key.data(), kp.private_key.size());
   crypto_scalarmult_base(kp.public_key.data(), kp.private_key.data());
@@ -89,7 +94,10 @@ bool aeadDecrypt(const Key32& key, std::uint64_t n, std::span<const std::byte> a
   return true;
 }
 
-void randomBytes(std::span<std::uint8_t> out) { randombytes_buf(out.data(), out.size()); }
+void randomBytes(std::span<std::uint8_t> out) {
+  requireInitialized();
+  randombytes_buf(out.data(), out.size());
+}
 
 std::array<std::uint8_t, 16> keyedHash16(const Key32& key, std::span<const std::uint8_t> data) {
   std::array<std::uint8_t, 16> out{};

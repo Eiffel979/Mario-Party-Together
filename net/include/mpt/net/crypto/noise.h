@@ -28,10 +28,14 @@ using Hash64 = std::array<std::uint8_t, 64>;
 
 // Starts libsodium. Safe to call more than once and from several threads. Returns false only if
 // libsodium cannot start; nothing in this header may be used then.
+//
+// The application calls this once at startup, before any online screen, and shows an error
+// (online play unavailable) if it returns false. requireInitialized() below stays as the
+// backstop: it aborts rather than run crypto without libsodium (#153).
 bool initialize();
 // initialize(), and abort if libsodium cannot start. Called by every entry point that uses
-// crypto (Endpoint::listen and connect, the handshake classes), so a caller cannot forget it
-// (qa A5).
+// crypto (Endpoint::listen and connect, the handshake classes, generateKeyPair, randomBytes), so
+// a caller cannot forget it (qa A5, #153). Cheap once libsodium has started.
 void requireInitialized();
 
 // Every copy wipes its private key when it is destroyed (qa A4).
