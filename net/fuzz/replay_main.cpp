@@ -15,11 +15,17 @@
 #include <string>
 #include <vector>
 
+#if defined(_WIN32)
+#include <crtdbg.h>
+#endif
+
+#include "mpt/net/lockstep/messages.h"
 #include "mpt/net/sim/sim_rng.h"
 #include "mpt/net/wire/messages.h"
 #include "mpt/net/wire/packet.h"
 
 extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size);
+extern std::uint64_t g_mpt_fuzz_case;  // fuzz_wire.cpp
 
 namespace {
 
@@ -83,6 +89,18 @@ std::vector<Bytes> seeds() {
     frags.add(f);
   }
   out.push_back(toU8(frags.payload()));
+
+  // A lockstep InputBlock with repeats and changes.
+  std::vector<mpt::net::lockstep::Pads> frames(5);
+  for (std::size_t f = 0; f < frames.size(); ++f) {
+    for (std::size_t s = 0; s < mpt::kMaxPlayers; ++s) {
+      frames[f][s].connected = 1;
+      frames[f][s].buttons = static_cast<std::uint32_t>((f / 2) * 3 + s);
+    }
+  }
+  std::vector<std::byte> block;
+  mpt::net::lockstep::encodeBlock(40, mpt::net::lockstep::kAllSeats, frames, block);
+  out.push_back(toU8(block));
   out.push_back({});
   return out;
 }
@@ -128,12 +146,40 @@ Bytes mutate(const Bytes& seed, mpt::net::sim::SimRng& rng) {
   return b;
 }
 
+// A .hex file (the checked-in regressions: text, so the compliance scan and reviewers can read
+// them) holds hex byte pairs separated by whitespace; lines starting with '#' are comments.
+Bytes fromHex(const Bytes& text) {
+  Bytes out;
+  int high = -1;
+  bool comment = false;
+  for (std::uint8_t c : text) {
+    if (c == '\n') comment = false;
+    if (comment) continue;
+    if (c == '#') {
+      comment = true;
+      continue;
+    }
+    int v = -1;
+    if (c >= '0' && c <= '9') v = c - '0';
+    if (c >= 'a' && c <= 'f') v = c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') v = c - 'A' + 10;
+    if (v < 0) continue;
+    if (high < 0) {
+      high = v;
+    } else {
+      out.push_back(static_cast<std::uint8_t>(high * 16 + v));
+      high = -1;
+    }
+  }
+  return out;
+}
+
 std::size_t replayPath(const std::filesystem::path& p) {
   std::size_t n = 0;
   auto one = [&](const std::filesystem::path& f) {
     std::ifstream in(f, std::ios::binary);
-    const Bytes b((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-    run(b);
+    const Bytes raw((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    run(f.extension() == ".hex" ? fromHex(raw) : raw);
     ++n;
   };
   if (std::filesystem::is_directory(p)) {
@@ -148,7 +194,23 @@ std::size_t replayPath(const std::filesystem::path& p) {
 
 }  // namespace
 
+// A failed check aborts. On Windows a debug build would then open a modal "abort() has been
+// called" dialog and hang CI or a desktop run until someone clicks it: send every CRT report
+// to stderr and skip the abort message box and Windows Error Reporting instead.
+void neverOpenDialogs() {
+#if defined(_WIN32)
+  _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
+#if defined(_DEBUG)  // the report functions are empty macros outside the debug CRT
+  for (int type : {_CRT_WARN, _CRT_ERROR, _CRT_ASSERT}) {
+    _CrtSetReportMode(type, _CRTDBG_MODE_FILE);
+    _CrtSetReportFile(type, _CRTDBG_FILE_STDERR);
+  }
+#endif
+#endif
+}
+
 int main(int argc, char** argv) {
+  neverOpenDialogs();
   std::uint64_t iterations = 200'000;
   std::size_t files = 0;
   for (int i = 1; i < argc; ++i) {
@@ -161,12 +223,13 @@ int main(int argc, char** argv) {
   }
 
   const auto base = seeds();
-  for (const auto& s : base) run(s);
+  for (const auto& s : base) run(s);  // seeds and corpus files leave g_mpt_fuzz_case unset
   mpt::net::sim::SimRng rng(20261215);
   for (std::uint64_t i = 0; i < iterations; ++i) {
     // Mutations stack on earlier mutations a third of the time, to reach deeper states.
     Bytes b = mutate(base[rng.below(base.size())], rng);
     if (rng.below(3) == 0) b = mutate(b, rng);
+    g_mpt_fuzz_case = i;
     run(b);
   }
   std::printf("fuzz replay: %zu corpus files, %zu seeds, %llu mutations, no failures\n", files, base.size(),
