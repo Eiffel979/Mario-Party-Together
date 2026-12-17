@@ -311,7 +311,7 @@ Each dependency is added to `vcpkg.json` only in the PR that first uses it, and 
 - **U-2 (2026-12-15): Cloudflare Workers with Durable Objects.** The user created the account. Deployment is a GitHub Actions job using a scoped API token and the account ID that the user stores as repository secrets; agents never see, request or handle the token. The Worker and the deploy job are built in P2-36, after this ADR is accepted (§5.5).
 
 ## Amendment for P2-33: session-state messages (drafted by netplay, 2026-12-16; accepted by architect, 2026-12-16)
-Building the lockstep session states (§3.6) needed message numbers and a few rulings the text above left open. The coordinator's rulings of 2026-12-16 are folded in. Nothing has shipped, so `protocol_version` does not change.
+Building the lockstep session states (§3.6) needed message numbers and a few rulings the text above left open. The coordinator's rulings of 2026-12-16 are folded in. Nothing has shipped, so `protocol_version` does not change. qa's review of #155 added the `End.frame` rules in item 2, the send-failure rule in item 4, and items 6 and 7 (coordinator rulings of 2026-12-17).
 
 1. **Message numbers (§2.3 lockstep range).** All three are reliable, critical, and sent at a frame boundary.
 
@@ -324,12 +324,22 @@ Building the lockstep session states (§3.6) needed message numbers and a few ru
    - `Pause.reason`: `peer_lost = 1`. `Pause.seat_mask` names every seat of the lost peer, so a peer holding two seats is named in full; it is never 0 and has no bit at or above `kMaxPlayers`.
    - `End.reason`: `host_ended = 1`, `desync = 2` (the host ended after a desync, §3.5), `halted = 3` (the host's title halted or faulted).
    - Any other reason, mask or body size is malformed. Every body a decoder accepts re-encodes to the same bytes (fuzzed, §2.4).
-2. **`frame` is the first frame the host did not confirm.** After a `Pause` or `End` the host confirms nothing more but keeps sending the frames it already confirmed, so every peer steps up to `frame` and stops there, and all trails end at the same frame.
+2. **`frame` is the first frame no peer may step** (qa B1). After a `Pause` or `End` the host confirms nothing more but keeps sending the frames it already confirmed, so every peer steps up to `frame` and stops there, and all trails end at the same frame.
+   - For `Pause` and for `End{host_ended}` or `End{desync}`, `frame` is the first frame the host did not confirm.
+   - For `End{halted}`, `frame` is the first frame the host did not successfully step. The host never sends it, and its hash is in no trail. Peers never step it or any later frame, even frames they already hold.
+   - On `End`, a peer sets its stop frame to `End.frame`, steps up to it whatever it was paused at, then ends and closes. An `End.frame` below the peer's next frame is malformed.
+   - After `End` the host keeps sending confirmed frames until each peer has closed, or for 5 s at most, then closes the rest.
 3. **States (§3.6).**
    - A lost peer (10 s of silence, `Leave`, or a protocol break, item 4) is dropped by the host, which broadcasts `Pause{peer_lost}`; everyone is `paused(peer_lost)`. A peer that holds no seat pauses nothing.
    - A `Desync` (§3.5) is itself the move to `paused(desync)`; no `Pause` is sent.
-   - Until P2-35 the host's only way on from a pause is `End`: `ended(desync)` after a desync, else `ended(host_ended)`. Peers close their connection when `End` arrives.
+   - Until P2-35 the host's only way on from a pause is `End`: `ended(desync)` after a desync, else `ended(host_ended)`. Peers close their connection once they reach `End.frame` (item 2).
    - A peer sends `Leave` when its user leaves, when it refuses a host value (`host_values`, R15-9, R15-17) and when its own title halts, so the host drops it at once instead of after 10 s.
    - **No `Resume` yet:** leaving a pause for `running` needs rejoin or resync and comes with ADR 0014 (P2-35), whose messages use the 0x0300 range.
 4. **A protocol fault belongs to the peer, not the session.** A malformed or unknown critical message from one peer closes that peer's connection (`malformed` or `protocol`) and is handled as a lost peer: the session pauses for the others instead of ending.
+   - A reliable message that cannot be queued (the link's queue is full) is never dropped silently (qa A5). On the host that peer is lost; on a peer the host is lost.
 5. **Reserved: late-peer notice.** The "waiting for Player *n*" overlay after 2 s (§3.6) needs the host to tell peers which seat is late. That message is reserved for frontend-ui's overlay item (P2-62) and has no number yet.
+6. **Playout pacing (§3.3).** A peer plays out a fixed lag behind its tick count. Each tick on which it is running, could step and has no confirmed frame waits one tick and pulls its target back one frame for good, up to 8 frames of lag. A tick held by a pause or by `End` is not a wait and does not grow the lag. Lag decay is a follow-up.
+7. **Input delay changes (§3.4, qa A1, A2).**
+   - The host announces one change at a time. It refuses a new `changeInputDelay` while its last change is still pending (its `effective_frame` is after the host's next frame).
+   - A peer keeps an ordered list of changes, because a peer behind the host can receive the next change before the previous one is in force there. `D(f)` is the delay of the last change whose `effective_frame` is at or before `f`. A change leaves the list once it is in force for every frame still to come.
+   - A peer refuses a change with `host_values` (and `Leave`) when its delay is outside 2–15, when its `effective_frame` is not after the last pending change's (out of order), or when `effective_frame < next + D` with `next` the peer's next frame and `D` its current delay (too early: samples for those frames have gone out).
