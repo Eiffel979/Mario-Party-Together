@@ -87,7 +87,7 @@ std::size_t ReliableLink::maxUnreliableBody() { return bodyRoom(0); }
 std::size_t ReliableLink::maxReliableBody() { return bodyRoom(kFlagReliable); }
 std::size_t ReliableLink::maxFragmentBody() { return bodyRoom(kFlagReliable | kFlagFragment); }
 
-ReliableLink::ReliableLink(std::uint64_t now_us) : last_recv_us_(now_us) {}
+ReliableLink::ReliableLink(std::uint64_t now_us) : created_us_(now_us), last_recv_us_(now_us) {}
 
 // ---- sending ----
 
@@ -192,14 +192,17 @@ std::vector<std::vector<std::byte>> ReliableLink::flush(std::uint64_t now_us, st
   }
   pongs_due_.clear();
   if (!pinged_ || now_us - last_ping_us_ >= kPingIntervalUs) {
-    bodies.push_back(u64Body(now_us));
+    // The token is the time since the link was made, not the raw clock, so it does not reveal
+    // how long this machine has been up (qa A8, #153).
+    const std::uint64_t token = now_us - created_us_;
+    bodies.push_back(u64Body(token));
     MessageView m;
     m.type = static_cast<std::uint16_t>(TransportMsg::ping);
     m.body = bodies.back();
     packer.add(m);
     pinged_ = true;
     last_ping_us_ = now_us;
-    pings_sent_.push_back(now_us);
+    pings_sent_.push_back(token);
     if (pings_sent_.size() > kPingsRemembered) pings_sent_.pop_front();
   }
 
@@ -343,9 +346,10 @@ void ReliableLink::handleMessage(const MessageView& m, std::uint64_t now_us) {
         wire::ByteReader r(m.body);
         const std::uint64_t token = r.u64();
         auto it = std::find(pings_sent_.begin(), pings_sent_.end(), token);
-        if (it == pings_sent_.end() || token > now_us) return;  // not one of ours, or answered
+        const std::uint64_t age = now_us - created_us_;
+        if (it == pings_sent_.end() || token > age) return;  // not one of ours, or answered
         pings_sent_.erase(it);
-        recordRtt(now_us - token);
+        recordRtt(age - token);
         return;
       }
       case static_cast<std::uint16_t>(TransportMsg::close): {
