@@ -17,6 +17,7 @@
 
 #include "aram_checks.h"
 #include "copy_trap.h"
+#include "libco/libco.h"
 #include "module_symbols.h"
 #include "mpt/core/input.h"
 #include "mpt/core/state.h"
@@ -97,6 +98,9 @@ MptMp4Game* g_game = nullptr;
 // side: never saved or hashed itself; it names what the state hash visits.
 mpt::mp4::ModuleSymbols g_symbols;
 bool g_symbols_loaded = false;
+// libco.c's s_caller.sp (mpt_co_caller_sp_field): saved with the game data, never hashed.
+std::uintptr_t g_caller_sp = 0;
+std::size_t g_caller_sp_size = 0;
 
 // SdkConfig::pointer_id: a stable ID for a pointer into the module (a function or a module data
 // symbol, by name and offset), 0 for anything else.
@@ -122,6 +126,24 @@ bool loadSymbols(std::string& error) {
   if (!g_symbols.load(gameRanges(), error)) {
     error = "symbol table: " + error;
     return false;
+  }
+  // The calling context's saved stack pointer (libco.c's s_caller) is in the game data range, so it is
+  // saved, but the symbol pass leaves it out (ADR 0002 rule 4, #111). It must lie inside one game data
+  // symbol's bytes, or the mask would miss it.
+  {
+    const void* sp = nullptr;
+    std::size_t sp_size = 0;
+    mpt_co_caller_sp_field(&sp, &sp_size);
+    const auto at = reinterpret_cast<std::uintptr_t>(sp);
+    std::size_t holders = 0;
+    for (const mpt::mp4::ModuleSymbol& sym : g_symbols.gameData())
+      if (at >= sym.addr && at + sp_size <= sym.addr + sym.gap) ++holders;
+    if (holders != 1) {
+      error = "symbol table: the coroutine caller's stack pointer is not inside exactly one game data symbol";
+      return false;
+    }
+    g_caller_sp = at;
+    g_caller_sp_size = sp_size;
   }
   if (!g_symbols.hostSymbolsInGameData().empty()) {
     error = "a host C++ object sits in the game data range:";
@@ -804,6 +826,7 @@ std::uint64_t hashGameSymbols(const Canon& c, const Items* items) {
       if (c.counts != nullptr) c.counts->where = "sym " + s.name;
       scratch.resize(static_cast<std::size_t>(s.gap));
       std::memcpy(scratch.data(), reinterpret_cast<const void*>(s.addr), scratch.size());
+      mpt::mp4::zeroOverlap(s.addr, scratch, g_caller_sp, g_caller_sp_size);
       c.noteMisaligned(scratch.data(), scratch.size());
       for (std::size_t k = 0; k + 8 <= scratch.size(); k += 8) {
         std::uint64_t w;
