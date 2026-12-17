@@ -46,7 +46,13 @@ void HostDriver::end(EndReason reason) {
 }
 
 void HostDriver::broadcastReliable(MsgType t, const std::vector<std::byte>& body) {
-  for (const auto& [peer, conn] : peers_) endpoint_.sendReliable(conn, type(t), body, true);
+  // qa A5: a reliable message that cannot be queued (the link's queue is full) is never dropped
+  // silently: that peer is lost.
+  std::vector<PeerId> failed;
+  for (const auto& [peer, conn] : peers_) {
+    if (!endpoint_.sendReliable(conn, type(t), body, true)) failed.push_back(peer);
+  }
+  for (PeerId p : failed) losePeer(p, CloseReason::timeout);
 }
 
 void HostDriver::loseDesync(const FrameHash& d) {
@@ -118,12 +124,15 @@ bool HostDriver::stepOne() {
   if (!in) return false;
   core_.confirm();
   core_.onLocalSample(in->frame, local_pads_(in->frame));
-  for (auto& [peer, sender] : senders_) sender.set(in->frame, in->pads);
   if (!stepper_.step(*in)) {
-    broadcastReliable(MsgType::end, encodeEnd(End{EndWireReason::halted, in->frame}));
+    // End.frame is the first frame the host did not step: it never goes out, so no peer steps
+    // it, and its hash is in no trail (qa B1, A8).
     end(EndReason::halted);
+    broadcastReliable(MsgType::end, encodeEnd(End{EndWireReason::halted, in->frame}));
     return false;
   }
+  // Only frames the host stepped go out.
+  for (auto& [peer, sender] : senders_) sender.set(in->frame, in->pads);
   const std::uint64_t hash = stepper_.stateHash();
   trail_.push_back(hash);
   stats_.stepped++;
@@ -137,7 +146,19 @@ bool HostDriver::stepOne() {
 
 void HostDriver::tick(std::uint64_t now_us) {
   for (const auto& e : endpoint_.poll(now_us)) handle(e);
-  if (state_ == SessionState::ended) return;  // the endpoint still flushes End on later polls
+  if (state_ == SessionState::ended) {
+    // qa B1: after End the host keeps sending the frames it confirmed, so every peer reaches
+    // End.frame, until each peer has closed or kEndLingerUs has passed.
+    if (!ended_at_us_) ended_at_us_ = now_us;
+    if (peers_.empty()) return;
+    if (now_us - *ended_at_us_ >= kEndLingerUs) {
+      for (const auto& [peer, conn] : peers_) endpoint_.close(conn, CloseReason::normal);
+      peers_.clear();
+      senders_.clear();
+      endpoint_.poll(now_us);
+      return;
+    }
+  }
 
   for (auto& [peer, conn] : peers_) {
     if (Connection* c = endpoint_.connection(conn)) {
@@ -171,9 +192,9 @@ bool HostDriver::endSession() {
   const bool after_desync = pause_cause_ == PauseCause::desync;
   End e;
   e.reason = after_desync ? EndWireReason::desync : EndWireReason::host_ended;
-  e.frame = core_.nextFrame();
-  broadcastReliable(MsgType::end, encodeEnd(e));
+  e.frame = core_.nextFrame();  // every frame before it was confirmed and stepped by the host
   end(after_desync ? EndReason::desync : EndReason::host_ended);
+  broadcastReliable(MsgType::end, encodeEnd(e));
   return true;
 }
 
@@ -204,12 +225,21 @@ void PeerDriver::end(EndReason reason) {
 
 void PeerDriver::endAndLeave(EndReason reason) {
   if (state_ == SessionState::ended) return;
-  endpoint_.sendReliable(host_, type(MsgType::leave), {}, true);
-  leaving_ = true;
+  if (endpoint_.sendReliable(host_, type(MsgType::leave), {}, true)) {
+    leaving_ = true;
+  } else {
+    endpoint_.close(host_, CloseReason::normal);  // qa A5: Leave cannot be queued; close at once
+  }
   end(reason);
 }
 
 void PeerDriver::leave() { endAndLeave(EndReason::left); }
+
+void PeerDriver::finishEndIfReached() {
+  if (!end_frame_ || state_ == SessionState::ended || core_.nextFrame() < *end_frame_) return;
+  endpoint_.close(host_, CloseReason::normal);
+  end(pending_end_);
+}
 
 void PeerDriver::pauseAt(PauseCause cause, std::uint64_t frame) {
   if (state_ == SessionState::paused) {
@@ -224,7 +254,9 @@ void PeerDriver::pauseAt(PauseCause cause, std::uint64_t frame) {
 
 void PeerDriver::handle(const EndpointEvent& e) {
   if (const auto* closed = std::get_if<EvClosed>(&e)) {
-    if (closed->id == host_) end(EndReason::host_lost);
+    if (closed->id == host_ && closed->by_peer) host_close_ = closed->reason;
+    // After End the host closes once every peer had the time to reach End.frame.
+    if (closed->id == host_) end(end_frame_ ? pending_end_ : EndReason::host_lost);
     return;
   }
   const auto* msg = std::get_if<EvMessage>(&e);
@@ -264,11 +296,14 @@ void PeerDriver::handle(const EndpointEvent& e) {
     }
     case MsgType::end: {
       const auto x = decodeEnd(m.body);
-      if (!x) return malformed();
-      endpoint_.close(host_, CloseReason::normal);
-      end(x->reason == EndWireReason::desync   ? EndReason::desync
-          : x->reason == EndWireReason::halted ? EndReason::halted
-                                               : EndReason::host_ended);
+      // The host stepped every frame before End.frame, so this peer cannot be past it.
+      if (!x || x->frame < core_.nextFrame()) return malformed();
+      // qa B1: step up to End.frame, then end and close (tick).
+      end_frame_ = x->frame;
+      pending_end_ = x->reason == EndWireReason::desync   ? EndReason::desync
+                     : x->reason == EndWireReason::halted ? EndReason::halted
+                                                          : EndReason::host_ended;
+      finishEndIfReached();
       return;
     }
     case MsgType::set_input_delay: {
@@ -302,7 +337,12 @@ bool PeerDriver::stepOne() {
   trail_.push_back(hash);
   stats_.stepped++;
   if (in->frame % kCheckpointInterval == 0) {
-    endpoint_.sendReliable(host_, type(MsgType::checkpoint), encodeFrameHash(FrameHash{in->frame, hash}), true);
+    if (!endpoint_.sendReliable(host_, type(MsgType::checkpoint), encodeFrameHash(FrameHash{in->frame, hash}), true)) {
+      // qa A5: a checkpoint that cannot be queued is never dropped silently.
+      endpoint_.close(host_, CloseReason::timeout);
+      end(EndReason::host_lost);
+      return false;
+    }
   }
   return true;
 }
@@ -331,8 +371,13 @@ void PeerDriver::tick(std::uint64_t now_us) {
     std::uint64_t target = stats_.ticks > lag_ ? stats_.ticks - lag_ : 0;
     // Paused: step the confirmed frames before the pause frame, none after. Being held by a
     // pause is not a wait for input, so it neither counts as one nor grows the playout lag.
-    const bool paused = state_ == SessionState::paused;
-    if (paused) target = std::min(target, pause_frame_);
+    // Ending: step to End.frame (2 per tick at most), whatever paused before.
+    const bool paused = state_ == SessionState::paused || end_frame_.has_value();
+    if (end_frame_) {
+      target = *end_frame_;
+    } else if (paused) {
+      target = std::min(target, pause_frame_);
+    }
     std::size_t steps = 0;
     while (state_ != SessionState::ended && core_.nextFrame() < target && steps < kMaxStepsPerTick) {
       if (!stepOne()) break;
@@ -343,6 +388,11 @@ void PeerDriver::tick(std::uint64_t now_us) {
       if (lag_ < kMaxPlayoutLag) ++lag_;  // play out one frame later from now on
     }
     if (steps == kMaxStepsPerTick) stats_.catchup_ticks++;
+  }
+  finishEndIfReached();
+  if (state_ == SessionState::ended) {
+    endpoint_.poll(now_us);
+    return;
   }
 
   for (auto& b : sender_.build(ReliableLink::maxUnreliableBody())) {

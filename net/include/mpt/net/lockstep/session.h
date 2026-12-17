@@ -89,10 +89,12 @@ class HostDriver {
   void tick(std::uint64_t now_us);
   // §3.4: announce a new delay. False if it is outside 2-15 or the session is not running.
   bool changeInputDelay(std::uint8_t new_delay);
-  // §3.5/§3.6: end the session for everyone (End). ended(desync) after a desync, else
-  // ended(host_ended). The driver keeps ticking the endpoint so End reaches the peers, which
-  // close their connections when it arrives. False if already ended.
+  // §3.5/§3.6: end the session for everyone (End{frame = nextFrame()}). ended(desync) after a
+  // desync, else ended(host_ended). The driver keeps sending the frames it confirmed so every peer
+  // steps up to End.frame and then closes (kEndLingerUs at most). False if already ended.
   bool endSession();
+  // After End, how long the host keeps sending confirmed frames for peers to reach End.frame.
+  static constexpr std::uint64_t kEndLingerUs = 5'000'000;
 
   SessionState state() const { return state_; }
   PauseCause pauseCause() const { return pause_cause_; }
@@ -127,6 +129,7 @@ class HostDriver {
   EndReason end_reason_ = EndReason::none;
   std::optional<FrameHash> desync_;
   std::uint8_t lost_seats_ = 0;
+  std::optional<std::uint64_t> ended_at_us_;
   DriverStats stats_;
   std::vector<std::uint64_t> trail_;
 };
@@ -156,6 +159,8 @@ class PeerDriver {
   std::uint8_t lostSeats() const { return lost_seats_; }
   EndReason endReason() const { return end_reason_; }
   std::optional<FrameHash> desync() const { return desync_; }
+  // Why the host closed this peer's connection, if it did.
+  std::optional<CloseReason> hostClose() const { return host_close_; }
   const DriverStats& stats() const { return stats_; }
   const std::vector<std::uint64_t>& trail() const { return trail_; }
   // The host's checkpoint hashes received so far, by frame.
@@ -170,6 +175,8 @@ class PeerDriver {
   void pauseAt(PauseCause cause, std::uint64_t frame);
   // Ends with Leave, so the host drops this peer at once instead of after 10 s.
   void endAndLeave(EndReason reason);
+  // After End: ends and closes once every frame before End.frame is stepped.
+  void finishEndIfReached();
 
   Endpoint& endpoint_;
   ConnectionId host_;
@@ -184,6 +191,9 @@ class PeerDriver {
   std::uint64_t pause_frame_ = 0;  // while paused: the first frame not to step
   std::uint8_t lost_seats_ = 0;
   bool leaving_ = false;  // Leave sent; close once it is acknowledged
+  std::optional<std::uint64_t> end_frame_;  // End arrived: step to here, then end
+  EndReason pending_end_ = EndReason::none;
+  std::optional<CloseReason> host_close_;
   EndReason end_reason_ = EndReason::none;
   std::optional<FrameHash> desync_;
   DriverStats stats_;
