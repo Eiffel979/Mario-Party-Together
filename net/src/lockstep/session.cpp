@@ -235,6 +235,10 @@ void PeerDriver::endAndLeave(EndReason reason) {
 
 void PeerDriver::leave() { endAndLeave(EndReason::left); }
 
+std::uint64_t PeerDriver::maxEndFrame() const {
+  return core_.nextFrame() + core_.schedule().current() + kInputWindowExtra + kCheckpointHoldFrames;
+}
+
 void PeerDriver::finishEndIfReached() {
   if (!end_frame_ || state_ == SessionState::ended || core_.nextFrame() < *end_frame_) return;
   endpoint_.close(host_, CloseReason::normal);
@@ -296,8 +300,10 @@ void PeerDriver::handle(const EndpointEvent& e) {
     }
     case MsgType::end: {
       const auto x = decodeEnd(m.body);
-      // The host stepped every frame before End.frame, so this peer cannot be past it.
-      if (!x || x->frame < core_.nextFrame()) return malformed();
+      // The host stepped every frame before End.frame, so this peer cannot be past it; nor can the
+      // host be further ahead than this peer's inputs let it confirm, plus the checkpoint hold.
+      // A larger End.frame would keep this peer "ending" for ever.
+      if (!x || x->frame < core_.nextFrame() || x->frame > maxEndFrame()) return malformed();
       // qa B1: step up to End.frame, then end and close (tick).
       end_frame_ = x->frame;
       pending_end_ = x->reason == EndWireReason::desync   ? EndReason::desync

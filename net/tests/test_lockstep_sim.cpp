@@ -102,6 +102,7 @@ struct Party {
   std::unique_ptr<HostDriver> host_driver;
   std::vector<std::unique_ptr<PeerDriver>> peer_drivers;
   std::vector<ConnectionId> peer_conn;  // each peer's connection to the host
+  std::map<PeerId, ConnectionId> host_conns;  // the host's connection to each peer
   SeatTable seats;
 
   Party(std::uint64_t seed, const char* profile, std::uint8_t delay, PartyOptions options = {}) : net(seed) {
@@ -128,7 +129,6 @@ struct Party {
     for (std::size_t i = 0; i < peer_count; ++i) {
       peer_conn[i] = peers[i]->endpoint.connect(host->socket.address(), keys.public_key, net.now());
     }
-    std::map<PeerId, ConnectionId> host_conns;
     for (int t = 0; t < 300 && host_conns.size() < peer_count; ++t) {
       net.advanceBy(kFrameUs);
       for (const auto& e : host->endpoint.poll(net.now())) {
@@ -416,6 +416,21 @@ TEST_CASE("net_sim_fake o2: a peer that leaves cleanly is dropped at once, not a
     CHECK(party.peer_drivers[i]->lostSeats() == 0b1000);
     CHECK(party.peer_drivers[i]->trail() == party.host_driver->trail());
   }
+}
+
+TEST_CASE("net_sim_fake: an End.frame beyond next + D + 64 + 120 is malformed") {
+  Party party(29, "lan", 2);
+  party.runFrames(120);
+  PeerDriver& peer = *party.peer_drivers[0];
+  // Far past anything this peer's inputs could have let the host confirm: a host could keep the
+  // peer "ending" for ever.
+  const std::uint64_t far = peer.core().nextFrame() + 2 + kInputWindowExtra + kCheckpointHoldFrames + 1000;
+  REQUIRE(party.host->endpoint.sendReliable(party.host_conns.at(1), static_cast<std::uint16_t>(MsgType::end),
+                                            encodeEnd(End{EndWireReason::host_ended, far}), true));
+  party.ticks(30);
+  CHECK(peer.state() == SessionState::ended);
+  CHECK(peer.endReason() == EndReason::malformed);
+  CHECK(peer.trail().size() < far);
 }
 
 TEST_CASE("net_sim_fake: a peer that breaks the protocol is dropped and the others pause") {

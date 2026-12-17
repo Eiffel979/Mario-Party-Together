@@ -133,8 +133,8 @@ class PeerCore {
   std::size_t heldFrames() const { return held_.size(); }
 
   // §3.4, checked against R15-17 and qa A2: false (host_values) if the new delay is outside 2-15,
-  // if effective_frame is before nextFrame() + the current delay (samples for those frames have
-  // already gone out), or if it is not after a change still pending (out of order).
+  // if effective_frame is before nextFrame() + max(current delay, new delay) (too early), or if
+  // it is not after a change still pending (out of order).
   bool onSetInputDelay(const SetInputDelay& change);
   const DelaySchedule& schedule() const { return schedule_; }
   std::uint8_t seatMask() const { return mask_; }

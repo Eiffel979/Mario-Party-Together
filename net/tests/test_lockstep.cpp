@@ -381,13 +381,30 @@ TEST_CASE("delay changes are checked against 2-15 and land at least D + 30 frame
 
 TEST_CASE("a peer refuses a delay change that is too early or out of order (qa A2)") {
   PeerCore peer(fourHumans(), 1, 4);
-  // Samples for frames before nextFrame() + D have gone out already.
-  CHECK_FALSE(peer.onSetInputDelay(SetInputDelay{8, 3}));
-  CHECK(peer.onSetInputDelay(SetInputDelay{8, 4}));
-  CHECK_FALSE(peer.onSetInputDelay(SetInputDelay{6, 4}));   // not after the pending change
-  CHECK_FALSE(peer.onSetInputDelay(SetInputDelay{6, 7}));  // in order, but before 0 + 8 (current D)
-  CHECK(peer.onSetInputDelay(SetInputDelay{6, 8}));
-  CHECK(peer.schedule().current() == 6);
+  // Shrinking: samples for frames before nextFrame() + D have gone out already.
+  CHECK_FALSE(peer.onSetInputDelay(SetInputDelay{3, 3}));
+  CHECK(peer.onSetInputDelay(SetInputDelay{3, 4}));
+  CHECK_FALSE(peer.onSetInputDelay(SetInputDelay{2, 4}));   // not after the pending change
+  // Growing: the new D counts, in order or not.
+  CHECK_FALSE(peer.onSetInputDelay(SetInputDelay{9, 8}));   // in order, but before 0 + 9
+  CHECK(peer.onSetInputDelay(SetInputDelay{9, 9}));
+  CHECK(peer.schedule().current() == 9);
+}
+
+TEST_CASE("a peer refuses a growing delay that leaves frames without its sample (qa A2 probe)") {
+  PeerCore peer(fourHumans(), 1, 2);
+  for (std::uint64_t f = 0; f < 40; ++f) {
+    peer.onConfirmed(block(f, kAllSeats, {pads(static_cast<std::uint32_t>(f))}));
+    peer.stepped();
+  }
+  REQUIRE(peer.nextFrame() == 40);
+  // From D=2 at next=40, frames 45-54 would take samples from local frames 30-39, gone already.
+  CHECK_FALSE(peer.onSetInputDelay(SetInputDelay{15, 45}));
+  CHECK_FALSE(peer.onSetInputDelay(SetInputDelay{15, 54}));
+  CHECK(peer.onSetInputDelay(SetInputDelay{15, 55}));
+  // What an honest host sends: next + D_old + 30.
+  PeerCore honest(fourHumans(), 1, 2);
+  CHECK(honest.onSetInputDelay(SetInputDelay{15, 0 + 2 + kDelayChangeLead}));
 }
 
 TEST_CASE("the peer core steps confirmed frames in order and ignores old or far ones") {

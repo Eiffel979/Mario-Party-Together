@@ -204,7 +204,10 @@ void PeerCore::stepped() {
 
 bool PeerCore::onSetInputDelay(const SetInputDelay& change) {
   if (!validInputDelay(change.new_delay)) return false;
-  if (change.effective_frame < next_ + schedule_.current()) return false;  // qa A2: too early
+  // qa A2: too early. Samples up to next + D have gone out, and a growing delay needs its new D
+  // frames of samples too: from D=2 at next=40, {15, 45} would leave frames 45-54 without this
+  // peer's sample. An honest host passes: its lead is D_old + 30, and a delay grows by 13 at most.
+  if (change.effective_frame < next_ + std::max(schedule_.current(), change.new_delay)) return false;
   return schedule_.change(change.new_delay, change.effective_frame);  // false if out of order
 }
 

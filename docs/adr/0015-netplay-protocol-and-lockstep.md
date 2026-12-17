@@ -327,7 +327,7 @@ Building the lockstep session states (§3.6) needed message numbers and a few ru
 2. **`frame` is the first frame no peer may step** (qa B1). After a `Pause` or `End` the host confirms nothing more but keeps sending the frames it already confirmed, so every peer steps up to `frame` and stops there, and all trails end at the same frame.
    - For `Pause` and for `End{host_ended}` or `End{desync}`, `frame` is the first frame the host did not confirm.
    - For `End{halted}`, `frame` is the first frame the host did not successfully step. The host never sends it, and its hash is in no trail. Peers never step it or any later frame, even frames they already hold.
-   - On `End`, a peer sets its stop frame to `End.frame`, steps up to it whatever it was paused at, then ends and closes. An `End.frame` below the peer's next frame is malformed.
+   - On `End`, a peer sets its stop frame to `End.frame`, steps up to it whatever it was paused at, then ends and closes. An `End.frame` below the peer's next frame, or above `next + D + 64 + 120` (more than the peer's inputs and the checkpoint hold let the host confirm), is malformed.
    - After `End` the host keeps sending confirmed frames until each peer has closed, or for 5 s at most, then closes the rest.
 3. **States (§3.6).**
    - A lost peer (10 s of silence, `Leave`, or a protocol break, item 4) is dropped by the host, which broadcasts `Pause{peer_lost}`; everyone is `paused(peer_lost)`. A peer that holds no seat pauses nothing.
@@ -342,4 +342,4 @@ Building the lockstep session states (§3.6) needed message numbers and a few ru
 7. **Input delay changes (§3.4, qa A1, A2).**
    - The host announces one change at a time. It refuses a new `changeInputDelay` while its last change is still pending (its `effective_frame` is after the host's next frame).
    - A peer keeps an ordered list of changes, because a peer behind the host can receive the next change before the previous one is in force there. `D(f)` is the delay of the last change whose `effective_frame` is at or before `f`. A change leaves the list once it is in force for every frame still to come.
-   - A peer refuses a change with `host_values` (and `Leave`) when its delay is outside 2–15, when its `effective_frame` is not after the last pending change's (out of order), or when `effective_frame < next + D` with `next` the peer's next frame and `D` its current delay (too early: samples for those frames have gone out).
+   - A peer refuses a change with `host_values` (and `Leave`) when its delay is outside 2–15, when its `effective_frame` is not after the last pending change's (out of order), or when `effective_frame < next + max(D, new_delay)` with `next` the peer's next frame and `D` its current delay (too early: samples for those frames have gone out, and a growing delay needs `new_delay` frames of them). An honest host always passes, because its lead is `D + 30` and a delay grows by 13 at most.

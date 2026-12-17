@@ -177,6 +177,8 @@ class PeerDriver {
   void endAndLeave(EndReason reason);
   // After End: ends and closes once every frame before End.frame is stepped.
   void finishEndIfReached();
+  // The largest End.frame this peer accepts: next + D + 64 + 120.
+  std::uint64_t maxEndFrame() const;
 
   Endpoint& endpoint_;
   ConnectionId host_;
