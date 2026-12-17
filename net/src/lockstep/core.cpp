@@ -22,25 +22,35 @@ bool validInputDelay(std::uint64_t d) { return d >= kMinInputDelay && d <= kMaxI
 
 // ---- DelaySchedule ----
 
-void DelaySchedule::change(std::uint8_t new_delay, std::uint64_t effective_frame) {
-  if (change_) delay_ = change_->second;  // an earlier change has taken over by now
-  change_ = std::pair(effective_frame, new_delay);
+bool DelaySchedule::change(std::uint8_t new_delay, std::uint64_t effective_frame) {
+  if (!changes_.empty() && effective_frame <= changes_.back().first) return false;
+  changes_.emplace_back(effective_frame, new_delay);
+  return true;
 }
 
 std::uint8_t DelaySchedule::delayFor(std::uint64_t frame) const {
-  if (change_ && frame >= change_->first) return change_->second;
-  return delay_;
+  std::uint8_t d = base_;
+  for (const auto& [effective, delay] : changes_) {
+    if (frame < effective) break;
+    d = delay;
+  }
+  return d;
 }
 
 std::vector<std::uint64_t> DelaySchedule::targetsOf(std::uint64_t t) const {
+  // f takes sample f - D(f), and D is 2-15, so only f in [t + 2, t + 15] can take sample t.
   std::vector<std::uint64_t> out;
-  const std::uint64_t old_target = t + delay_;
-  if (!change_ || old_target < change_->first) out.push_back(old_target);
-  if (change_) {
-    const std::uint64_t new_target = t + change_->second;
-    if (new_target >= change_->first) out.push_back(new_target);
+  for (std::uint64_t f = t + kMinInputDelay; f <= t + kMaxInputDelay; ++f) {
+    if (f - delayFor(f) == t) out.push_back(f);
   }
   return out;
+}
+
+void DelaySchedule::retire(std::uint64_t next) {
+  while (!changes_.empty() && changes_.front().first <= next) {
+    base_ = changes_.front().second;
+    changes_.erase(changes_.begin());
+  }
 }
 
 // ---- HostCore ----
@@ -118,6 +128,7 @@ void HostCore::confirm() {
   confirmed_.push_back(*in);
   for (auto& p : pending_) p.erase(next_);
   ++next_;
+  schedule_.retire(next_);
 }
 
 std::optional<FrameHash> HostCore::compare(std::uint64_t frame, Checkpoint& c) {
@@ -153,7 +164,8 @@ std::optional<FrameHash> HostCore::onPeerCheckpoint(PeerId peer, const FrameHash
 }
 
 std::optional<SetInputDelay> HostCore::changeDelay(std::uint8_t new_delay) {
-  if (!validInputDelay(new_delay)) return std::nullopt;
+  // qa A1: one change at a time on the host; the next waits until this one is in force.
+  if (!validInputDelay(new_delay) || schedule_.pending()) return std::nullopt;
   SetInputDelay m;
   m.new_delay = new_delay;
   m.effective_frame = next_ + schedule_.current() + kDelayChangeLead;
@@ -187,12 +199,13 @@ std::optional<InputFrame> PeerCore::next() const {
 void PeerCore::stepped() {
   held_.erase(next_);
   ++next_;
+  schedule_.retire(next_);
 }
 
 bool PeerCore::onSetInputDelay(const SetInputDelay& change) {
   if (!validInputDelay(change.new_delay)) return false;
-  schedule_.change(change.new_delay, change.effective_frame);
-  return true;
+  if (change.effective_frame < next_ + schedule_.current()) return false;  // qa A2: too early
+  return schedule_.change(change.new_delay, change.effective_frame);  // false if out of order
 }
 
 }  // namespace mpt::net::lockstep

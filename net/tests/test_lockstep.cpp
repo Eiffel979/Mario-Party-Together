@@ -245,6 +245,34 @@ TEST_CASE("the delay schedule maps samples to frames, repeating or dropping at a
   }
 }
 
+TEST_CASE("the delay schedule holds changes in order and retires them once in force (qa A1)") {
+  DelaySchedule s(2);
+  REQUIRE(s.change(15, 100));
+  REQUIRE(s.change(2, 200));  // a peer behind the host can hold both
+  CHECK_FALSE(s.change(9, 200));  // out of order
+  CHECK_FALSE(s.change(9, 150));
+  CHECK(s.current() == 2);
+  CHECK(s.delayFor(99) == 2);
+  CHECK(s.delayFor(100) == 15);
+  CHECK(s.delayFor(199) == 15);
+  CHECK(s.delayFor(200) == 2);
+  // Every frame takes exactly one sample, and every sample goes to frames in order.
+  std::vector<std::uint64_t> covered;
+  for (std::uint64_t t = 0; t < 300; ++t) {
+    for (auto f : s.targetsOf(t)) covered.push_back(f);
+  }
+  std::sort(covered.begin(), covered.end());
+  CHECK(covered.front() == 2);
+  for (std::size_t i = 1; i < covered.size(); ++i) CHECK(covered[i] == covered[i - 1] + 1);
+  s.retire(150);
+  CHECK(s.pending());
+  CHECK(s.delayFor(150) == 15);
+  CHECK(s.delayFor(200) == 2);
+  s.retire(200);
+  CHECK_FALSE(s.pending());
+  CHECK(s.delayFor(200) == 2);
+}
+
 TEST_CASE("the host confirms a frame only when every human seat's pads are there") {
   const SeatTable seats = fourHumans();
   HostCore host(seats, 2);
@@ -347,6 +375,19 @@ TEST_CASE("delay changes are checked against 2-15 and land at least D + 30 frame
   CHECK(peer.schedule().delayFor(m->effective_frame) == 8);
   CHECK_FALSE(peer.onSetInputDelay(SetInputDelay{1, 100}));
   CHECK_FALSE(peer.onSetInputDelay(SetInputDelay{16, 100}));
+  // qa A1: one change at a time on the host, until it is in force.
+  CHECK_FALSE(host.changeDelay(3));
+}
+
+TEST_CASE("a peer refuses a delay change that is too early or out of order (qa A2)") {
+  PeerCore peer(fourHumans(), 1, 4);
+  // Samples for frames before nextFrame() + D have gone out already.
+  CHECK_FALSE(peer.onSetInputDelay(SetInputDelay{8, 3}));
+  CHECK(peer.onSetInputDelay(SetInputDelay{8, 4}));
+  CHECK_FALSE(peer.onSetInputDelay(SetInputDelay{6, 4}));   // not after the pending change
+  CHECK_FALSE(peer.onSetInputDelay(SetInputDelay{6, 7}));  // in order, but before 0 + 8 (current D)
+  CHECK(peer.onSetInputDelay(SetInputDelay{6, 8}));
+  CHECK(peer.schedule().current() == 6);
 }
 
 TEST_CASE("the peer core steps confirmed frames in order and ignores old or far ones") {

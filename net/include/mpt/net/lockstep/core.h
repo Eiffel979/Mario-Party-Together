@@ -43,20 +43,28 @@ Pads idlePads(const SeatTable& seats);
 bool validInputDelay(std::uint64_t d);
 
 // Which input sample each frame takes (§3.4): frame f takes the sample from local frame
-// f - D(f), with D(f) = D_old before effective_frame and D_new from it on.
+// f - D(f), where D(f) is the delay of the last change whose effective_frame is at or before f.
+// Changes are kept in order until they are in force for every frame still to come, so a peer
+// running behind the host can hold the next change before the previous one took effect (qa A1).
 class DelaySchedule {
  public:
-  explicit DelaySchedule(std::uint8_t delay) : delay_(delay) {}
-  // Valid once the change has been checked (delay 2-15).
-  void change(std::uint8_t new_delay, std::uint64_t effective_frame);
+  explicit DelaySchedule(std::uint8_t delay) : base_(delay) {}
+  // Adds a change (delay already checked to be 2-15). False if its effective_frame is not after
+  // the last pending change's (out of order).
+  bool change(std::uint8_t new_delay, std::uint64_t effective_frame);
   std::uint8_t delayFor(std::uint64_t frame) const;
   // The frames that take the sample from local frame t: none, one, or two (§3.4).
   std::vector<std::uint64_t> targetsOf(std::uint64_t t) const;
-  std::uint8_t current() const { return change_ ? change_->second : delay_; }
+  // The delay of the last change, pending or not.
+  std::uint8_t current() const { return changes_.empty() ? base_ : changes_.back().second; }
+  // Folds changes in force from `next` on (every frame still to come) into the base delay.
+  void retire(std::uint64_t next);
+  // A change whose effective_frame is after `next` is still to come.
+  bool pending() const { return !changes_.empty(); }
 
  private:
-  std::uint8_t delay_;
-  std::optional<std::pair<std::uint64_t, std::uint8_t>> change_;  // effective_frame, new delay
+  std::uint8_t base_;
+  std::vector<std::pair<std::uint64_t, std::uint8_t>> changes_;  // effective_frame, new delay; ascending
 };
 
 class HostCore {
@@ -86,7 +94,8 @@ class HostCore {
   std::optional<std::uint64_t> oldestIncompleteCheckpoint() const;
 
   // §3.4: a delay change at least D_old + 30 frames after the last confirmed frame. Returns the
-  // message to broadcast, or nullopt if new_delay is outside 2-15.
+  // message to broadcast, or nullopt if new_delay is outside 2-15 or a change is still pending
+  // (qa A1: one at a time; the next waits until this one is in force).
   std::optional<SetInputDelay> changeDelay(std::uint8_t new_delay);
   const DelaySchedule& schedule() const { return schedule_; }
 
@@ -123,7 +132,9 @@ class PeerCore {
   std::uint64_t nextFrame() const { return next_; }
   std::size_t heldFrames() const { return held_.size(); }
 
-  // §3.4, checked against R15-17: false if the new delay is outside 2-15 (host_values).
+  // §3.4, checked against R15-17 and qa A2: false (host_values) if the new delay is outside 2-15,
+  // if effective_frame is before nextFrame() + the current delay (samples for those frames have
+  // already gone out), or if it is not after a change still pending (out of order).
   bool onSetInputDelay(const SetInputDelay& change);
   const DelaySchedule& schedule() const { return schedule_; }
   std::uint8_t seatMask() const { return mask_; }
