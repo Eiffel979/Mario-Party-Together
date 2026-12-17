@@ -1,6 +1,8 @@
 // Fuzz target for the netplay wire parser (ADR 0015 §2, P2-31): datagram classification and
-// parsing, the message stream inside a data packet, fragment reassembly, the replay window, and
-// the reliable layer that consumes decrypted payloads.
+// parsing, the message stream inside a data packet, fragment reassembly, the replay window, the
+// reliable layer that consumes decrypted payloads (with fuzzed sequence numbers too), the
+// handshake decoders on both sides, and Endpoint::onDatagram over a stub socket, punches
+// included (qa A6, #153).
 // Everything here runs on bytes from the network before or right after decryption, so it must
 // never crash, read out of bounds or grow without bound, whatever the input.
 //
@@ -13,10 +15,13 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <deque>
 #include <source_location>
 #include <span>
 #include <vector>
 
+#include "mpt/net/endpoint.h"
+#include "mpt/net/handshake.h"
 #include "mpt/net/lockstep/core.h"
 #include "mpt/net/lockstep/messages.h"
 #include "mpt/net/reliable.h"
@@ -161,6 +166,212 @@ void fuzzLockstep(std::span<const std::byte> in) {
   }
 }
 
+// The same bytes as packets a peer sends, with sequence numbers taken from the input: jumps
+// forward, back (duplicates and reordering) and far ahead, each carrying a slice as payload.
+void fuzzReliableSeq(std::span<const std::byte> in) {
+  // More than 32 packets out (a message and keep-alives), so acks reach past the ack bits. Set up
+  // once and copied: the setup costs more than most inputs.
+  struct Start {
+    mpt::net::ReliableLink link{0};
+    std::uint64_t own_seq = 1;
+    Start() {
+      const std::byte app[16] = {};
+      link.sendReliable(0x0201, app);
+      for (std::uint64_t i = 0; i < 40; ++i) own_seq += link.flush(i * 300'000, own_seq).size();
+    }
+  };
+  static const Start kStart;
+  mpt::net::ReliableLink link = kStart.link;
+  std::uint64_t own_seq = kStart.own_seq;
+  std::uint64_t seq = 1;
+  std::uint64_t now = 2'000'000;
+  std::size_t pos = 0;
+  while (pos + 2 <= in.size()) {
+    const auto b0 = std::to_integer<std::uint8_t>(in[pos]);
+    const auto b1 = std::to_integer<std::uint8_t>(in[pos + 1]);
+    pos += 2;
+    if (b0 == 0xFF) {
+      seq += std::uint64_t{1} << 40;
+    } else if (b0 & 0x80) {
+      seq += b0 & 0x3Fu;
+    } else {
+      seq -= std::min<std::uint64_t>(seq - 1, b0 & 0x3Fu);
+    }
+    const std::size_t len = std::min<std::size_t>(b1, in.size() - pos);
+    link.onPacket(seq, in.subspan(pos, len), now);
+    pos += len;
+    now += 5'000;
+    own_seq += link.flush(now, own_seq).size();
+    for (const auto& d : link.takeDelivered()) require(d.body.size() <= mpt::net::ReliableLink::kMaxMessage);
+    require(link.queuedBytes() <= mpt::net::ReliableLink::kMaxQueuedBytes);
+    if (link.closed()) break;
+  }
+}
+
+std::vector<std::byte> withHeader(PacketType type, std::uint32_t conn_id, std::uint64_t seq,
+                                  std::span<const std::byte> body) {
+  std::vector<std::byte> d;
+  OuterHeader h;
+  h.type = type;
+  h.conn_id = conn_id;
+  h.seq = seq;
+  writeOuterHeader(h, d);
+  d.insert(d.end(), body.begin(), body.end());
+  return d;
+}
+
+// The input cut or padded with zeros to n bytes.
+std::vector<std::byte> sized(std::span<const std::byte> in, std::size_t n) {
+  std::vector<std::byte> out(in.begin(), in.begin() + static_cast<std::ptrdiff_t>(std::min(n, in.size())));
+  out.resize(n);
+  return out;
+}
+
+std::uint64_t u64At(std::span<const std::byte> in, std::size_t at) {
+  std::uint64_t v = 0;
+  for (std::size_t i = 0; i < 8 && at + i < in.size(); ++i) v |= std::to_integer<std::uint64_t>(in[at + i]) << (8 * i);
+  return v;
+}
+
+const mpt::net::crypto::KeyPair& hostKeys() {
+  static const mpt::net::crypto::KeyPair keys = [] {
+    mpt::net::crypto::requireInitialized();
+    mpt::net::crypto::Key32 k{};
+    for (std::size_t i = 0; i < k.size(); ++i) k[i] = static_cast<std::uint8_t>(0x40 + i);
+    return mpt::net::crypto::keyPairFromPrivate(k);
+  }();
+  return keys;
+}
+
+constexpr mpt::net::crypto::Key32 kCookieKey = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16,
+                                                17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32};
+
+// The handshake decoders: the host's onInit (with a valid cookie when the input asks, so Noise
+// message 1 is read), and the joiner's onCookie and onResponse (with the right echo when asked).
+void fuzzHandshake(std::span<const std::byte> in) {
+  using namespace mpt::net;
+  const std::uint8_t mode = in.empty() ? 0 : std::to_integer<std::uint8_t>(in[0]);
+  const NetAddress from = NetAddress::sim(7);
+  const std::uint64_t now = 1'000'000;
+
+  HandshakeResponder responder(hostKeys(), {}, kCookieKey);
+  if (const auto raw = parseDatagram(in)) {
+    HandshakeResponder::Drop why = HandshakeResponder::Drop::none;
+    if (const auto r = responder.onInit(from, *raw, now, &why)) require(r->datagram.size() <= in.size());
+  }
+  auto body = sized(in, kHsInitBody);
+  if (mode & 0x02) {
+    body[0] = std::byte{1};
+    const Cookie cookie = CookieJar(kCookieKey).make(from, now);
+    for (std::size_t i = 0; i < cookie.size(); ++i) body[1 + i] = std::byte{cookie[i]};
+  }
+  const auto init = withHeader(PacketType::hs_init, 0, 0, body);
+  HandshakeResponder::Drop why = HandshakeResponder::Drop::none;
+  const auto r = responder.onInit(from, *parseDatagram(init), now, &why);
+  if (r) {
+    require(why == HandshakeResponder::Drop::none);
+    require(r->datagram.size() <= init.size());  // no reply outgrows its request
+    if (r->half_open_conn_id) {
+      const auto again = responder.onInit(from, *parseDatagram(init), now, &why);
+      require(again && again->datagram == r->datagram && !again->half_open_conn_id);
+      require(responder.halfOpenCount() == 1);
+    }
+  } else {
+    require(why != HandshakeResponder::Drop::none);
+  }
+
+  // One initiator made once and copied: making one costs two X25519 operations.
+  static const HandshakeInitiator kJoiner(hostKeys().public_key, 0x01020304);
+  HandshakeInitiator joiner = kJoiner;
+  const auto first = joiner.initDatagram();
+  if (const auto raw = parseDatagram(in)) {
+    (void)joiner.onCookie(*raw);
+    (void)joiner.onResponse(*raw);
+  }
+  auto cookie_body = sized(in, kHsCookieBody);
+  if (mode & 0x04) {  // the right echo of the joiner's ephemeral key
+    const std::size_t e = kOuterHeaderSize + kHsInitNoiseOffset;
+    std::copy(first.begin() + static_cast<std::ptrdiff_t>(e), first.begin() + static_cast<std::ptrdiff_t>(e + 32),
+              cookie_body.begin() + 16);
+  }
+  if (const auto retry = joiner.onCookie(*parseDatagram(withHeader(PacketType::hs_cookie, 0, 0, cookie_body)))) {
+    require(retry->size() == first.size());
+  }
+  const auto resp = withHeader(PacketType::hs_resp, 0x01020304, 0, sized(in.size() > 1 ? in.subspan(1) : in, kHsRespBody));
+  require(!joiner.onResponse(*parseDatagram(resp)));  // random bytes never complete Noise
+}
+
+// A socket that hands out queued datagrams and records what is sent.
+class StubSocket final : public mpt::net::IDatagramSocket {
+ public:
+  bool send(const mpt::net::NetAddress&, std::span<const std::byte> payload) override {
+    sent_bytes += payload.size();
+    largest_sent = std::max(largest_sent, payload.size());
+    return true;
+  }
+  std::optional<mpt::net::ReceivedDatagram> receive() override {
+    if (inbox.empty()) return std::nullopt;
+    auto d = std::move(inbox.front());
+    inbox.pop_front();
+    return d;
+  }
+  std::deque<mpt::net::ReceivedDatagram> inbox;
+  std::size_t sent_bytes = 0;
+  std::size_t largest_sent = 0;
+};
+
+// The input as every packet type, plus as it is.
+std::vector<std::vector<std::byte>> datagramsFrom(std::span<const std::byte> in, std::uint32_t conn_id) {
+  std::vector<std::vector<std::byte>> out;
+  out.emplace_back(in.begin(), in.end());
+  const std::uint64_t seq = u64At(in, 0);
+  out.push_back(withHeader(PacketType::hs_init, 0, 0, sized(in, kHsInitBody)));
+  out.push_back(withHeader(PacketType::hs_cookie, 0, 0, sized(in, kHsCookieBody)));
+  out.push_back(withHeader(PacketType::hs_resp, conn_id, 0, sized(in, kHsRespBody)));
+  out.push_back(withHeader(PacketType::data, conn_id, seq,
+                           sized(in, std::clamp(in.size(), kMinDataBody, kMaxSealedBody))));
+  out.push_back(withHeader(PacketType::punch, 0, 0, sized(in, kPunchBody)));
+  out.push_back(withHeader(PacketType::version_refused, 0, 0, sized(in, kVersionRefusedBody)));
+  return out;
+}
+
+// Endpoint::onDatagram on both sides. The host never sends more bytes than it received, nor a
+// datagram larger than the largest it received (anti-amplification, ADR 0015 §1.2).
+void fuzzEndpoint(std::span<const std::byte> in) {
+  using namespace mpt::net;
+  const NetAddress peer = NetAddress::sim(9);
+  {
+    StubSocket socket;
+    Endpoint host(socket);
+    host.listen(hostKeys());
+    PunchToken token{};
+    for (std::size_t i = 0; i < token.size() && i < in.size(); ++i) token[i] = std::to_integer<std::uint8_t>(in[i]);
+    host.startPunch(token, {}, 0);  // no candidates: only answers go out
+    std::size_t received = 0;
+    std::size_t largest = 0;
+    for (auto& d : datagramsFrom(in, static_cast<std::uint32_t>(u64At(in, 8)))) {
+      received += d.size();
+      largest = std::max(largest, d.size());
+      socket.inbox.push_back(ReceivedDatagram{peer, std::move(d)});
+    }
+    (void)host.poll(1'000'000);
+    require(socket.sent_bytes <= received);
+    require(socket.largest_sent <= largest);
+    require(host.connectionCount() == 0);  // nothing authenticates
+    const auto& drops = host.drops();
+    require(drops.malformed + drops.unknown_conn + drops.auth_failed + drops.replayed + drops.rate_limited <= 7);
+  }
+  // The joiner's side costs a fresh handshake (two X25519) per run: a quarter of the inputs.
+  if ((u64At(in, 0) & 0x30) == 0x30) {
+    StubSocket socket;
+    Endpoint joiner(socket);
+    const ConnectionId id = joiner.connect(peer, hostKeys().public_key, 0);
+    for (auto& d : datagramsFrom(in, id)) socket.inbox.push_back(ReceivedDatagram{peer, std::move(d)});
+    (void)joiner.poll(1'000);
+    require(joiner.connectionCount() == 0);
+  }
+}
+
 }  // namespace
 
 extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size) {
@@ -173,5 +384,8 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
   fuzzReplay(in);
   fuzzReliable(in);
   fuzzLockstep(in);
+  fuzzReliableSeq(in);
+  fuzzHandshake(in);
+  fuzzEndpoint(in);
   return 0;
 }
