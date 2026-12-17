@@ -39,6 +39,7 @@ add_library(mpt_net_transport
   src/reliable.cpp
   src/socket.cpp
   src/endpoint.cpp
+  src/rate_limit.cpp
 )
 add_library(mpt::net_transport ALIAS mpt_net_transport)
 target_include_directories(mpt_net_transport PUBLIC include)
@@ -97,6 +98,7 @@ if(MPT_BUILD_TESTS)
     tests/test_handshake.cpp
     tests/test_reliable.cpp
     tests/test_endpoint.cpp
+    tests/test_rate_limit.cpp
   )
   target_link_libraries(mpt_net_transport_tests PRIVATE mpt::net_transport mpt::net_sim doctest::doctest)
   mpt_set_warnings(mpt_net_transport_tests)

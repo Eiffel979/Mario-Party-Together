@@ -9,6 +9,7 @@
 
 #include "mpt/net/endpoint.h"
 #include "mpt/net/sim/network_sim.h"
+#include "mpt/net/wire/packet.h"
 
 using namespace mpt::net;
 using namespace mpt::net::sim;
@@ -238,6 +239,85 @@ TEST_CASE("hole punching finds the candidate that answers and ignores wrong toke
   run(net, {&a, &b, &stranger}, Endpoint::kPunchTimeoutUs);
   CHECK(stranger.take<EvPunched>().empty());
   CHECK(stranger.take<EvPunchFailed>().size() == 1);
+}
+
+// A data datagram that will not authenticate.
+std::vector<std::byte> forgedData(std::uint32_t conn_id, std::uint64_t seq) {
+  std::vector<std::byte> d;
+  wire::OuterHeader h;
+  h.type = wire::PacketType::data;
+  h.conn_id = conn_id;
+  h.seq = seq;
+  wire::writeOuterHeader(h, d);
+  d.resize(d.size() + wire::kMinDataBody, std::byte{0x33});
+  return d;
+}
+
+TEST_CASE("drops are counted, and a failing source is rate-limited without cutting off a peer (qa A3)") {
+  REQUIRE(crypto::initialize());
+  NetworkSim net(18);
+  Peer host(net), joiner(net), attacker(net);
+  const auto keys = crypto::generateKeyPair();
+  host.endpoint.listen(keys);
+  const ConnectionId jid = joiner.endpoint.connect(host.address(), keys.public_key, net.now());
+  run(net, {&host, &joiner}, 500 * kMillisecond);
+  auto hc = host.take<EvConnected>();
+  REQUIRE(hc.size() == 1);
+  const ConnectionId hid = hc[0].id;
+
+  // Junk: counted, but free to tell apart, so not a failure.
+  for (int i = 0; i < 100; ++i) REQUIRE(attacker.endpoint.sendRaw(host.address(), text("not a datagram of ours")));
+  run(net, {&host, &attacker}, kTickUs);
+  CHECK(host.endpoint.drops().malformed == 100);
+  CHECK(host.endpoint.drops().rate_limited == 0);
+
+  // Unknown conn_ids: the first 32 failures are read, the rest dropped unread.
+  for (std::uint32_t i = 0; i < 40; ++i) REQUIRE(attacker.endpoint.sendRaw(host.address(), forgedData(0xABC00000 + i, 1)));
+  run(net, {&host, &attacker}, kTickUs);
+  CHECK(host.endpoint.drops().unknown_conn == Endpoint::kFailureBurst);
+  CHECK(host.endpoint.drops().rate_limited == 40 - Endpoint::kFailureBurst);
+  // Forged packets for the joiner's connection from the attacker's address: not even tried now.
+  for (std::uint64_t i = 0; i < 10; ++i) REQUIRE(attacker.endpoint.sendRaw(host.address(), forgedData(hid, 100 + i)));
+  run(net, {&host, &attacker}, kTickUs);
+  CHECK(host.endpoint.drops().auth_failed == 0);
+  CHECK(host.endpoint.drops().rate_limited == 40 - Endpoint::kFailureBurst + 10);
+
+  // The joiner is unaffected and messages still flow.
+  REQUIRE(joiner.endpoint.sendReliable(jid, kAppType, text("still here")));
+  run(net, {&host, &joiner, &attacker}, 300 * kMillisecond);
+  auto got = host.take<EvMessage>();
+  REQUIRE(got.size() == 1);
+  CHECK(got[0].message.body == text("still here"));
+
+  // After the budget refills, the attacker's forgeries are tried again and count as auth_failed,
+  // on the endpoint and on the connection.
+  run(net, {&host, &joiner, &attacker}, 4 * kSecond);
+  for (std::uint64_t i = 0; i < 3; ++i) REQUIRE(attacker.endpoint.sendRaw(host.address(), forgedData(hid, 200 + i)));
+  run(net, {&host, &joiner, &attacker}, kTickUs);
+  CHECK(host.endpoint.drops().auth_failed == 3);
+  REQUIRE(host.endpoint.connection(hid));
+  CHECK(host.endpoint.connection(hid)->drops().auth_failed == 3);
+  CHECK(host.endpoint.connectionCount() == 1);
+}
+
+TEST_CASE("forged packets from a connection's own address are counted but never block it (qa A3)") {
+  REQUIRE(crypto::initialize());
+  NetworkSim net(19);
+  Peer host(net), joiner(net);
+  const auto keys = crypto::generateKeyPair();
+  host.endpoint.listen(keys);
+  const ConnectionId jid = joiner.endpoint.connect(host.address(), keys.public_key, net.now());
+  run(net, {&host, &joiner}, 500 * kMillisecond);
+  auto hc = host.take<EvConnected>();
+  REQUIRE(hc.size() == 1);
+  // A spoofer using the joiner's address (here: the joiner's own socket) fails 100 times.
+  for (std::uint64_t i = 0; i < 100; ++i) REQUIRE(joiner.endpoint.sendRaw(host.address(), forgedData(hc[0].id, 1000 + i)));
+  run(net, {&host, &joiner}, kTickUs);
+  CHECK(host.endpoint.drops().auth_failed == 100);
+  CHECK(host.endpoint.drops().rate_limited == 0);
+  REQUIRE(joiner.endpoint.sendReliable(jid, kAppType, text("fine")));
+  run(net, {&host, &joiner}, 300 * kMillisecond);
+  CHECK(host.take<EvMessage>().size() == 1);
 }
 
 TEST_CASE("STUN datagrams on the shared socket are handed to the caller") {

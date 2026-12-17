@@ -247,6 +247,86 @@ TEST_CASE("half-open sessions are capped and a full cap evicts the oldest") {
   }
 }
 
+TEST_CASE("the per-source half-open cap counts an address or /64, not an address and port (qa A2)") {
+  Fixture f;
+  auto open_from = [&](const NetAddress& from, std::uint32_t id) {
+    HandshakeInitiator j(f.host_keys.public_key, id);
+    auto c = f.responder.onInit(from, *parseDatagram(j.initDatagram()), 0);
+    auto r = f.responder.onInit(from, *parseDatagram(*j.onCookie(*parseDatagram(c->datagram))), 0);
+    REQUIRE(r);
+    REQUIRE(r->half_open_conn_id);
+    return *r->half_open_conn_id;
+  };
+  const auto a1 = open_from(v4(1, 5000), 1);
+  const auto a2 = open_from(v4(1, 5001), 2);
+  const auto a3 = open_from(v4(1, 5002), 3);  // a third port of the same address evicts a1
+  CHECK(f.responder.halfOpenCount() == 2);
+  CHECK_FALSE(f.responder.halfOpen(a1));
+  CHECK(f.responder.halfOpen(a2));
+  CHECK(f.responder.halfOpen(a3));
+
+  NetAddress six;
+  six.family = NetAddress::Family::ipv6;
+  six.ip = {0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1};
+  six.port = 6000;
+  auto host_in_same_64 = [&](std::uint8_t h) {
+    NetAddress a = six;
+    a.ip[15] = h;
+    return a;
+  };
+  const auto b1 = open_from(host_in_same_64(1), 11);
+  open_from(host_in_same_64(2), 12);
+  open_from(host_in_same_64(3), 13);
+  CHECK_FALSE(f.responder.halfOpen(b1));
+  CHECK(f.responder.halfOpenCount() == 4);
+}
+
+TEST_CASE("new Noise handshakes are rate-limited per source, resends are not (qa A2)") {
+  Fixture f;
+  HandshakeResponder::Drop why = HandshakeResponder::Drop::none;
+  auto attempt = [&](const NetAddress& from, std::uint32_t id, std::uint64_t now) {
+    HandshakeInitiator j(f.host_keys.public_key, id);
+    auto c = f.responder.onInit(from, *parseDatagram(j.initDatagram()), now, &why);
+    REQUIRE(c);  // cookies are stateless and never limited here
+    const auto retry = *j.onCookie(*parseDatagram(c->datagram));
+    auto r = f.responder.onInit(from, *parseDatagram(retry), now, &why);
+    if (r) {
+      // The resend of an answered hs_init costs no token.
+      CHECK(f.responder.onInit(from, *parseDatagram(retry), now, &why));
+      CHECK(why == HandshakeResponder::Drop::none);
+    }
+    return r.has_value();
+  };
+  for (std::uint32_t i = 0; i < HandshakeResponder::kInitBurst; ++i) CHECK(attempt(v4(1, 5000), 100 + i, 0));
+  CHECK_FALSE(attempt(v4(1, 6000), 200, 0));
+  CHECK(why == HandshakeResponder::Drop::rate_limited);
+  CHECK(attempt(v4(2, 5000), 300, 0));  // another source is not affected
+  CHECK(attempt(v4(1, 5000), 400, HandshakeResponder::kInitIntervalUs));
+}
+
+TEST_CASE("onInit says why it dropped an hs_init") {
+  Fixture f;
+  HandshakeResponder::Drop why = HandshakeResponder::Drop::none;
+  HandshakeInitiator j(f.host_keys.public_key, 1);
+  auto bad = j.initDatagram();
+  bad[wire::kOuterHeaderSize] = std::byte{0x80};  // an unknown flag
+  CHECK_FALSE(f.responder.onInit(v4(1), *parseDatagram(bad), 0, &why));
+  CHECK(why == HandshakeResponder::Drop::malformed);
+  // A valid cookie on a Noise message that does not decrypt.
+  auto c = f.responder.onInit(v4(1), *parseDatagram(j.initDatagram()), 0, &why);
+  auto retry = *j.onCookie(*parseDatagram(c->datagram));
+  retry[wire::kOuterHeaderSize + kHsInitNoiseOffset + 40] ^= std::byte{1};
+  CHECK_FALSE(f.responder.onInit(v4(1), *parseDatagram(retry), 0, &why));
+  CHECK(why == HandshakeResponder::Drop::auth_failed);
+  // A wrong cookie gets a fresh one, flagged.
+  auto wrong = *j.onCookie(*parseDatagram(c->datagram));
+  wrong[wire::kOuterHeaderSize + 1] ^= std::byte{1};
+  auto again = f.responder.onInit(v4(1), *parseDatagram(wrong), 0, &why);
+  REQUIRE(again);
+  CHECK(again->bad_cookie);
+  CHECK(parseDatagram(again->datagram)->header.type == PacketType::hs_cookie);
+}
+
 TEST_CASE("new conn ids avoid ids in use") {
   REQUIRE(crypto::initialize());
   const auto host = crypto::generateKeyPair();
@@ -319,6 +399,14 @@ TEST_CASE("the secure channel rejects replays, tampering and other connections")
   CHECK(jc.seal(std::vector<std::byte>(wire::kDataPrefixSize - 1)).empty());
   const auto max = jc.seal(std::vector<std::byte>(wire::kMaxBody));
   CHECK(max.size() == wire::kMaxDatagram);
+  // The last usable sequence number is UINT64_MAX - 1; the reserved nonce is never used (qa A9).
+  jc.setNextSendSeqForTest(UINT64_MAX - 1);
+  const auto last = jc.seal(payload("last"));
+  REQUIRE_FALSE(last.empty());
+  CHECK(parseDatagram(last)->header.seq == UINT64_MAX - 1);
+  CHECK(hc.open(*parseDatagram(last), pt) == SecureChannel::OpenResult::ok);
+  CHECK(jc.seal(payload("none")).empty());
+  CHECK(jc.nextSendSeq() == UINT64_MAX);
 }
 
 TEST_CASE("the handshake completes over the o2 network profile with resends") {
