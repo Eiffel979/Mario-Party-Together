@@ -54,9 +54,9 @@ std::vector<std::byte> successFor(const std::vector<std::byte>& request, const N
 struct FakeStunServer {
   enum class Mode { answer, wrong_transaction, from_elsewhere, silent };
 
-  FakeStunServer(NetworkSim& net, std::size_t index, bool dependent)
-      : ep(net.addEndpoint()), socket(net, ep), spoof_ep(net.addEndpoint()), spoof(net, spoof_ep), index(index),
-        dependent(dependent) {}
+  FakeStunServer(NetworkSim& net, std::size_t server_index, bool address_dependent)
+      : ep(net.addEndpoint()), socket(net, ep), spoof_ep(net.addEndpoint()), spoof(net, spoof_ep), index(server_index),
+        dependent(address_dependent) {}
 
   NetAddress address() const { return socket.address(); }
 
