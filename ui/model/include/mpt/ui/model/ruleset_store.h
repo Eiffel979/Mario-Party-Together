@@ -1,0 +1,100 @@
+#pragma once
+
+// The built-in presets and the player's own rulesets (P2-61). Saved rulesets are ruleset v1
+// files in <user data>/rulesets/, one per ruleset, so they can be shared as they are. They
+// may come from other people: every file goes through rules::parse_ruleset, and one that it
+// refuses is listed with the reason instead of being skipped.
+
+#include <filesystem>
+#include <functional>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "mpt/core/result.h"
+#include "mpt/core/title_id.h"
+#include "mpt/rules/presets.h"
+#include "mpt/rules/ruleset.h"
+#include "mpt/rules/title_rules.h"
+#include "mpt/ui/model/ruleset_choice.h"
+
+namespace mpt::ui {
+
+inline constexpr std::size_t kMaxRulesetName = 48;  // characters, as the ruleset schema says
+inline constexpr std::size_t kMaxRulesetDescription = 240;
+
+struct RulesetEntry {
+  enum class State {
+    ready,       // works with the player's titles
+    needs_game,  // fine, but a title it needs is not in the library
+    draft,       // has errors: kept and editable, not for a room
+    unreadable,  // the file is not a usable ruleset
+  };
+  std::string id{};
+  bool builtin = false;
+  std::filesystem::path file{};  // saved rulesets only
+  std::optional<rules::Ruleset> ruleset{};  // empty when unreadable
+  rules::Diagnostics diagnostics{};         // validate_ruleset's
+  State state = State::unreadable;
+  std::string status{};   // one line for the player
+  std::string problem{};  // why an unreadable file is unreadable
+
+  std::string name() const;  // the file's name when it is unreadable
+};
+
+class RulesetStore final : public RulesetChoice {
+ public:
+  // Replaces a whole file or fails and leaves the old one (the launcher passes the shell's
+  // write_file_atomic, which keeps this model free of the shell and SDL).
+  using Writer = std::function<Result(const std::filesystem::path&, std::string_view)>;
+
+  RulesetStore(std::filesystem::path folder, std::vector<rules::TitleRules> titles, std::vector<rules::Preset> presets,
+               Writer writer);
+
+  // The titles in the player's library.
+  void set_installed(std::vector<TitleId> installed);
+  void reload();  // reads the folder again
+
+  const std::vector<RulesetEntry>& entries() const { return entries_; }  // built-in, own, unreadable
+  const RulesetEntry* find(std::string_view id) const;
+  const std::vector<rules::TitleRules>& titles() const { return titles_; }
+  const std::filesystem::path& folder() const { return folder_; }
+
+  // Why `name` can't be the name of a ruleset, or empty. `except` is the ruleset being renamed.
+  std::string name_problem(std::string_view name, std::string_view except = {}) const;
+  // `name`, or "name 2", "name 3" when it is taken.
+  std::string free_name(std::string_view name) const;
+
+  // Every change below writes first and changes the list only when the write worked. A
+  // failure's error() is a sentence for the player. On success `id` names the ruleset.
+  Result create(const rules::Ruleset& ruleset, std::string& id);
+  Result save(std::string_view id, const rules::Ruleset& ruleset);
+  Result rename(std::string_view id, std::string_view name);
+  Result remove(std::string_view id);
+  // Adds a copy of a ruleset file from anywhere.
+  Result import_file(const std::filesystem::path& file, std::string& id);
+
+  // Picks the ruleset for the next room. Fails with the reason unless it is ready.
+  Result choose(std::string_view id);
+  void clear_choice() { chosen_.clear(); }
+  std::optional<ChosenRuleset> chosen() const override;
+
+ private:
+  RulesetEntry make_entry(std::string id, bool builtin, std::filesystem::path file, rules::Ruleset ruleset) const;
+  RulesetEntry read_entry(const std::filesystem::path& file) const;
+  void judge(RulesetEntry& entry) const;
+  void sort();
+  Result write(const std::filesystem::path& file, const rules::Ruleset& ruleset) const;
+  std::filesystem::path free_file(std::string_view name) const;
+
+  std::filesystem::path folder_;
+  std::vector<rules::TitleRules> titles_;
+  std::vector<rules::Preset> presets_;
+  Writer writer_;
+  std::vector<TitleId> installed_;
+  std::vector<RulesetEntry> entries_;
+  std::string chosen_;
+};
+
+}  // namespace mpt::ui

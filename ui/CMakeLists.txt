@@ -17,13 +17,15 @@ add_library(mpt_ui_model
   model/src/launcher_flow.cpp
   model/src/library.cpp
   model/src/nav_repeat.cpp
+  model/src/ruleset_store.cpp
+  model/src/ruleset_text.cpp
   model/src/seating.cpp
   model/src/text_entry.cpp
 )
 add_library(mpt::ui_model ALIAS mpt_ui_model)
 target_include_directories(mpt_ui_model PUBLIC model/include)
 target_link_libraries(mpt_ui_model
-  PUBLIC mpt::core mpt::asset_import mpt::input Threads::Threads
+  PUBLIC mpt::core mpt::asset_import mpt::input mpt::rules Threads::Threads
   PRIVATE nlohmann_json::nlohmann_json)
 mpt_set_warnings(mpt_ui_model)
 
@@ -66,6 +68,7 @@ if(MPT_BUILD_TESTS)
     tests/test_launcher_flow.cpp
     tests/test_library.cpp
     tests/test_nav_repeat.cpp
+    tests/test_ruleset_store.cpp
     tests/test_seating.cpp
     tests/test_text_entry.cpp
   )
