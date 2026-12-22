@@ -129,6 +129,16 @@ TEST_CASE("zstd refuses truncated, corrupted and padded frames") {
                      std::byte{4},    std::byte{0},    std::byte{0},    std::byte{0},
                      std::byte{1},    std::byte{2},    std::byte{3},    std::byte{4}};
   CHECK_FALSE(z.decompress(skippable, 0));
+  // A valid frame followed by a frame that adds nothing: zstd itself would decode both into
+  // exactly raw_size bytes, so only the one-frame rule refuses them.
+  Bytes then_skippable = c;
+  then_skippable.insert(then_skippable.end(), skippable.begin(), skippable.end());
+  CHECK_FALSE(z.decompress(then_skippable, raw.size()));
+  Bytes then_empty = c;
+  const Bytes empty_frame = z.compress({});
+  REQUIRE_FALSE(empty_frame.empty());
+  then_empty.insert(then_empty.end(), empty_frame.begin(), empty_frame.end());
+  CHECK_FALSE(z.decompress(then_empty, raw.size()));
   // The context still works after every refusal.
   CHECK(z.decompress(c, raw.size()) == raw);
 }
