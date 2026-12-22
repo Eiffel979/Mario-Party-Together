@@ -20,6 +20,8 @@
 #endif
 
 #include "mpt/net/lockstep/messages.h"
+#include "mpt/net/lockstep/transfer.h"
+#include "mpt/net/lockstep/zstd_compressor.h"
 #include "mpt/net/sim/sim_rng.h"
 #include "mpt/net/wire/messages.h"
 #include "mpt/net/wire/packet.h"
@@ -102,6 +104,22 @@ std::vector<Bytes> seeds() {
   std::vector<std::byte> block;
   mpt::net::lockstep::encodeBlock(40, mpt::net::lockstep::kAllSeats, frames, block);
   out.push_back(toU8(block));
+
+  // Recovery transfers: a TransferBegin, a chunk, and zstd frames to mutate (ADR 0014 rule 10).
+  namespace ls = mpt::net::lockstep;
+  mpt::net::lockstep::ZstdCompressor zstd;
+  std::vector<std::byte> transfer_body(3000);
+  for (std::size_t i = 0; i < transfer_body.size(); ++i) transfer_body[i] = static_cast<std::byte>((i / 64) * 5);
+  const auto frame = zstd.compress(transfer_body);
+  out.push_back(toU8(frame));
+  out.push_back(toU8(zstd.compress(std::vector<std::byte>(4096, std::byte{7}))));
+  out.push_back(toU8(zstd.compress({})));
+  ls::TransferBegin begin;
+  begin.transfer_id = 5;
+  begin.raw_size = transfer_body.size();
+  begin.compressed_size = frame.size();
+  out.push_back(toU8(ls::encodeTransferBegin(begin)));
+  out.push_back(toU8(ls::encodeTransferChunk(5, 0, frame)));
   // A STUN Binding success: XOR-MAPPED-ADDRESS, an optional attribute, MESSAGE-INTEGRITY and
   // FINGERPRINT (P2-37).
   {

@@ -136,7 +136,8 @@ class Endpoint {
   std::vector<EndpointEvent> poll(std::uint64_t now_us);
 
   // Sending on a connection; false if it does not exist or the link refuses.
-  bool sendReliable(ConnectionId id, std::uint16_t type, std::span<const std::byte> body, bool critical = false);
+  bool sendReliable(ConnectionId id, std::uint16_t type, std::span<const std::byte> body, bool critical = false,
+                    std::optional<std::uint64_t> tag = std::nullopt);
   bool sendUnreliable(ConnectionId id, std::uint16_t type, std::span<const std::byte> body, bool critical = false,
                       std::optional<std::uint64_t> tag = std::nullopt);
   // Closes a connection; its Close goes out with the next poll, then it is removed.

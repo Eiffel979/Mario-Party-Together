@@ -69,4 +69,11 @@ void InputSender::onAcked(std::uint64_t tag) {
   oldest_ = new_oldest;
 }
 
+void InputSender::restartAt(std::uint64_t frame) {
+  if (frame <= oldest_) return;
+  oldest_ = frame;
+  frames_.erase(frames_.begin(), frames_.lower_bound(frame));
+  std::erase_if(acked_, [&](const auto& r) { return r.second < frame; });
+}
+
 }  // namespace mpt::net::lockstep

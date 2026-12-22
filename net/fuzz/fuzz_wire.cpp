@@ -28,6 +28,8 @@
 #include "mpt/net/handshake.h"
 #include "mpt/net/lockstep/core.h"
 #include "mpt/net/lockstep/messages.h"
+#include "mpt/net/lockstep/transfer.h"
+#include "mpt/net/lockstep/zstd_compressor.h"
 #include "mpt/net/reliable.h"
 #include "mpt/net/wire/messages.h"
 #include "mpt/net/wire/packet.h"
@@ -503,6 +505,34 @@ void fuzzEstablished(std::span<const std::byte> in) {
   require(host.connectionCount() == 1 || host.connectionCount() == 2);
 }
 
+// Recovery transfers (ADR 0014 rule 10): the bulk-transfer decoders, and zstd decompression of
+// whatever arrives. Output is only ever the declared size, and memory stays bounded by it.
+void fuzzTransfer(std::span<const std::byte> in) {
+  namespace ls = mpt::net::lockstep;
+  if (const auto h = ls::decodeTransferBegin(in)) {
+    const auto again = ls::encodeTransferBegin(*h);
+    require(again.size() == in.size() && std::equal(again.begin(), again.end(), in.begin()));
+  }
+  if (const auto c = ls::decodeTransferChunk(in)) {
+    const auto again = ls::encodeTransferChunk(c->transfer_id, c->offset, c->bytes);
+    require(again.size() == in.size() && std::equal(again.begin(), again.end(), in.begin()));
+  }
+  (void)ls::decodeResume(in);
+
+  static ls::ZstdCompressor zstd;
+  // The declared sizes a receiver might hold: none, the input's own, a small and a 1 MiB buffer.
+  constexpr std::size_t kRawCap = 1 << 20;
+  for (const std::size_t raw : {std::size_t{0}, std::min(in.size(), kRawCap), std::size_t{4096}, kRawCap}) {
+    if (const auto out = zstd.decompress(in, raw)) require(out->size() == raw);
+  }
+  // Compression round-trips whatever it is given.
+  if (in.size() <= kRawCap) {
+    const auto c = zstd.compress(in);
+    const auto back = zstd.decompress(c, in.size());
+    require(back.has_value() && back->size() == in.size() && std::equal(back->begin(), back->end(), in.begin()));
+  }
+}
+
 }  // namespace
 
 extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size) {
@@ -520,6 +550,7 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
   fuzzEndpoint(in);
   // A world with a completed handshake costs about eight X25519: a quarter of the inputs.
   if ((u64At(in, 0) & 0xC0) == 0xC0) fuzzEstablished(in);
+  fuzzTransfer(in);
   // A STUN Binding response (P2-37): a mapped address is IPv4 or IPv6, an error code 300-699.
   if (const auto r = stun::parseBindingResponse(in)) {
     if (r->mapped) {
