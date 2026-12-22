@@ -697,7 +697,7 @@ class ScreenContext {
     c.Bind("end_replay", &d.end_replay);
     for (const char* name : {"back", "exit_app", "add_dump", "play", "browse_native", "browse_list", "file_open",
                              "import_cancel", "import_retry", "import_library", "import_play", "seat_cycle", "seat_quick",
-                             "start_party", "end_library", "resume", "quit_library"}) {
+                             "start_party", "end_library", "resume", "quit_library", "rulesets"}) {
       c.BindEventCallback(name, [](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {});
     }
   }
@@ -787,21 +787,23 @@ TEST_CASE("focus: the D-pad reaches every button of every launcher screen") {
     screens.check_all_reachable(2);
   }
 
-  SUBCASE("Library with titles: every title, Add game dump and Exit") {
+  SUBCASE("Library with titles: every title, Add game dump, Rulesets and Exit") {
     d.has_titles = true;
     d.titles = {{"Title A", "USA, Rev 0", "Ready"}, {"Title B", "USA, Rev 0", "Select to check and play"}};
     screens.show("library");
-    screens.check_all_reachable(4);
+    screens.check_all_reachable(5);
     CHECK(screens.step(ui::NavDir::down));
     CHECK(screens.step(ui::NavDir::down));
     CHECK(screens.focused() == "Add game dump");
+    CHECK(screens.step(ui::NavDir::right));
+    CHECK(screens.focused() == "Rulesets");
     CHECK(screens.step(ui::NavDir::down));
     CHECK(screens.focused() == "Exit");
   }
 
   SUBCASE("Library without titles, and Add a game dump") {
     screens.show("library");
-    screens.check_all_reachable(2);
+    screens.check_all_reachable(3);
     screens.show("add_dump");
     screens.check_all_reachable(3);
   }

@@ -4,6 +4,7 @@
 // session: start, pause, resume, quit, and the screen after it ends (ADR 0010 §3-4,
 // P1-23, M4-09). Plain C++: no RmlUi, no SDL, no clock. Nothing here reaches game state.
 
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <optional>
@@ -23,6 +24,12 @@ enum class Screen {
   playing,       // no screen: the game runs and the UI only watches for the pause action
   pause,         // the pause overlay: resume, quit to the library, exit
   session_end,   // after a session stops: "Party finished" or the phase it ended in
+  rulesets,           // the presets and the player's own rulesets (P2-61)
+  ruleset_detail,     // one of them: what it sets, and use, edit, copy, rename, delete
+  ruleset_editor,     // every option of one ruleset
+  ruleset_minigames,  // the editor's minigame pool
+  text_entry,         // a name or description, with an on-screen keyboard
+  confirm,            // a question before something is lost
 };
 
 // What the launcher sees of the shell's session (a copy of shell::SessionStatus, so the
@@ -76,6 +83,10 @@ class LauncherFlow {
   void go(Screen next);
   bool back();
   void to_library();
+  // Pops down to `screen`, or to the library when it is not on the way back.
+  void back_to(Screen screen);
+  // How many screens back() can still leave.
+  std::size_t depth() const { return stack_.size(); }
 
   // Starting a party from the seating screen. The shell applies the request on its next
   // loop iteration, so the launcher waits for the status to change.

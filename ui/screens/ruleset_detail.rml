@@ -1,0 +1,42 @@
+<rml>
+<head>
+  <title>Ruleset</title>
+  <link type="text/rcss" href="../assets/theme.rcss"/>
+</head>
+<body class="dense" data-model="ui">
+  <h1>{{rs_name}}</h1>
+  <p><span class="state" data-attr-state="rs_state">{{rs_status}}</span><span class="picked" data-if="rs_chosen">. Chosen for your next room</span></p>
+  <p>{{rs_description}}</p>
+  <p class="notice" data-if="rs_notice != ''">{{rs_notice}}</p>
+  <p class="good" data-if="rs_message != ''">{{rs_message}}</p>
+  <p class="error" data-if="rs_error != ''">{{rs_error}}</p>
+
+  <div class="columns">
+    <div class="menu">
+      <div class="btn" data-if="rs_ready" data-event-click="rs_choose" autofocus="">Use for my next room</div>
+      <div class="btn" data-if="rs_readable &amp;&amp; !rs_builtin" data-event-click="rs_edit" autofocus="">Edit</div>
+      <div class="btn" data-if="rs_readable &amp;&amp; rs_builtin" data-event-click="rs_edit" autofocus="">Edit a copy</div>
+      <div class="btn" data-if="rs_readable" data-event-click="rs_duplicate">Copy</div>
+      <div class="btn" data-if="rs_readable &amp;&amp; !rs_builtin" data-event-click="rs_rename">Rename</div>
+      <div class="btn" data-if="!rs_builtin" data-event-click="rs_delete" autofocus="">Delete</div>
+      <div class="btn" data-event-click="back" autofocus="">Back</div>
+    </div>
+    <div class="side">
+      <div class="panel" data-if="!rs_readable">
+        <p class="error">{{rs_problem}}</p>
+      </div>
+      <div class="panel" data-if="rs_readable">
+        <p class="heading">What it sets</p>
+        <p data-for="l : rs_lines">{{l}}</p>
+        <p class="row-error" data-for="l : rs_problems">Problem: {{l}}</p>
+        <p class="row-warning" data-for="l : rs_notes">Note: {{l}}</p>
+      </div>
+    </div>
+  </div>
+
+  <div class="hints">
+    <span class="hint"><span class="glyph south"><span class="d n"></span><span class="d w"></span><span class="d e"></span><span class="d s"></span></span>Select</span>
+    <span class="hint"><span class="glyph east"><span class="d n"></span><span class="d w"></span><span class="d e"></span><span class="d s"></span></span>Back</span>
+  </div>
+</body>
+</rml>

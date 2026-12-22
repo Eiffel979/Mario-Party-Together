@@ -18,7 +18,10 @@
     <p class="status">{{t.status}}</p>
   </div>
 
-  <div class="btn" data-event-click="add_dump" autofocus="">Add game dump</div>
+  <div class="actions">
+    <div class="btn" data-event-click="add_dump" autofocus="">Add game dump</div>
+    <div class="btn" data-event-click="rulesets">Rulesets</div>
+  </div>
   <div class="btn" data-event-click="exit_app">Exit</div>
 
   <p class="error">{{library_message}}</p>

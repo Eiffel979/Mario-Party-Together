@@ -1,0 +1,17 @@
+<rml>
+<head>
+  <title>Please confirm</title>
+  <link type="text/rcss" href="../assets/theme.rcss"/>
+</head>
+<body class="" data-model="ui">
+  <div class="panel center">
+    <h2>{{ask_title}}</h2>
+    <p>{{ask_text}}</p>
+    <div class="btn wide" data-for="o, i : ask_options" data-event-click="ask_answer(i)" autofocus="">{{o}}</div>
+    <div class="hints">
+      <span class="hint"><span class="glyph south"><span class="d n"></span><span class="d w"></span><span class="d e"></span><span class="d s"></span></span>Select</span>
+      <span class="hint"><span class="glyph east"><span class="d n"></span><span class="d w"></span><span class="d e"></span><span class="d s"></span></span>Go back</span>
+    </div>
+  </div>
+</body>
+</rml>

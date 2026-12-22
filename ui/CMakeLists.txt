@@ -36,6 +36,7 @@ add_library(mpt_ui
   backend/render_sdl.cpp
   backend/system_sdl.cpp
   screens/launcher.cpp
+  screens/ruleset_screens.cpp
 )
 add_library(mpt::ui ALIAS mpt_ui)
 target_include_directories(mpt_ui
