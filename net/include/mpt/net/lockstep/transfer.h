@@ -70,7 +70,7 @@ inline constexpr std::uint64_t kInputLogCompressedCap = 32ull << 20;
 inline constexpr std::uint64_t kTrailRawCap = 1ull << 20;
 // zstd can grow incompressible input slightly; the trail's compressed cap allows for that.
 inline constexpr std::uint64_t kTrailCompressedCap = kTrailRawCap + (64ull << 10);
-inline constexpr std::size_t kTrailEntrySize = 16;  // frame u64, hash u64
+inline constexpr std::size_t kTrailEntrySize = 24;  // frame u64, state hash u64, party digest u64 (ADR 0006)
 
 struct TransferBegin {
   std::uint32_t transfer_id = 0;
@@ -131,10 +131,20 @@ std::vector<std::byte> encodeInputLog(std::span<const InputFrame> frames);
 // exactly `frame_count`.
 std::optional<std::vector<InputFrame>> decodeInputLog(std::span<const std::byte> raw, std::uint64_t frame_count);
 
-// The host's hash at every checkpoint frame before `frame` (rule 9 (b)): {frame u64, hash u64}.
-std::vector<std::byte> encodeTrail(const std::vector<std::uint64_t>& per_frame_hashes, std::uint64_t frame);
-// frame -> hash, or nullopt unless it holds exactly the checkpoint frames before `frame`, in order.
-std::optional<std::map<std::uint64_t, std::uint64_t>> decodeTrail(std::span<const std::byte> raw, std::uint64_t frame);
+// One checkpoint of the host's trail. The party digest is the Director's (ADR 0006 point 5): a
+// receiver cannot rebuild it, so a re-simulating peer compares its own against it.
+struct TrailEntry {
+  std::uint64_t hash = 0;
+  std::uint64_t party_digest = 0;
+  bool operator==(const TrailEntry&) const = default;
+};
+
+// The host's trail at every checkpoint frame before `frame` (rule 9 (b)):
+// {frame u64, hash u64, party_digest u64}. A frame missing from either input is sent as 0.
+std::vector<std::byte> encodeTrail(const std::vector<std::uint64_t>& per_frame_hashes,
+                                   const std::map<std::uint64_t, std::uint64_t>& party_digests, std::uint64_t frame);
+// frame -> entry, or nullopt unless it holds exactly the checkpoint frames before `frame`, in order.
+std::optional<std::map<std::uint64_t, TrailEntry>> decodeTrail(std::span<const std::byte> raw, std::uint64_t frame);
 std::uint64_t checkpointsBefore(std::uint64_t frame);
 
 // One object on its way out: the header, then its chunks as the link has room (rule 10's chunked

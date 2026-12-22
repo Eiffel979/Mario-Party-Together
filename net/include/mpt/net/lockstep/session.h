@@ -36,6 +36,9 @@ class IStepper {
   // (the defaults) takes part in no recovery or private rejoin.
   virtual std::optional<SaveState> saveState() { return std::nullopt; }
   virtual bool loadState(const SaveState&) { return false; }
+  // The Party Director's digest (ADR 0006 point 5), read at checkpoint frames for the trail a
+  // re-simulating peer checks. 0 without a Director.
+  virtual std::uint64_t partyDigest() { return 0; }
 };
 
 class RuntimeStepper final : public IStepper {
@@ -58,6 +61,7 @@ class SessionStepper final : public IStepper {
   std::optional<SaveState> saveState() override { return session_.runtime().saveState(); }
   // Session::loadState resyncs the Director to the state's frame (ADR 0005 rule 5).
   bool loadState(const SaveState& s) override { return session_.loadState(s).ok(); }
+  std::uint64_t partyDigest() override;
 
  private:
   Session& session_;
@@ -192,6 +196,7 @@ class HostDriver {
   std::uint8_t lost_seats_ = 0;
   std::optional<std::uint64_t> ended_at_us_;
   DriverStats stats_;
+  std::map<std::uint64_t, std::uint64_t> party_digests_;  // at checkpoint frames
   std::vector<std::uint64_t> trail_;
   std::optional<HostRecovery> recovery_;
   std::uint32_t recoveries_ = 0;
@@ -289,7 +294,7 @@ class PeerDriver {
   std::optional<PeerRecovery> recovery_;
   std::optional<IncomingTransfer> incoming_;
   std::optional<std::vector<InputFrame>> resim_log_;
-  std::optional<std::map<std::uint64_t, std::uint64_t>> resim_trail_;
+  std::optional<std::map<std::uint64_t, TrailEntry>> resim_trail_;
   std::uint64_t resim_frame_ = 0;  // the frame both objects are for
   std::optional<std::uint64_t> awaiting_resume_;
 };

@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <utility>
 
+#include "mpt/core/replay.h"
+
 namespace mpt::net::lockstep {
 
 namespace {
@@ -13,6 +15,8 @@ std::uint16_t type(MsgType t) { return static_cast<std::uint16_t>(t); }
 std::uint16_t type(RecoveryMsg t) { return static_cast<std::uint16_t>(t); }
 
 }  // namespace
+
+std::uint64_t SessionStepper::partyDigest() { return party_events_digest(session_.director().events()); }
 
 bool RuntimeStepper::step(const InputFrame& inputs) {
   if (runtime_.status().status != RuntimeStatus::running) return false;
@@ -128,7 +132,7 @@ bool HostDriver::rejoin(PeerId peer, ConnectionId connection, JoinKind kind) {
     sendTransfer(peer, makeTransfer(next_transfer_id_++, TransferKind::input_log, TransferPurpose::rejoin, frame,
                                     recovery_->identity, log_raw, *recovery_->compressor));
     sendTransfer(peer, makeTransfer(next_transfer_id_++, TransferKind::trail, TransferPurpose::rejoin, frame,
-                                    recovery_->identity, encodeTrail(trail_, frame), *recovery_->compressor));
+                                    recovery_->identity, encodeTrail(trail_, party_digests_, frame), *recovery_->compressor));
   }
   recovery_->join_kinds[peer] = kind;
   peers_[peer] = connection;
@@ -290,6 +294,7 @@ bool HostDriver::stepOne() {
   trail_.push_back(hash);
   stats_.stepped++;
   if (in->frame % kCheckpointInterval == 0) {
+    party_digests_[in->frame] = stepper_.partyDigest();
     const FrameHash c{in->frame, hash};
     broadcastReliable(MsgType::host_checkpoint, encodeFrameHash(c));
     if (auto d = core_.onLocalCheckpoint(c)) loseDesync(*d);
@@ -473,7 +478,8 @@ void PeerDriver::resimulate() {
     const std::uint64_t hash = stepper_.stateHash();
     trail_.push_back(hash);
     stats_.stepped++;
-    if (const auto it = resim_trail_->find(f); it != resim_trail_->end() && it->second != hash) {
+    if (const auto it = resim_trail_->find(f);
+        it != resim_trail_->end() && it->second != TrailEntry{hash, stepper_.partyDigest()}) {
       return endAndLeave(EndReason::resim_failed);  // rule 9: dropped, its trail kept
     }
   }

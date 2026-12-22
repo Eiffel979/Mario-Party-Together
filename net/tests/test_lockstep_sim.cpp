@@ -82,6 +82,22 @@ struct HaltingStepper final : IStepper {
   std::uint64_t halt_at;
 };
 
+// Steps like RuntimeStepper but reports a Director digest that differs from frame `from` on, as
+// a peer whose party logic diverged while the game state did not would.
+struct DigestStepper final : IStepper {
+  DigestStepper(test::FakeRuntime& r, std::uint64_t from) : runtime(r), from_frame(from) {}
+  bool step(const InputFrame& in) override {
+    last = in.frame;
+    runtime.stepFrame(in);
+    return true;
+  }
+  std::uint64_t stateHash() override { return runtime.stateHash(); }
+  std::uint64_t partyDigest() override { return last >= from_frame ? 0xD1 : 0; }
+  test::FakeRuntime& runtime;
+  std::uint64_t from_frame;
+  std::uint64_t last = 0;
+};
+
 struct Process {
   Process(NetworkSim& net) : ep(net.addEndpoint()), socket(net, ep), endpoint(socket) {
     VerifiedDump dump;
@@ -144,9 +160,11 @@ struct Party {
 
   // Rule 9: peer i comes back as a new process on a new connection. Returns false if the host
   // refused.
-  bool rejoin(std::size_t i, JoinKind kind, std::optional<std::uint64_t> diverge_from = std::nullopt) {
+  bool rejoin(std::size_t i, JoinKind kind, std::optional<std::uint64_t> diverge_from = std::nullopt,
+              std::optional<std::uint64_t> digest_from = std::nullopt) {
     auto p = std::make_unique<Process>(net);
     if (diverge_from) p->custom = std::make_unique<DivergingStepper>(p->runtime, *diverge_from);
+    if (digest_from) p->custom = std::make_unique<DigestStepper>(p->runtime, *digest_from);
     const ConnectionId conn = p->endpoint.connect(host->socket.address(), host_public, net.now());
     std::optional<ConnectionId> host_side;
     for (int t = 0; t < 300 && !host_side; ++t) {
@@ -729,6 +747,24 @@ TEST_CASE("net_sim_fake lan (rule 9): a public peer that misses a checkpoint whi
   CHECK(party.host_driver->state() == SessionState::paused);
   CHECK(party.host_driver->syncing() == 0);
   CHECK_FALSE(party.host_driver->lastResume());
+}
+
+TEST_CASE("net_sim_fake lan (rule 9): the trail carries the party digest, and a re-simulation checks it") {
+  PartyOptions opts;
+  opts.recovery = true;
+  opts.public_peers = {0};
+  Party party(47, "lan", 2, opts);
+  party.runFrames(400);
+  party.peer_drivers[0]->leave();
+  REQUIRE(runUntil(party, 120, [&] { return party.host_driver->state() == SessionState::paused; }));
+  party.ticks(30);
+  REQUIRE(party.rejoin(0, JoinKind::public_room, std::nullopt, 100));  // same state, other digest
+  REQUIRE(runUntil(party, 600, [&] { return party.peer_drivers[0]->state() == SessionState::ended; }));
+  CHECK(party.peer_drivers[0]->endReason() == EndReason::resim_failed);
+  CHECK(party.peer_drivers[0]->trail().size() == 121);
+  // Its state hashes matched the host's all the way.
+  CHECK(std::equal(party.peer_drivers[0]->trail().begin(), party.peer_drivers[0]->trail().end(),
+                   party.host_driver->trail().begin()));
 }
 
 TEST_CASE("net_sim_fake lan (rule 6): a public peer refuses a state, and a rejoin needs a lost seat") {

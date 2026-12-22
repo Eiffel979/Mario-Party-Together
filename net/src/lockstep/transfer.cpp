@@ -137,23 +137,29 @@ std::optional<std::vector<InputFrame>> decodeInputLog(std::span<const std::byte>
 
 std::uint64_t checkpointsBefore(std::uint64_t frame) { return (frame + kCheckpointInterval - 1) / kCheckpointInterval; }
 
-std::vector<std::byte> encodeTrail(const std::vector<std::uint64_t>& per_frame_hashes, std::uint64_t frame) {
+std::vector<std::byte> encodeTrail(const std::vector<std::uint64_t>& per_frame_hashes,
+                                   const std::map<std::uint64_t, std::uint64_t>& party_digests, std::uint64_t frame) {
   std::vector<std::byte> out;
   ByteWriter w(out, checkpointsBefore(frame) * kTrailEntrySize);
   for (std::uint64_t c = 0; c < frame; c += kCheckpointInterval) {
     w.u64(c);
-    w.u64(c < per_frame_hashes.size() ? per_frame_hashes[c] : 0);
+    w.u64(c < per_frame_hashes.size() ? per_frame_hashes[static_cast<std::size_t>(c)] : 0);
+    const auto d = party_digests.find(c);
+    w.u64(d == party_digests.end() ? 0 : d->second);
   }
   return out;
 }
 
-std::optional<std::map<std::uint64_t, std::uint64_t>> decodeTrail(std::span<const std::byte> raw, std::uint64_t frame) {
+std::optional<std::map<std::uint64_t, TrailEntry>> decodeTrail(std::span<const std::byte> raw, std::uint64_t frame) {
   if (raw.size() != checkpointsBefore(frame) * kTrailEntrySize) return std::nullopt;
-  std::map<std::uint64_t, std::uint64_t> out;
+  std::map<std::uint64_t, TrailEntry> out;
   ByteReader r(raw);
   for (std::uint64_t c = 0; c < frame; c += kCheckpointInterval) {
     if (r.u64() != c) return std::nullopt;
-    out[c] = r.u64();
+    TrailEntry e;
+    e.hash = r.u64();
+    e.party_digest = r.u64();
+    out[c] = e;
   }
   return out;
 }

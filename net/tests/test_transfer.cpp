@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <vector>
 
 #include "mpt/net/crypto/noise.h"
@@ -120,20 +121,21 @@ TEST_CASE("the input log holds frames 0 to n in order and nothing else") {
   CHECK(decodeInputLog({}, 0)->empty());
 }
 
-TEST_CASE("the trail holds the hash of every checkpoint frame before the sync frame") {
+TEST_CASE("the trail holds the hash and party digest of every checkpoint frame before the sync frame") {
   std::vector<std::uint64_t> hashes(200);
   for (std::size_t i = 0; i < hashes.size(); ++i) hashes[i] = i * 31 + 5;
   CHECK(checkpointsBefore(0) == 0);
   CHECK(checkpointsBefore(1) == 1);
   CHECK(checkpointsBefore(180) == 3);
   CHECK(checkpointsBefore(181) == 4);
-  const auto raw = encodeTrail(hashes, 181);
+  const std::map<std::uint64_t, std::uint64_t> digests{{0, 9}, {60, 8}, {180, 7}};
+  const auto raw = encodeTrail(hashes, digests, 181);
   REQUIRE(raw.size() == 4 * kTrailEntrySize);
   const auto t = decodeTrail(raw, 181);
   REQUIRE(t);
   CHECK(t->size() == 4);
-  CHECK(t->at(120) == hashes[120]);
-  CHECK(t->at(180) == hashes[180]);
+  CHECK(t->at(120) == TrailEntry{hashes[120], 0});  // no digest recorded: sent as 0
+  CHECK(t->at(180) == TrailEntry{hashes[180], 7});
   CHECK_FALSE(decodeTrail(raw, 180));
   auto wrong = raw;
   wrong[kTrailEntrySize] = std::byte{1};  // frame 60 is now 61
