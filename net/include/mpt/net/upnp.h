@@ -6,7 +6,7 @@
 //
 // Router calls block (SSDP discovery alone waits for answers), so they run on the mapper's own
 // worker thread and poll(now) collects what finished, as with Resolver. The router side is an
-// IUpnpBackend: the miniupnpc one (ADR 0012 row pending) or a fake in tests.
+// IUpnpBackend: the miniupnpc one (BSD-3-Clause, ADR 0012) or a fake in tests.
 
 #include <cstdint>
 #include <memory>
