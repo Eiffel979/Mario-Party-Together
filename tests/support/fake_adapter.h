@@ -49,7 +49,8 @@ class FakeAdapter final : public ITitleAdapter {
   Result applyRuleset(const ResolvedRuleset& rules) override {
     // The seed is always set by the host and is fine. Any rule is beyond this title.
     if (rules.board || rules.turn_count || rules.starting_coins || rules.star_cost || rules.starting_stars ||
-        rules.bonus_stars || rules.minigame_time_limit_frames || !rules.minigame_pool.empty()) {
+        rules.bonus_stars || rules.minigame_time_limit_frames || !rules.minigame_pool.empty() || rules.starting_coins_per_seat ||
+        rules.starting_stars_per_seat || !rules.title_options.empty()) {
       return Result::failure("FakeAdapter supports only an empty ruleset");
     }
     return Result::success();

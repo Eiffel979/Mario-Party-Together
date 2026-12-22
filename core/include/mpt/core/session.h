@@ -21,7 +21,7 @@ namespace mpt {
 struct SessionConfig {
   VerifiedDump dump{};
   RuntimeConfig runtime{};
-  std::optional<ResolvedRuleset> rules{};  // Phase 1: nullopt or empty
+  std::optional<TitledRuleset> rules{};  // its title must be dump.title; nullopt = the title's own rules
 };
 
 // One running title: its runtime, its adapter and the Party Director (ADR 0005). The
@@ -38,7 +38,8 @@ class Session {
   // Creates the runtime and adapter through the registry, boots, applies config.rules,
   // and takes the first party snapshot as the Director's baseline. Fails if the title is
   // not registered, a Session of the title is still alive, a factory returns null, the
-  // runtime reports another id(), or boot() or applyRuleset() fails.
+  // runtime reports another id(), config.rules is for another title, or boot() or
+  // applyRuleset() fails.
   static std::variant<std::unique_ptr<Session>, Result> start(const TitleRegistry& registry,
                                                               const SessionConfig& config);
 

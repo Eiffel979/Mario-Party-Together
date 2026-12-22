@@ -265,4 +265,18 @@ TEST_CASE("validate_ruleset treats a title without rules as an error") {
   CHECK(has_code(d, "no_title_rules", "/titles/1"));
 }
 
+TEST_CASE("resolving the same ruleset with the same seed gives the same bytes") {
+  std::vector<TitleRules> titles = {synthetic_title()};
+  std::vector<TitleId> installed = {TitleId::mp5};
+  const Ruleset r = parse_ok(ruleset_json(
+      R"(,"boards":{"pool":["mp5.board.north","mp5.board.south"],"selection":"random"},"length":{"turns":30},
+          "minigames":{"exclude":{"tags":["mash"]}})"));
+  ResolveOutcome a = resolve_ruleset(r, titles, installed, 99);
+  ResolveOutcome b = resolve_ruleset(parse_ok(to_json(r)), titles, installed, 99);
+  REQUIRE(a.resolution);
+  REQUIRE(b.resolution);
+  CHECK(std::get<std::string>(encode_canonical_ruleset(*a.resolution)) == std::get<std::string>(encode_canonical_ruleset(*b.resolution)));
+  check_round_trip(*a.resolution);
+}
+
 }  // namespace mpt::rules::test
