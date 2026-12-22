@@ -360,7 +360,7 @@ qa's review of P2-31 (#152) asked for these limits on the host's unauthenticated
 7. **Ping token (§2.3, 0x0001).** The token is the sender's microseconds since the link was made, not its raw monotonic clock, so it does not reveal the machine's uptime. Only the sender reads it, so peers are unaffected.
 
 ## Amendment for P2-34: handshake and lobby messages (drafted by netplay, 2026-12-21; pending architect)
-Building the handshake and lobby (§3.1, §3.2, §6) needed message numbers and rulings that the text above left open. The coordinator's rulings of 2026-12-21 on nine questions are folded in (items 2-10). Items 11-13 record choices made while building, and item 14 lists questions still open. Nothing has shipped, so `protocol_version` stays 1.0.
+Building the handshake and lobby (§3.1, §3.2, §6) needed message numbers and rulings that the text above left open. The coordinator's rulings of 2026-12-21 are folded in: on nine questions (items 2-10), on three choices made while building (items 11-13), and on three questions raised from the build (items 14-16). Nothing has shipped, so `protocol_version` stays 1.0.
 
 1. **Message numbers.** All are reliable and critical. Every decoder reads a bounded span and accepts only bodies that re-encode to the same bytes (fuzzed, §2.4). A `str8` is a `u8` length followed by that many bytes.
 
@@ -370,17 +370,18 @@ Building the handshake and lobby (§3.1, §3.2, §6) needed message numbers and 
    | 0x0102 | `Welcome` | host → joiner | `peer_id u16` (1-65535) |
    | 0x0103 | `Refuse` | host → joiner | `reason u8`, `host_value str8`; then the host closes |
    | 0x0104 | `LobbyState` | host → peer | `offer_hash [32]`, `save_media_mode u8`, `input_delay u8`, `seat_count u8` + seats, `peer_count u8` + `{peer u16, ready u8, ping_ms u16}` in ascending peer order |
-   | 0x0105 | `StartSession` | host → peer | `session_mode u8`, `ruleset_hash [32]`, `seed u64`, `seat_count u8` + seats, `input_delay u8`, `checkpoint_interval u8`, `save_media_mode u8`, `save_media_size u64`, `save_media_sha256 [32]` |
-   | 0x0106 | `Ready` | peer → host | `ruleset_hash [32]`, `save_media_hash [32]` (all zero for blank media) |
-   | 0x0107 | `Go` | host → peer | `start_frame u64`, always 0 |
+   | 0x0105 | `StartSession` | host → peer | `start_id u16`, `session_mode u8`, `ruleset_hash [32]`, `seed u64`, `seat_count u8` + seats, `input_delay u8`, `checkpoint_interval u8`, `save_media_mode u8`, `save_media_size u64`, `save_media_sha256 [32]` |
+   | 0x0106 | `Ready` | peer → host | `start_id u16`, `ruleset_hash [32]`, `save_media_hash [32]` (all zero for blank media) |
+   | 0x0107 | `Go` | host → peer | `start_id u16`, `start_frame u64` (always 0) |
    | 0x0108 | `HostRefused` | peer → host | `reason u8` (always `host_values`), `field u8` |
    | 0x0109 | `RulesetOffer` | host → peer | the canonical ruleset bytes alone (ADR 0016), 1 to `kMaxCanonicalRulesetBytes` |
    | 0x010A | `SetReady` | peer → host | `ready u8`, `ruleset_hash [32]` |
    | 0x010B | `ClaimSeats` | peer → host | `count u8` (1-4) |
+   | 0x010C | `StartCancelled` | host → peer | `start_id u16` |
    | 0x0501 | `Kicked` | host → peer | `reason u8`: kicked = 1, banned = 2; then the host closes |
 
    - A seat is `{kind u8, peer u16, local_pad u8}` with kind `empty = 0`, `human = 1`, `cpu = 2`. Only a human seat names a peer and a pad. The table carries its own count (§3.9). Decoders read at most 16 entries and the checks refuse more than `kMaxPlayers`.
-   - Only reasons that compare a value send one: `protocol`, `app_version`, `core_contract`, `platform`, `title`, `dump`, `build_id`, `unpinned`, `ruleset_hash` and `save_media_hash`. That value is at most 128 bytes of printable ASCII, with hashes in lowercase hex. Every other reason sends an empty value. A `Refuse` that breaks either rule is malformed.
+   - Only reasons that compare a value send one: `protocol`, `app_version`, `core_contract`, `platform`, `title`, `dump`, `build_id`, `unpinned`, `ruleset_hash` and `save_media_hash`. `in_session` (item 15) sends none. That value is at most 128 bytes of printable ASCII, with hashes in lowercase hex. Every other reason sends an empty value. A `Refuse` that breaks either rule is malformed.
    - `HostRefused.field` values: `session_mode = 1`, `ruleset = 2`, `seats = 3`, `input_delay = 4`, `checkpoint_interval = 5`, `save_media_mode = 6`, `save_media_size = 7`.
    - Blank media sends a size of 0 and an all-zero digest. Anything else with `blank` is malformed.
 2. **Two readies, and the first is bound to an offer.** `SetReady{ready, ruleset_hash}` is lobby readiness.
@@ -422,6 +423,7 @@ Building the handshake and lobby (§3.1, §3.2, §6) needed message numbers and 
     - **Check order at Hello:** well-formed (else `malformed`), `protocol`, `banned`, `password`, `role`, then the compared fields in §3.1's order, then `room_full`. The first failure is the one reported.
     - A second Hello, a message before Hello, or a lobby message in the wrong state is that peer's protocol fault (P2-33 amendment, item 4). Honest races are allowed: a `SetReady` or `ClaimSeats` that crosses `StartSession` is ignored, not treated as a fault.
 11. **A Refuse, Kicked or HostRefused arrives before the Close.** `ReliableLink::close` sends only the Close, which would overtake a message still queued. The sender therefore waits until the message is acknowledged, or 2 s at most, then closes. Messages on that connection are ignored in the meantime.
+    - At most 16 connections wait to close this way. When one more is refused, the one closest to its deadline closes at once, and its message may not arrive. With at most 8 connections waiting for Hello and 3 lobby peers (the host holds a seat), a refusal storm cannot grow host state past these bounds.
 12. **Field alphabets.** These fields are refused as `malformed` rather than compared, so the UI never shows bytes a peer chose:
     - `app_version`: 1-96 of `[0-9A-Za-z.+_-]`;
     - `platform`: 1-32 of `[a-z0-9_-]`;
@@ -430,7 +432,12 @@ Building the handshake and lobby (§3.1, §3.2, §6) needed message numbers and 
     - After `Go`, the lobby gives the seat table, the peers' connections, the seed, the input delay, the ruleset bytes and the save media to `HostDriver`/`PeerDriver`.
     - Events polled in the same batch as `Go` are kept and passed to the driver (`deliver`), so lockstep messages that arrive right behind `Go` are not lost.
     - `LobbyState.ping_ms` is the host's smoothed RTT in milliseconds, or 0xFFFF before the first sample.
-14. **Open questions (built as shown, pending ruling).**
-    - (a) **A peer leaves between `StartSession` and `Go`.** As built, the host goes back to the lobby, clears every ready and sends `LobbyState`. A peer that is `starting` takes that `LobbyState` as the start being cancelled. A `Ready` that crosses the cancel is ignored. The alternative is a dedicated `StartCancelled` message.
-    - (b) **A connection that arrives once the start has begun** is refused with `host_ending`. `room_full`, or a new `in_session` reason, would describe it better.
-    - (c) **An offer the peer cannot decode** is refused at once with `HostRefused{ruleset}` (item 3), not only at `StartSession`.
+14. **Every start attempt is numbered, and a cancel is explicit.**
+    - `start_id` rises by one per attempt in a room, starting at 1, and is never reused. A room that has used 65535 attempts cannot start again.
+    - The host cancels an attempt with `StartCancelled{start_id}` and goes back to the lobby, clearing every ready. It does this when a peer leaves or is dropped between `StartSession` and `Go`, or when the host's user backs out.
+    - A cancel also stops the save-media transfer for that attempt. A peer drops the media it was waiting for.
+    - The host ignores a `Ready` whose id is not the current attempt's. A peer ignores a `Go` or `StartCancelled` for an older attempt.
+    - A `StartSession` whose id is not above every earlier one is malformed. So is any `Ready`, `Go` or `StartCancelled` with an id newer than any issued.
+    - The id closes this race: a `SetReady` that crossed the first `StartSession` arrives after a quick cancel and counts as ready again, and the host starts a second time before the first attempt's `Ready` arrives. That stale `Ready` names attempt 1 and is ignored, so the peer is not marked loaded and `Go` waits for its real `Ready`. A test sends exactly this order.
+15. **New reason `in_session = 20`.** A connection that arrives while the room is starting or running is refused with it, with an empty host value. `host_ending` would tell the user something false.
+16. **An offer the peer cannot decode is refused at once** with `HostRefused{ruleset}`, as item 3 says, not only at `StartSession`.
