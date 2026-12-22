@@ -135,3 +135,15 @@ TEST_CASE("the system lookup answers numeric hosts and localhost without the net
     if (a.family == NetAddress::Family::ipv4) CHECK(a.ip[0] == 127);
   }
 }
+
+TEST_CASE("the system lookup keeps an IPv6 result's scope id") {
+  // A link-local literal with interface index 1. AI_ADDRCONFIG drops IPv6 results on a machine
+  // with no IPv6 address configured; when one comes back, it names its interface.
+  const auto out = Resolver::systemLookup("fe80::1%1", 3478);
+  if (out.empty()) MESSAGE("no IPv6 result on this machine: scope id not checked");
+  for (const auto& a : out) {
+    CHECK(a.family == NetAddress::Family::ipv6);
+    CHECK(a.port == 3478);
+    CHECK(a.scope_id == 1);
+  }
+}

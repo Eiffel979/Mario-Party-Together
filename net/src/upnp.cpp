@@ -154,12 +154,14 @@ void UpnpPortMapper::poll(std::uint64_t now_us) {
   for (auto& d : done) {
     if (d.attempt != attempt_) continue;  // cannot happen: cancelLocked takes stale results
     if (d.mapping) {
-      const bool same = mapping_ && mapping_->external == d.mapping->external;
-      if (!same) {
-        changed_ = true;
-        // A renewal that got another port: the old one is no longer ours to keep open.
-        if (mapping_) submitRemove(*mapping_);
-      }
+      // Any change of the external address (a new public IP, the same port) changes the
+      // candidate. The old mapping is removed only when the PORT differs: a router deletes by
+      // port and protocol, so removing a same-port mapping would close the one just renewed.
+      // Not by gateway handle either: one router can answer under two control URLs (after a
+      // restart, say), and removing through the old one would close the live port. A same-port
+      // mapping left on a different router ends with its lease.
+      if (!(mapping_ && mapping_->external == d.mapping->external)) changed_ = true;
+      if (mapping_ && mapping_->external.port != d.mapping->external.port) submitRemove(*mapping_);
       mapping_ = std::move(d.mapping);
       state_ = State::mapped;
       renew_at_us_ = mapping_->lease_s == 0 ? UINT64_MAX : now_us + std::uint64_t{mapping_->lease_s} * 500'000;

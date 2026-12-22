@@ -2,6 +2,8 @@
 
 #include <doctest/doctest.h>
 
+#include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -9,6 +11,7 @@
 #include <memory>
 #include <mutex>
 #include <set>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -25,6 +28,8 @@ struct FakeRouter final : IUpnpBackend {
   bool has_gateway = true;
   std::uint32_t grant_lease_s = 100;
   std::uint16_t external_port = 50000;
+  std::array<std::uint8_t, 4> external_ip = {198, 51, 100, 20};
+  std::string gateway = "fake";
   int adds = 0;
   std::uint32_t asked_lease_s = 0;
   std::vector<std::uint16_t> removed;  // external ports
@@ -39,11 +44,11 @@ struct FakeRouter final : IUpnpBackend {
     if (!has_gateway) return std::nullopt;
     Mapping mp;
     mp.external.family = NetAddress::Family::ipv4;
-    mp.external.ip = {198, 51, 100, 20};
+    std::copy(external_ip.begin(), external_ip.end(), mp.external.ip.begin());
     mp.external.port = external_port;
     mp.internal_port = internal_port;
     mp.lease_s = grant_lease_s;
-    mp.gateway = "fake";
+    mp.gateway = gateway;
     active.insert(mp.external.port);
     return mp;
   }
@@ -339,4 +344,75 @@ TEST_CASE("flush waits for the removal at exit, and gives up after its limit") {
     CHECK(activeOf(*router).empty());
   }
   CHECK(UpnpPortMapper::kMaxFlush == std::chrono::milliseconds(2000));
+}
+
+TEST_CASE("a renewal with a new public IP and the same port keeps the port open") {
+  for (const bool new_gateway : {false, true}) {
+    CAPTURE(new_gateway);
+    auto router = std::make_shared<FakeRouter>();
+    UpnpPortMapper mapper(router);
+    mapper.start(40000, 0);
+    settle(mapper, 1 * kS);
+    REQUIRE(mapper.state() == UpnpPortMapper::State::mapped);
+    (void)mapper.takeChanged();
+    {
+      std::lock_guard l(router->m);
+      router->external_ip = {203, 0, 113, 7};  // the router's public IP changed
+      // The same router answering under another control URL (after a restart, say).
+      if (new_gateway) router->gateway = "fake-restarted";
+    }
+    mapper.poll(51 * kS);  // renewal due
+    REQUIRE(router->waitFor([&] { return router->adds == 2; }));
+    pump(mapper, 52 * kS);
+    REQUIRE(mapper.candidate());
+    CHECK(mapper.candidate()->address.ip[0] == 203);
+    CHECK(mapper.candidate()->address.port == 50000);
+    CHECK(mapper.takeChanged());  // the address changed
+    CHECK(mapper.flush());
+    std::lock_guard l(router->m);
+    CHECK(router->removed.empty());  // nothing closed the port just renewed
+    CHECK(router->active == std::set<std::uint16_t>{50000});
+  }
+}
+
+TEST_CASE("a failed renewal removes the old mapping") {
+  auto router = std::make_shared<FakeRouter>();
+  UpnpPortMapper mapper(router);
+  mapper.start(40000, 0);
+  settle(mapper, 1 * kS);
+  REQUIRE(mapper.state() == UpnpPortMapper::State::mapped);
+  {
+    std::lock_guard l(router->m);
+    router->has_gateway = false;  // the renewal is refused
+  }
+  mapper.poll(51 * kS);
+  REQUIRE(router->waitFor([&] { return router->adds == 2; }));
+  for (int i = 0; i < 500 && mapper.state() == UpnpPortMapper::State::mapped; ++i) {
+    mapper.poll(52 * kS);
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  CHECK(mapper.state() == UpnpPortMapper::State::failed);
+  CHECK_FALSE(mapper.candidate());
+  CHECK(mapper.flush());
+  std::lock_guard l(router->m);
+  CHECK(router->removed == std::vector<std::uint16_t>{50000});
+  CHECK(router->active.empty());
+}
+
+TEST_CASE("flush returns promptly when only cancelled adds were queued") {
+  auto router = std::make_shared<FakeRouter>();
+  router->gated = true;
+  UpnpPortMapper mapper(router);
+  mapper.start(40000, 0);
+  REQUIRE(router->waitFor([&] { return router->adds == 1; }));
+  mapper.stop();
+  mapper.start(40000, 1 * kS);  // queued behind the held add
+  mapper.stop();                // cancelled before it runs
+  router->release();
+  const auto t0 = std::chrono::steady_clock::now();
+  CHECK(mapper.flush());
+  CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(1000));
+  std::lock_guard l(router->m);
+  CHECK(router->adds == 1);  // the cancelled add never reached the router
+  CHECK(router->active.empty());
 }

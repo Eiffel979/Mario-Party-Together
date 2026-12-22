@@ -34,7 +34,7 @@ class IUpnpBackend {
   struct Mapping {
     NetAddress external;            // the router's public address and the mapped port
     std::uint16_t internal_port = 0;
-    std::uint32_t lease_s = 0;      // what the router granted; 0 = until removed
+    std::uint32_t lease_s = 0;      // the lease the backend asked for and the router took; 0 = until removed (#166)
     std::string gateway;            // the backend's own handle for remove()
   };
   virtual ~IUpnpBackend() = default;
