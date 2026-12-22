@@ -311,7 +311,16 @@ inline void install_crash_report() {
       if (view != nullptr) crash_detail::g_crumbs = static_cast<CrashCrumbs*>(view);
     }
   }
-#if defined(__SANITIZE_ADDRESS__) || (defined(__has_feature) && __has_feature(address_sanitizer))
+  // MSVC parses a function-like macro's call even where `defined(...) &&` short-circuits it, so the
+  // __has_feature test needs its own #if.
+#if defined(__SANITIZE_ADDRESS__)
+#define MPT_DUMP_LANE_ASAN 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define MPT_DUMP_LANE_ASAN 1
+#endif
+#endif
+#if defined(MPT_DUMP_LANE_ASAN)
   // AddressSanitizer on Windows maps its shadow on demand from its own first-chance handler, and it
   // reports memory errors itself. A first-in-line handler here would take those faults for crashes
   // (issue #111's ASan sweep), so an ASan build leaves faults to ASan.
