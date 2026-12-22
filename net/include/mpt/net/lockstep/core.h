@@ -99,6 +99,15 @@ class HostCore {
   std::optional<SetInputDelay> changeDelay(std::uint8_t new_delay);
   const DelaySchedule& schedule() const { return schedule_; }
 
+  // ADR 0014 (P2-35). A lost peer leaves the checkpoint set at once, so no comparison waits on
+  // it (#156 A6); a rejoined one comes back. Its seats keep holding frames back until it is back.
+  void removePeer(PeerId peer);
+  void addPeer(PeerId peer);
+  bool hasPeer(PeerId peer) const { return peers_.count(peer) != 0; }
+  // After a recovery or rejoin every side is at nextFrame(): checkpoints before it are settled and
+  // forgotten, and comparisons start again at the next checkpoint frame.
+  void resumeAtNext();
+
  private:
   struct Checkpoint {
     std::optional<std::uint64_t> host_hash;
@@ -131,6 +140,10 @@ class PeerCore {
   void stepped();
   std::uint64_t nextFrame() const { return next_; }
   std::size_t heldFrames() const { return held_.size(); }
+
+  // After loading a state or re-simulating to `frame` (ADR 0014): the next frame to step is
+  // `frame`, and frames held before it are dropped.
+  void jumpTo(std::uint64_t frame);
 
   // §3.4, checked against R15-17 and qa A2: false (host_values) if the new delay is outside 2-15,
   // if effective_frame is before nextFrame() + max(current delay, new delay) (too early), or if

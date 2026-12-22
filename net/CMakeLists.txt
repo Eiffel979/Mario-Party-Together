@@ -56,6 +56,7 @@ add_library(mpt_net_lockstep
   src/lockstep/input_sender.cpp
   src/lockstep/messages.cpp
   src/lockstep/session.cpp
+  src/lockstep/transfer.cpp
 )
 add_library(mpt::net_lockstep ALIAS mpt_net_lockstep)
 target_include_directories(mpt_net_lockstep PUBLIC include)
@@ -108,6 +109,7 @@ if(MPT_BUILD_TESTS)
     tests/main.cpp
     tests/test_lockstep.cpp
     tests/test_lockstep_sim.cpp
+    tests/test_transfer.cpp
   )
   # FakeRuntime is qa's test runtime (tests/support), used read-only.
   target_include_directories(mpt_net_lockstep_tests PRIVATE ${PROJECT_SOURCE_DIR}/tests/support)

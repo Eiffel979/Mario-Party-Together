@@ -49,6 +49,9 @@ KeyPair generateKeyPair();
 // The key pair for a given private key. For tests and known-answer vectors only.
 KeyPair keyPairFromPrivate(const Key32& private_key);
 
+// SHA-256 (ADR 0014 rule 10: the transfer header's integrity check).
+std::array<std::uint8_t, 32> sha256(std::span<const std::byte> data);
+
 // Overwrites memory in a way the compiler cannot remove.
 void wipe(void* data, std::size_t size);
 

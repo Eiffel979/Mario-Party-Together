@@ -87,7 +87,11 @@ void HostCore::onLocalSample(std::uint64_t t, const Pads& pads) {
 }
 
 bool HostCore::complete(const Checkpoint& c) const {
-  return c.host_hash.has_value() && c.peer_hashes.size() >= peers_.size();
+  if (!c.host_hash) return false;
+  for (PeerId p : peers_) {
+    if (c.peer_hashes.count(p) == 0) return false;
+  }
+  return true;
 }
 
 void HostCore::advanceCheckpoints() {
@@ -129,6 +133,21 @@ void HostCore::confirm() {
   for (auto& p : pending_) p.erase(next_);
   ++next_;
   schedule_.retire(next_);
+}
+
+void HostCore::removePeer(PeerId peer) {
+  peers_.erase(peer);
+  for (auto& [frame, c] : checkpoints_) c.peer_hashes.erase(peer);
+  advanceCheckpoints();
+}
+
+void HostCore::addPeer(PeerId peer) {
+  if (peer != kHostPeer && seatMaskOf(seats_, peer) != 0) peers_.insert(peer);
+}
+
+void HostCore::resumeAtNext() {
+  checkpoints_.clear();
+  first_open_ = (next_ + kCheckpointInterval - 1) / kCheckpointInterval * kCheckpointInterval;
 }
 
 std::optional<FrameHash> HostCore::compare(std::uint64_t frame, Checkpoint& c) {
@@ -177,6 +196,13 @@ std::optional<SetInputDelay> HostCore::changeDelay(std::uint8_t new_delay) {
 
 PeerCore::PeerCore(const SeatTable& seats, PeerId self, std::uint8_t input_delay)
     : seats_(seats), mask_(seatMaskOf(seats, self)), schedule_(input_delay) {}
+
+void PeerCore::jumpTo(std::uint64_t frame) {
+  if (frame < next_) return;
+  next_ = frame;
+  held_.erase(held_.begin(), held_.lower_bound(frame));
+  schedule_.retire(next_);
+}
 
 void PeerCore::onConfirmed(const InputBlock& block) {
   if (block.seat_mask != kAllSeats) return;  // the host always sends every seat
