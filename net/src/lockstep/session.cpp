@@ -611,7 +611,13 @@ void PeerDriver::handle(const EndpointEvent& e) {
     case MsgType::host_checkpoint: {
       const auto c = decodeFrameHash(m.body);
       if (!c) return malformed();
-      host_checkpoints_[c->frame] = c->hash;
+      // #156 A4: keep only a window around this peer's next frame. A frame past it is not
+      // malformed (the host runs ahead of a spectator, which sends no inputs), just not kept.
+      const std::uint64_t next = core_.nextFrame();
+      const std::uint64_t oldest = next > kCheckpointHoldFrames ? next - kCheckpointHoldFrames : 0;
+      if (c->frame > maxEndFrame()) return;
+      host_checkpoints_.erase(host_checkpoints_.begin(), host_checkpoints_.lower_bound(oldest));
+      if (c->frame >= oldest) host_checkpoints_[c->frame] = c->hash;
       return;
     }
     case MsgType::desync: {

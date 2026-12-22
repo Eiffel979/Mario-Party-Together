@@ -834,3 +834,20 @@ TEST_CASE("net_sim_fake lan (#156 A3): a peer that withholds acks is dropped bef
   CHECK(party.host_driver->stats().stalled_peers == 1);  // the players keep acknowledging
   CHECK(party.host_driver->state() == SessionState::running);
 }
+
+TEST_CASE("net_sim_fake lan (#156 A4): a peer keeps only a window of the host's checkpoints") {
+  PartyOptions opts;
+  opts.peer_count = 2;
+  Party party(53, "lan", 2, opts);
+  party.runFrames(1200);
+  for (const auto& d : party.peer_drivers) {
+    const auto& hc = d->hostCheckpoints();
+    REQUIRE_FALSE(hc.empty());
+    CHECK(hc.size() <= 6);
+    // Pruned as checkpoints arrive, so it may trail by one interval.
+    CHECK(hc.begin()->first + kCheckpointHoldFrames + kCheckpointInterval >= d->core().nextFrame());
+    CHECK(hc.rbegin()->first <= d->core().nextFrame() + 2 + kInputWindowExtra + kCheckpointHoldFrames);
+    for (const auto& [f, h] : hc) CHECK(party.host_driver->trail().at(static_cast<std::size_t>(f)) == h);
+  }
+}
+

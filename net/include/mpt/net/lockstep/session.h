@@ -247,7 +247,8 @@ class PeerDriver {
   std::optional<CloseReason> hostClose() const { return host_close_; }
   const DriverStats& stats() const { return stats_; }
   const std::vector<std::uint64_t>& trail() const { return trail_; }
-  // The host's checkpoint hashes received so far, by frame.
+  // The host's checkpoint hashes, by frame, from 120 frames before this peer's next frame to
+  // D + 64 + 120 after it (#156 A4).
   const std::map<std::uint64_t, std::uint64_t>& hostCheckpoints() const { return host_checkpoints_; }
   const PeerCore& core() const { return core_; }
   std::uint64_t playoutLag() const { return lag_; }
