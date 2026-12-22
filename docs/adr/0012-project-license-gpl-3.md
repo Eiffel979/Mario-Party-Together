@@ -38,7 +38,7 @@ Every source we currently pin or install, with its license. All are compatible w
 | abseil (gc-wii feature) | `vcpkg.json` | Apache-2.0 | Yes |
 | xxhash | `vcpkg.json` | BSD-2-Clause | Yes |
 | libsodium (netplay crypto, ADR 0015 §1; added with P2-31, row drafted by netplay, approved (architect, 2026-12-15)) | `vcpkg.json` (port 1.0.22 at baseline `9e593bb`) | ISC | Yes |
-| zstd (netplay recovery and rejoin transfers, ADR 0014 rule 10; added with P2-35, row drafted by netplay, pending architect) | `vcpkg.json` (port 1.5.7 at baseline `9e593bb`), not added yet: waiting for the user's approval of the download | BSD-3-Clause (dual-licensed BSD-3-Clause or GPL-2.0-only; we take BSD-3-Clause) | Yes |
+| zstd (netplay recovery and rejoin transfers, ADR 0014 rule 10; added with P2-35, row drafted by netplay, approved (architect, 2026-12-22)) | `vcpkg.json` (port 1.5.7 at baseline `9e593bb`) | BSD-3-Clause (dual-licensed BSD-3-Clause or GPL-2.0-only; we take BSD-3-Clause) | Yes |
 | libpng, zlib, bzip2 | `vcpkg.json` and transitive | libpng-2.0, Zlib, bzip2-1.0.6 | Yes |
 | sqlite3 | `vcpkg.json` | public domain (blessing) | Yes |
 | tracy (headers only) | `vcpkg.json` | BSD-3-Clause | Yes |

@@ -388,5 +388,5 @@ ADR 0014 rules 6-10 decide when a state, an input log or a trail may cross; this
 9. **The host keeps the checkpoint set current.** A lost peer leaves it at once (#156 A6). A rejoined peer is added back when its `Synced` matches. Comparisons start again at the first checkpoint frame from `frame` on.
 10. **Bulk pacing.** The host queues chunks only while the link holds less than 256 KiB, so a transfer never fills the reliable queue. A chunk that cannot be queued loses that peer (A5).
 11. **Default.** Recovery and rejoin are switched on per session (`enableRecovery` in `net/`). Without them the session keeps the pre-0014 rules: `End{desync}` on a desync, no rejoin. Tests use both. A real session turns them on once P2-11 gives every runtime a stable `build_id` and state format. Until then the shell leaves them off, because rule 10's header check has nothing trustworthy to compare.
-12. **Compression.** zstd at level 3 (ADR 0014 rule 10) behind an `ICompressor` interface; tests use an identity backend. zstd is added to `vcpkg.json` with its ADR 0012 row once the user approves the download.
+12. **Compression.** zstd at level 3 (ADR 0014 rule 10) behind an `ICompressor` interface; tests use an identity backend. zstd is in `vcpkg.json` with its ADR 0012 row.
 
