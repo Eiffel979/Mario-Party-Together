@@ -8,6 +8,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <thread>
 #include <vector>
 
@@ -27,6 +28,7 @@ struct FakeRouter final : IUpnpBackend {
   int adds = 0;
   std::uint32_t asked_lease_s = 0;
   std::vector<std::uint16_t> removed;  // external ports
+  std::set<std::uint16_t> active;      // external ports mapped now
 
   std::optional<Mapping> add(std::uint16_t internal_port, std::uint32_t lease_s) override {
     std::unique_lock l(m);
@@ -42,11 +44,13 @@ struct FakeRouter final : IUpnpBackend {
     mp.internal_port = internal_port;
     mp.lease_s = grant_lease_s;
     mp.gateway = "fake";
+    active.insert(mp.external.port);
     return mp;
   }
   void remove(const Mapping& mp) override {
     std::lock_guard l(m);
     removed.push_back(mp.external.port);
+    active.erase(mp.external.port);
     cv.notify_all();
   }
   void release() {
@@ -176,8 +180,11 @@ TEST_CASE("a router that answers after the timeout: failed, and the late mapping
   bool removed = false;
   for (int i = 0; i < 500 && !removed; ++i) {
     mapper.poll(UpnpPortMapper::kTimeoutUs + 1);
-    std::lock_guard l(router->m);
-    removed = router->removed.size() == 1;
+    {
+      // Never held while sleeping: the worker needs it to finish the late add and to remove it.
+      std::lock_guard l(router->m);
+      removed = router->removed.size() == 1;
+    }
     if (!removed) std::this_thread::sleep_for(std::chrono::milliseconds(10));
   }
   CHECK(removed);
@@ -206,4 +213,130 @@ TEST_CASE("destroying the mapper removes its mapping, even one still being made"
     router->release();
     CHECK(router->waitFor([&] { return router->removed.size() == 1; }));
   }
+}
+
+namespace {
+
+std::set<std::uint16_t> activeOf(FakeRouter& r) {
+  std::lock_guard l(r.m);
+  return r.active;
+}
+
+}  // namespace
+
+TEST_CASE("a cancelled add is undone before the next add, so it never closes the new mapping") {
+  SUBCASE("start, stop and start again while the router is still answering") {
+    auto router = std::make_shared<FakeRouter>();
+    router->gated = true;
+    UpnpPortMapper mapper(router);
+    mapper.start(40000, 0);
+    REQUIRE(router->waitFor([&] { return router->adds == 1; }));
+    mapper.stop();
+    mapper.start(40000, 1 * kS);
+    router->release();
+    settle(mapper, 2 * kS);
+    REQUIRE(mapper.state() == UpnpPortMapper::State::mapped);
+    CHECK(router->waitFor([&] { return router->adds == 2 && router->removed.size() == 1; }));
+    pump(mapper, 3 * kS);  // anything queued behind would have run by now
+    CHECK(mapper.candidate());
+    CHECK(activeOf(*router) == std::set<std::uint16_t>{50000});  // the port the candidate names is open
+  }
+  SUBCASE("a timeout, then a retry, while the first add is still in the router") {
+    auto router = std::make_shared<FakeRouter>();
+    router->gated = true;
+    UpnpPortMapper mapper(router);
+    mapper.start(40000, 0);
+    REQUIRE(router->waitFor([&] { return router->adds == 1; }));
+    mapper.poll(UpnpPortMapper::kTimeoutUs);
+    REQUIRE(mapper.state() == UpnpPortMapper::State::failed);
+    mapper.start(40000, UpnpPortMapper::kTimeoutUs + 1);
+    router->release();
+    settle(mapper, UpnpPortMapper::kTimeoutUs + 2);
+    REQUIRE(mapper.state() == UpnpPortMapper::State::mapped);
+    CHECK(router->waitFor([&] { return router->adds == 2 && router->removed.size() == 1; }));
+    pump(mapper, UpnpPortMapper::kTimeoutUs + 3);
+    CHECK(mapper.candidate());
+    CHECK(activeOf(*router) == std::set<std::uint16_t>{50000});
+  }
+}
+
+TEST_CASE("destroying the mapper removes an add that finished but was never collected") {
+  auto router = std::make_shared<FakeRouter>();
+  {
+    UpnpPortMapper mapper(router);
+    mapper.start(40000, 0);
+    REQUIRE(router->waitFor([&] { return router->adds == 1 && !router->active.empty(); }));
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));  // in `done`; nobody polls
+  }
+  CHECK(router->waitFor([&] { return router->active.empty() && router->removed.size() == 1; }));
+}
+
+TEST_CASE("a renewal that gets another port removes the old mapping") {
+  auto router = std::make_shared<FakeRouter>();
+  UpnpPortMapper mapper(router);
+  mapper.start(40000, 0);
+  settle(mapper, 1 * kS);
+  REQUIRE(mapper.state() == UpnpPortMapper::State::mapped);
+  (void)mapper.takeChanged();
+  {
+    std::lock_guard l(router->m);
+    router->external_port = 50001;
+  }
+  mapper.poll(51 * kS);  // renewal due
+  REQUIRE(router->waitFor([&] { return router->adds == 2; }));
+  pump(mapper, 52 * kS);
+  REQUIRE(mapper.candidate());
+  CHECK(mapper.candidate()->address.port == 50001);
+  CHECK(mapper.takeChanged());
+  CHECK(router->waitFor([&] { return router->active == std::set<std::uint16_t>{50001}; }));
+  std::lock_guard l(router->m);
+  CHECK(router->removed == std::vector<std::uint16_t>{50000});
+}
+
+TEST_CASE("a renewal that times out removes the old mapping and the late answer") {
+  auto router = std::make_shared<FakeRouter>();
+  UpnpPortMapper mapper(router);
+  mapper.start(40000, 0);
+  settle(mapper, 1 * kS);
+  REQUIRE(mapper.state() == UpnpPortMapper::State::mapped);
+  {
+    std::lock_guard l(router->m);
+    router->gated = true;
+    router->external_port = 50001;
+  }
+  mapper.poll(51 * kS);
+  REQUIRE(router->waitFor([&] { return router->adds == 2; }));
+  mapper.poll(51 * kS + UpnpPortMapper::kTimeoutUs);
+  CHECK(mapper.state() == UpnpPortMapper::State::failed);
+  CHECK_FALSE(mapper.candidate());
+  router->release();
+  CHECK(router->waitFor([&] { return router->removed.size() == 2 && router->active.empty(); }));
+}
+
+TEST_CASE("flush waits for the removal at exit, and gives up after its limit") {
+  SUBCASE("a router that answers") {
+    auto router = std::make_shared<FakeRouter>();
+    UpnpPortMapper mapper(router);
+    mapper.start(40000, 0);
+    settle(mapper, 1 * kS);
+    REQUIRE(mapper.state() == UpnpPortMapper::State::mapped);
+    mapper.stop();
+    CHECK(mapper.flush());
+    CHECK(activeOf(*router).empty());
+  }
+  SUBCASE("a router that never answers") {
+    auto router = std::make_shared<FakeRouter>();
+    router->gated = true;
+    UpnpPortMapper mapper(router);
+    mapper.start(40000, 0);
+    REQUIRE(router->waitFor([&] { return router->adds == 1; }));
+    mapper.stop();
+    const auto t0 = std::chrono::steady_clock::now();
+    CHECK_FALSE(mapper.flush(std::chrono::milliseconds(100)));
+    CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::seconds(2));
+    router->release();
+    CHECK(mapper.flush());  // the late add undone
+    CHECK(activeOf(*router).empty());
+  }
+  CHECK(UpnpPortMapper::kMaxFlush == std::chrono::milliseconds(2000));
 }

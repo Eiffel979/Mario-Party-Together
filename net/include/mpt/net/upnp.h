@@ -7,7 +7,18 @@
 // Router calls block (SSDP discovery alone waits for answers), so they run on the mapper's own
 // worker thread and poll(now) collects what finished, as with Resolver. The router side is an
 // IUpnpBackend: the miniupnpc one (BSD-3-Clause, ADR 0012) or a fake in tests.
+//
+// All router calls run in order on that one thread. An add cancelled while it runs (stop, a
+// timeout, the mapper destroyed) is undone by the worker as soon as the router answers, before
+// the next call, so the undo cannot close a port a newer add got.
+//
+// Exit limit: the worker is detached, so a removal still queued or running when the process
+// exits is cut off. Call stop() and then flush() at exit; it waits at most 2 s. A router slower
+// than that (or one that never answers) keeps the mapping until its lease ends: up to kLeaseS
+// (1 h), or until the router restarts or the user removes it, on routers that only grant
+// permanent leases.
 
+#include <chrono>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -43,11 +54,13 @@ class UpnpPortMapper {
  public:
   static constexpr std::uint32_t kLeaseS = 3600;            // asked for; renewed at half
   static constexpr std::uint64_t kTimeoutUs = 10'000'000;   // for one add, discovery included
+  static constexpr std::chrono::milliseconds kMaxFlush{2000};  // flush() never waits longer
 
   enum class State : std::uint8_t { idle, mapping, mapped, failed };
 
   explicit UpnpPortMapper(std::shared_ptr<IUpnpBackend> backend);
-  // Removes the mapping, on the worker; never waits for the router.
+  // Removes the mapping, and any add still running or not yet collected, on the worker; never
+  // waits for the router (see the exit limit above).
   ~UpnpPortMapper();
   UpnpPortMapper(const UpnpPortMapper&) = delete;
   UpnpPortMapper& operator=(const UpnpPortMapper&) = delete;
@@ -58,6 +71,9 @@ class UpnpPortMapper {
   void poll(std::uint64_t now_us);
   // Removes the mapping (on the worker) and goes idle.
   void stop();
+  // Waits, in real time, until every queued router call has finished, at most min(limit,
+  // kMaxFlush). For the shell at exit, after stop(). False if the router took longer.
+  bool flush(std::chrono::milliseconds limit = kMaxFlush);
 
   State state() const { return state_; }
   // The upnp candidate while mapped.
@@ -70,6 +86,9 @@ class UpnpPortMapper {
   static void runWorker(std::shared_ptr<Shared> shared);
   void submitAdd(std::uint64_t now_us);
   void submitRemove(const IUpnpBackend::Mapping& m);
+  // Makes every earlier add stale. Locked: the caller holds shared_->mutex.
+  void cancelLocked();
+  void cancel();
 
   std::shared_ptr<Shared> shared_;
   State state_ = State::idle;
