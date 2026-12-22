@@ -41,7 +41,7 @@ namespace {
 
 constexpr std::string_view kUsage =
     "Usage: mario-party-together [options]\n"
-    "  --title ID             Start a session of a title (mp1-mp10, smp, mpss)\n"
+    "  --title ID             Start a session of a title (mp1-mp10)\n"
     "  --dump PATH            The game dump to build and run for --title\n"
     "  --seed N               Session seed (default: chosen by the shell and recorded)\n"
     "  --scale N              Internal render scale (presentation only)\n"

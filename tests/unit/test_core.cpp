@@ -14,6 +14,15 @@ TEST_CASE("title IDs round-trip through their short names") {
   for (TitleId id : kAllTitles) CHECK(parse_title_id(to_string(id)) == id);
   CHECK_FALSE(parse_title_id("mp11").has_value());
   CHECK_FALSE(parse_title_id("MP4").has_value());
+
+  // Serialized values: mp1 to mp10 are 0 to 9. 10 and 11 (smp, mpss) are reserved and name no title.
+  CHECK(kAllTitles.size() == 10);
+  for (std::size_t i = 0; i < kAllTitles.size(); ++i) {
+    CHECK(static_cast<std::size_t>(kAllTitles[i]) == i);
+    CHECK(to_string(kAllTitles[i]) == "mp" + std::to_string(i + 1));
+  }
+  CHECK_FALSE(parse_title_id("smp").has_value());
+  CHECK_FALSE(parse_title_id("mpss").has_value());
 }
 
 TEST_CASE("content IDs follow <title>.<kind>.<snake_name>") {
@@ -25,7 +34,7 @@ TEST_CASE("content IDs follow <title>.<kind>.<snake_name>") {
   CHECK(id->str() == "mp3.minigame.hand_line_and_sinker");
 
   CHECK(ContentId::parse("mp4.board.toads_midway_madness").has_value());
-  CHECK(ContentId::parse("mpss.minigame.bumper_balls2").has_value());
+  CHECK(ContentId::parse("mp10.minigame.bumper_balls2").has_value());
 
   for (const char* bad : {"", "mp3", "mp3.minigame", "mp3.minigame.", "mp99.board.x", "mp3.Minigame.x",
                           "mp3.minigame.Hand", "mp3.minigame.a.b", "mp3.minigame._x", "mp3.minigame.x_",

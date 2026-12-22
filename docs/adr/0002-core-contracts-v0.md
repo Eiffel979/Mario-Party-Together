@@ -12,7 +12,7 @@ The contracts live in `core/include/mpt/core/`, namespace `mpt`, and are version
 | Header | Contents |
 |---|---|
 | `result.h` | `Result`: success, or failure with a message. `[[nodiscard]]`. |
-| `title_id.h` | `TitleId` enum (`mp1`–`mp10`, `smp`, `mpss`), `kAllTitles`, `to_string` / `parse_title_id`. The values are stable: append only, never reorder. |
+| `title_id.h` | `TitleId` enum (`mp1`–`mp10`; values 10 and 11, once `smp` and `mpss`, are reserved, ADR 0016), `kAllTitles`, `to_string` / `parse_title_id`. The values are stable: append only, never reorder. |
 | `content_id.h` | `ContentId`, which parses `<title>.<kind>.<snake_name>`. The title must be a known `TitleId`. Kind and name must each be lower snake_case: `[a-z0-9_]`, starting with a letter, with no trailing `_` and no `__`. The kind is **not** checked against a list, and nothing checks that a `MinigameId` has kind `minigame`. `MinigameId`, `BoardId` and `CharacterId` are aliases of it. |
 | `input.h` | `kMaxPlayers` (4), the canonical `Button` bitmask, and `InputFrame` = frame number + 4 × `PadState`. `PadState` is a 32-byte POD with no padding (canonical buttons, sticks, triggers, connected flag, motion, pointer). Only fixed-width integers, no floats. A `static_assert` enforces the size. `InputFrame` is 136 bytes with no padding. |
 | `media.h` | `FrameOutput` (CPU RGBA8 pixels **or** a GPU texture handle) and `AudioChunk` (interleaved s16, with sample rate and channel count). |

@@ -105,7 +105,7 @@ TEST_CASE("encode refuses a struct that is not canonical (D-1)") {
   CHECK(refusal(change([](Resolution& r) { r.rules.starting_stars = static_cast<std::int32_t>(kMaxCanonicalCount + 1); })).find("stars") != std::string::npos);
   CHECK(refusal(change([](Resolution& r) { r.rules.turn_count = 0; })).find("turn") != std::string::npos);
   CHECK(refusal(change([](Resolution& r) { r.rules.minigame_time_limit_frames = 0u; })).find("time limit") != std::string::npos);
-  CHECK(refusal(change([](Resolution& r) { r.title = TitleId::smp; r.rules.board.reset(); r.rules.minigame_pool.clear(); })).find("mp1-mp10") != std::string::npos);
+  CHECK(refusal(change([](Resolution& r) { r.title = static_cast<TitleId>(10); r.rules.board.reset(); r.rules.minigame_pool.clear(); })).find("mp1-mp10") != std::string::npos);
   Resolution big;
   big.title = TitleId::mp4;
   big.rules.minigame_pool = big_pool();
