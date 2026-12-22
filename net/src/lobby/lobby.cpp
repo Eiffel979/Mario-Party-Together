@@ -275,6 +275,9 @@ void HostLobby::onMessage(ConnectionId conn, const DeliveredMessage& m) {
 void HostLobby::onHello(ConnectionId conn, std::span<const std::byte> body) {
   auto hello = decodeHello(body);
   if (!hello) return refuseAndClose(conn, Refuse{RefuseReason::malformed, {}});
+  // A Hello that was waiting when the start began: joining now would hold a seat that never
+  // receives StartSession, and Go would wait on it for ever.
+  if (phase_ != LobbyPhase::lobby) return refuseAndClose(conn, Refuse{RefuseReason::in_session, {}});
   Connection* c = endpoint_.connection(conn);
   if (!c) return;
   RoomRules rules;

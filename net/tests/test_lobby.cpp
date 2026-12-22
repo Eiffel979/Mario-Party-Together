@@ -757,3 +757,32 @@ TEST_CASE("connections waiting to close after a Refuse are bounded") {
   }
   CHECK(room.host->closingCount() == 0);
 }
+
+TEST_CASE("a connection waiting for Hello when the start begins is refused in_session, and Go still goes out") {
+  Room room({});
+  Joiner& a = room.join(1);
+  room.run(2 * kSecond);
+  REQUIRE(a.lobby->setReady(true));
+  room.run(1 * kSecond);
+
+  // Connected (waiting for Hello) before the start; its Hello arrives after StartSession is sent.
+  std::vector<std::unique_ptr<Raw>> keep;
+  keep.push_back(std::make_unique<Raw>(room.net));
+  Raw& late = *keep.back();
+  late.conn = late.node.endpoint.connect(room.host_node.socket.address(), room.keys.public_key, room.net.now());
+  for (int t = 0; t < 200 && !late.connected; ++t) step(room, {&late}, kTickUs);
+  REQUIRE(late.connected);
+  step(room, {&late}, 100 * kMillisecond);
+  REQUIRE(room.host->awaitingHello() == 1);
+  REQUIRE(room.host->start());
+  REQUIRE(late.send(MsgType::hello, encodeHello(helloFor(identity(), 2))));
+  step(room, {&late}, 2 * kSecond);
+
+  const auto refused = late.of(MsgType::refuse);
+  REQUIRE(refused.size() == 1);
+  CHECK(decodeRefuse(refused[0].body)->reason == RefuseReason::in_session);
+  CHECK(late.of(MsgType::welcome).empty());
+  CHECK(room.host->peers().size() == 1);
+  CHECK(room.host->phase() == LobbyPhase::started);
+  CHECK(a.lobby->phase() == LobbyPhase::started);
+}
