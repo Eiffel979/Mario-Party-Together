@@ -130,3 +130,12 @@ E1 needs evidence that a party played in the shell reached `finished` and that i
 7. **Export.** The Consequences rule stands: the UI must warn before it exports a replay that embeds save media. An auto-recorded replay has none, but it is still the user's own inputs. Exporting stays an explicit user action, and Phase 1 has no export.
 
 No core contract changes (ruling M4-A). `FrameLoopHooks`, `ITitleRuntime`, `ITitleAdapter` and the Party Director types stay as they are. Everything above is shell behaviour in `core/shell/`.
+
+## Amendment for P2-03: format v1, a ruleset in the header (architect, 2026-12-21, ADR 0016 option 6)
+1. **Layout.** Format v1 is format v0 with the reserved `ruleset` slot in use. The slot holds a u32 length (at most `kMaxCanonicalRulesetBytes`, 64 KiB) and the canonical bytes of the resolved ruleset (ADR 0016 option 5). Right after it comes `ruleset_sha256`, the 32-byte SHA-256 of those bytes. Every other field is unchanged.
+2. **Writing.** The writer uses v1 only when the session has a ruleset. Otherwise it writes v0, byte for byte as before.
+3. **Reading.** The reader accepts v0 and v1 and refuses any other version.
+   - v0: the slot must be empty, and no digest follows. Every rule of the P1-05 amendment still holds.
+   - v1: the digest must match, the bytes must decode as a canonical ruleset, and its title must be the header's title. An empty slot must have an all-zero digest.
+4. **Fixtures.** A committed fixture in v1 must carry a ruleset. `tests/compliance/mptr.py` reads v0 only, so the scanner refuses every v1 fixture until qa-reviewer extends it.
+5. **Playback.** `session_config_for` decodes the slot into `SessionConfig::rules`, so `--verify-replay` applies the recorded ruleset. This replaces "The rules stay nullopt" in point 7 of the P1-05 amendment.
