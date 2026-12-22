@@ -1,0 +1,107 @@
+Apply order 0058 against mariopartyrd/partyboard 98ac07fd1e8f7ab938bbb6fe75789fad99419010 (CC0-1.0; ADR 0009 section 5).
+memory: HuMem redzones for AddressSanitizer builds, on MPT_PC with MPT_HUMEM_ASAN
+Applied in order by runtimes/gc_wii/mp4/CMakeLists.txt with `git apply`.
+
+Issue #111 (gate G2c). Test builds only: MPT_HUMEM_ASAN is defined only when the asset-import recipe
+builds the module with MPT_MP4_SANITIZE containing "address", and memory.c is then compiled without
+ASan instrumentation. HuMemHeapInit poisons a new heap whole, headers included; HuMemMemoryAlloc2
+unpoisons the block's data area (its rounded size, as HuMemMemorySizeGet reports it) before patch
+0026 clears it; HuMemMemoryFree poisons the data of the free block it leaves, after merging. Game code
+that reads or writes a header or a free block is reported. Every other build compiles the macros to
+nothing, so its code is unchanged. The module rebuilds the same poisoning from the block chains at each
+step (mpt_mp4_humem_asan_layout, game_reads.c) and lifts it between steps (abi.cpp).
+
+process.c: HuPrcCall's stack-overlap check reads the magic byte of a process heap's first block
+header, by design. In these builds it reads it through mpt_humem_magic in memory.c, so the header
+can stay poisoned for everything else.
+
+diff --git a/src/game/memory.c b/src/game/memory.c
+index d575fd5..3dfac18 100644
+--- a/src/game/memory.c
++++ b/src/game/memory.c
+@@ -5,6 +5,18 @@
+ #include <string.h>
+ #endif
+ 
++/* AddressSanitizer builds only (MPT_HUMEM_ASAN, issue #111): headers and free blocks are poisoned,
++ * allocated data is not. This file is built without instrumentation, as an allocator's internals are,
++ * so it reads its own headers freely; game code that reaches a header or a free block is reported. */
++#if defined(MPT_PC) && defined(MPT_HUMEM_ASAN)
++#include <sanitizer/asan_interface.h>
++#define MPT_HUMEM_POISON(p, n) __asan_poison_memory_region((p), (n))
++#define MPT_HUMEM_UNPOISON(p, n) __asan_unpoison_memory_region((p), (n))
++#else
++#define MPT_HUMEM_POISON(p, n) ((void)0)
++#define MPT_HUMEM_UNPOISON(p, n) ((void)0)
++#endif
++
+ #ifdef SKIP_HU_ALLOC
+ #include <stdlib.h>
+ #endif
+@@ -31,6 +43,14 @@ struct  memory_block {
+     uintptr_t retaddr;
+ };
+ 
++#if defined(MPT_PC) && defined(MPT_HUMEM_ASAN)
++/* process.c's stack-overlap check reads the magic of a process heap's first block: read here. */
++u8 mpt_humem_magic(const void *heap_ptr)
++{
++    return ((const struct memory_block *)heap_ptr)->magic;
++}
++#endif
++
+ static void *HuMemMemoryAlloc2(void *heap_ptr, size_t size, uintptr_t num, uintptr_t retaddr);
+ 
+ void *HuMemHeapInit(void *ptr, size_t size)
+@@ -43,6 +63,7 @@ void *HuMemHeapInit(void *ptr, size_t size)
+     block->next = block;
+     block->num = -256;
+     block->retaddr = 0xCDCDCDCD;
++    MPT_HUMEM_POISON(ptr, size);
+     return block;
+ }
+ 
+@@ -86,6 +107,7 @@ static void *HuMemMemoryAlloc2(void *heap_ptr, size_t size, uintptr_t num, uintp
+             block->num = num;
+             block->retaddr = retaddr;
+ #ifdef MPT_PC
++            MPT_HUMEM_UNPOISON(BLOCK_GET_DATA(block), (size_t)block->size - (size_t)(BLOCK_GET_DATA(block) - (char *)block));
+             /* ADR 0008, "Stale heap bytes": a block's user area is zero when it is returned, whatever
+              * earlier allocations left there (on a 64-bit host often half of an 8-byte pointer). */
+             memset(BLOCK_GET_DATA(block), 0, (size_t)block->size - (size_t)(BLOCK_GET_DATA(block) - (char *)block));
+@@ -147,6 +169,7 @@ void HuMemMemoryFree(void *ptr, uintptr_t retaddr)
+     block->flag = 0;
+     block->magic = 205;
+     block->retaddr = retaddr;
++    MPT_HUMEM_POISON(BLOCK_GET_DATA(block), (size_t)block->size - (size_t)(BLOCK_GET_DATA(block) - (char *)block));
+ }
+ 
+ size_t HuMemUsedMemorySizeGet(void *heap_ptr)
+diff --git a/src/game/process.c b/src/game/process.c
+index ce21251..277aad4 100644
+--- a/src/game/process.c
++++ b/src/game/process.c
+@@ -2,6 +2,10 @@
+ #include "dolphin/os.h"
+ #include "game/memory.h"
+ 
++#if defined(MPT_PC) && defined(MPT_HUMEM_ASAN)
++u8 mpt_humem_magic(const void *heap_ptr);
++#endif
++
+ #ifdef __MWERKS__
+ #include "game/jmp.h"
+ #endif
+@@ -304,7 +308,12 @@ void HuPrcCall(s32 tick)
+                 processcur = processcur->next;
+ #else
+                 // memory_block->magic
++#if defined(MPT_PC) && defined(MPT_HUMEM_ASAN)
++                /* AddressSanitizer builds (patch 0058): the header is poisoned; memory.c reads it. */
++                if (mpt_humem_magic(processcur->heap) != 165) {
++#else
+                 if (((u8 *)(processcur->heap))[4] != 165) {
++#endif
+ #ifdef TARGET_PC
+                     printf("stack overlap error.(process pointer %p)\n", processcur);
+ #else

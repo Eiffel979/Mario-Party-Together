@@ -1,0 +1,68 @@
+Apply order 0063 against mariopartyrd/partyboard 98ac07fd1e8f7ab938bbb6fe75789fad99419010 (CC0-1.0; ADR 0009 section 5).
+process: HuPrcChildUnlink stores nothing into an ended process's record, on MPT_PC
+Applied in order by runtimes/gc_wii/mp4/CMakeLists.txt with `git apply`.
+
+Issue #111 (ASan sweep, SR-6). HuPrcChildKill marks a process's children killed and clears its child
+list, but each child keeps its parent and sibling links. A killed child ends later (HuPrcCall runs
+HuPrcEnd for it), and HuPrcChildUnlink then stored into its parent (parent->child) and siblings. When
+the parent or a sibling had ended first, its Process record was already freed with its heap, so the
+8-byte store went into a freed HuMem block (the ASan sweep caught parent->child in Long Claw of the
+Law). On PC, HuPrcChildUnlink skips a store into a process that is no longer on processtop:
+gcTerminateProcess unlinks an ended process from it before HuPrcCall frees its heap. Those stores
+only ever reached freed memory, which is never hashed and is cleared when allocated (patch 0026), so
+nothing observable changes unless the block had been allocated again, which the store would have
+corrupted. Stores into live processes are unchanged.
+
+diff --git a/src/game/process.c b/src/game/process.c
+index fe4765b..3f1fd7b 100644
+--- a/src/game/process.c
++++ b/src/game/process.c
+@@ -135,9 +135,40 @@ void HuPrcChildLink(Process *parent, Process *child)
+     child->parent = parent;
+ }
+ 
++#ifdef MPT_PC
++/* Whether a process has not ended yet: gcTerminateProcess takes an ended process off processtop
++ * before HuPrcCall frees its heap, which holds its Process record (patch 0063). */
++static BOOL mptPrcLinked(Process *process)
++{
++    Process *p;
++    for (p = processtop; p != NULL; p = p->next) {
++        if (p == process) {
++            return TRUE;
++        }
++    }
++    return FALSE;
++}
++#endif
++
+ void HuPrcChildUnlink(Process *process)
+ {
+     if (process->parent) {
++#ifdef MPT_PC
++        /* HuPrcChildKill leaves each killed child's parent and sibling links in place, and a parent
++         * or sibling may end, and its heap be freed, before the child does: no store goes into the
++         * record of a process that has ended (patch 0063). Live processes are handled as before. */
++        if (process->next_child && mptPrcLinked(process->next_child)) {
++            process->next_child->first_child = process->first_child;
++        }
++        if (process->first_child) {
++            if (mptPrcLinked(process->first_child)) {
++                process->first_child->next_child = process->next_child;
++            }
++        }
++        else if (mptPrcLinked(process->parent)) {
++            process->parent->child = process->next_child;
++        }
++#else
+         if (process->next_child) {
+             process->next_child->first_child = process->first_child;
+         }
+@@ -147,6 +178,7 @@ void HuPrcChildUnlink(Process *process)
+         else {
+             process->parent->child = process->next_child;
+         }
++#endif
+         process->parent = NULL;
+     }
+ }

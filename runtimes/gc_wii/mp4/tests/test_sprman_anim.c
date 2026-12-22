@@ -155,6 +155,12 @@ void GXDestroyTlutObj(GXTlutObj *obj) {
   (void)obj;
   unreached("GXDestroyTlutObj");
 }
+/* Patch 0068's liveness check (malloc.c, patch 0067): the test's anims sit in its own buffers, never in
+ * a free HuMem block. */
+BOOL mptHuMemLive(const void *ptr) {
+  (void)ptr;
+  return TRUE;
+}
 u32 minimumVcount = 1;
 
 int main(void) {

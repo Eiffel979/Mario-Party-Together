@@ -8,6 +8,12 @@
 
 #include "sdk_internal.h"
 
+#if defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#include <sanitizer/asan_interface.h>
+#endif
+#endif
+
 using namespace mpt::gc;
 using namespace mpt::gc::detail;
 
@@ -277,6 +283,12 @@ void* OSAllocFromHeap(OSHeapHandle heap, u32 size) {
     // when it is returned, whatever earlier blocks (or free-list headers of split and merged blocks)
     // left there. Always, on every platform. There is no realloc in this heap.
     std::byte* user = impl().arena + off + kHeader;
+#if defined(__has_feature)
+#if __has_feature(address_sanitizer)
+    // AddressSanitizer builds (issue #111): the block may hold a freed HuMem heap's redzones.
+    __asan_unpoison_memory_region(user, b->size - kHeader);
+#endif
+#endif
     std::memset(user, 0, b->size - kHeader);
     return user;
   }

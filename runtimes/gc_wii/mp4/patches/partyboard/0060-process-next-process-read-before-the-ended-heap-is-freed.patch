@@ -1,0 +1,44 @@
+Apply order 0060 against mariopartyrd/partyboard 98ac07fd1e8f7ab938bbb6fe75789fad99419010 (CC0-1.0; ADR 0009 section 5).
+process: HuPrcCall reads the ended process's record before freeing its heap, on MPT_PC
+Applied in order by runtimes/gc_wii/mp4/CMakeLists.txt with `git apply`.
+
+Issue #111 (ASan sweep, SR-6). When a process ends, HuPrcCall frees its heap (case 2) and falls
+through to case 1, which runs the stack-overlap check on that heap and then reads processcur->next.
+The Process record is the first block of that same heap, so both reads were of freed memory (the
+ASan sweep caught the 8-byte read in the first E2 row). Nothing allocates in between, so the bytes
+were still the record's, but on PC the ended process now takes the check and its next pointer first,
+then frees the heap and moves on. Same checks, same order of processes, no read after the free.
+The overlap check in this path reads through mpt_humem_magic in ASan builds, as patch 0058's does.
+
+diff --git a/src/game/process.c b/src/game/process.c
+index 277aad4..fe4765b 100644
+--- a/src/game/process.c
++++ b/src/game/process.c
+@@ -296,7 +296,27 @@ void HuPrcCall(s32 tick)
+         switch (ret) {
+             case 2:
+ #endif
++#if defined(MPT_PC) && !defined(SKIP_HU_ALLOC)
++                /* The ended process's Process record lives in its own heap: take the stack-overlap
++                 * check and the next process before the heap is freed, not after (patch 0060). */
++                {
++                    Process *next = processcur->next;
++#if defined(MPT_HUMEM_ASAN)
++                    if (mpt_humem_magic(processcur->heap) != 165) {
++#else
++                    if (((u8 *)(processcur->heap))[4] != 165) {
++#endif
++                        printf("stack overlap error.(process pointer %p)\n", processcur);
++                        while (1)
++                            ;
++                    }
++                    HuMemDirectFree(processcur->heap);
++                    processcur = next;
++                    break;
++                }
++#else
+                 HuMemDirectFree(processcur->heap);
++#endif
+             case 1:
+                 #ifdef NON_MATCHING
+                 // avoid dereferencing NULL
