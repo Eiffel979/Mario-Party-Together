@@ -1,5 +1,7 @@
 #include "mpt/net/lockstep/core.h"
 
+#include <algorithm>
+
 namespace mpt::net::lockstep {
 
 std::uint8_t seatMaskOf(const SeatTable& seats, PeerId peer) {
@@ -139,7 +141,12 @@ void HostCore::confirm() {
 void HostCore::awaitDelayAcks(const SetInputDelay& change, std::set<PeerId> peers) {
   delay_unacked_ = std::move(peers);
   delay_unacked_.erase(kHostPeer);
-  delay_gate_ = change.effective_frame - change.new_delay;
+  // From local frame E - max(D_old, D_new) on, samples go to other frames than before the change
+  // (a growing delay re-targets them from E - D_new, a shrinking one from E - D_old), so nothing
+  // from there is confirmed until every peer holds the change (#167 B2). D_old is the delay in
+  // force just before E under the schedule, a change still pending included.
+  const std::uint8_t old_delay = schedule_.delayFor(change.effective_frame - 1);
+  delay_gate_ = change.effective_frame - std::max(old_delay, change.new_delay);
   if (delay_unacked_.empty()) delay_gate_.reset();
 }
 

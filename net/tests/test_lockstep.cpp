@@ -414,6 +414,42 @@ TEST_CASE("the host holds a delay change's first moved frame until every peer ha
   CHECK_FALSE(host.delayGate());
 }
 
+TEST_CASE("a shrinking delay holds the host from E - D_old, and the old delay is the schedule's (#167 B2)") {
+  SeatTable seats;
+  seats[0] = Seat{SeatKind::human, kHostPeer};
+  HostCore host(seats, 15);
+  auto run = [&](std::uint64_t upto) {
+    while (host.nextFrame() < upto) {
+      host.onLocalSample(host.nextFrame(), Pads{});
+      if (!host.confirmable()) return;
+      const std::uint64_t f = host.nextFrame();
+      host.confirm();
+      if (f % kCheckpointInterval == 0) (void)host.onLocalCheckpoint(FrameHash{f, 0});
+    }
+  };
+  // One change, gated at E - max(D_old, D_new), then in force for every frame still to come.
+  auto change = [&](std::uint8_t to, std::uint8_t expected_old) {
+    CAPTURE(static_cast<int>(to));
+    const auto m = host.changeDelay(to);
+    REQUIRE(m);
+    host.awaitDelayAcks(*m, {kHostPeer, 1});
+    const std::uint64_t gate = m->effective_frame - std::max(expected_old, to);
+    REQUIRE(host.delayGate() == gate);
+    run(m->effective_frame + 100);
+    CHECK(host.nextFrame() == gate);  // held until peer 1 has it
+    host.onDelayAck(1);
+    CHECK_FALSE(host.delayGate());
+    run(m->effective_frame + 100);
+    CHECK(host.nextFrame() == m->effective_frame + 100);
+  };
+  run(10);
+  change(2, 15);   // 15 -> 2: from E - 15 on, not E - 2
+  change(13, 2);   // two changes in a row: the old delay is the first change's
+  change(2, 13);
+  change(15, 2);
+  change(13, 15);  // 15 -> 13
+}
+
 TEST_CASE("a peer refuses a delay change that is too early or out of order (qa A2)") {
   PeerCore peer(fourHumans(), 1, 4);
   // Shrinking: samples for frames before nextFrame() + D have gone out already.

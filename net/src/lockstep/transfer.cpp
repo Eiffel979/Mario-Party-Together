@@ -116,6 +116,9 @@ std::vector<std::byte> encodeInputLog(std::span<const InputFrame> frames) {
 
 std::optional<std::vector<InputFrame>> decodeInputLog(std::span<const std::byte> raw, std::uint64_t frame_count) {
   std::vector<InputFrame> out;
+  // Every frame costs at least one marker byte per seat, so a raw size below that cannot hold
+  // frame_count frames: reserve only when it could, so a short hostile log reserves nothing.
+  if (frame_count <= raw.size() / kMaxPlayers) out.reserve(static_cast<std::size_t>(frame_count));
   ByteReader r(raw);
   while (!r.atEnd()) {
     const std::uint16_t len = r.u16();

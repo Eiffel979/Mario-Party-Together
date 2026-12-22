@@ -80,9 +80,13 @@ void HostDriver::loseDesync(const FrameHash& d) {
 
 void HostDriver::enableRecovery(const HostRecovery& recovery) { recovery_ = recovery; }
 
+std::uint64_t HostDriver::maxTransferFrame() const {
+  return recovery_ ? std::min(recovery_->max_transfer_frame, kMaxTransferFrame) : kMaxTransferFrame;
+}
+
 bool HostDriver::canRecover() const {
   if (!recovery_ || recovery_->compressor == nullptr || recoveries_ >= kMaxRecoveries) return false;
-  if (core_.nextFrame() > kMaxTransferFrame) return false;  // no peer would take the state: rule 8 ends
+  if (core_.nextFrame() > maxTransferFrame()) return false;  // no peer would take the state: rule 8 ends
   for (const auto& [peer, conn] : peers_) {
     const auto it = recovery_->join_kinds.find(peer);
     if (it == recovery_->join_kinds.end() || it->second != JoinKind::private_room) return false;
@@ -126,7 +130,9 @@ void HostDriver::startRecovery() {
 bool HostDriver::rejoin(PeerId peer, ConnectionId connection, JoinKind kind) {
   if (!recovery_ || recovery_->compressor == nullptr || state_ != SessionState::paused) return false;
   if (peer == kHostPeer || seatMaskOf(seats_, peer) == 0 || peers_.count(peer) != 0) return false;
-  if (core_.nextFrame() > kMaxTransferFrame) return false;  // no peer would take any of its objects
+  if (core_.nextFrame() > maxTransferFrame()) return false;  // no peer would take any of its objects
+  // A connection that already closed would never sync, and the session would stay paused.
+  if (endpoint_.connection(connection) == nullptr) return false;
   beginSync();
   const std::uint64_t frame = *sync_frame_;
   if (kind == JoinKind::private_room) {
@@ -147,6 +153,7 @@ bool HostDriver::rejoin(PeerId peer, ConnectionId connection, JoinKind kind) {
   }
   recovery_->join_kinds[peer] = kind;
   peers_[peer] = connection;
+  pause_undelivered_.erase(peer);  // a new connection: no Pause went out on it
   senders_.erase(peer);
   senders_.emplace(peer, InputSender(kAllSeats, frame));
   return true;
@@ -157,7 +164,11 @@ void HostDriver::pumpTransfers() {
   for (auto& [peer, sync] : syncing_) {
     const auto conn = peers_.find(peer);
     Connection* c = conn == peers_.end() ? nullptr : endpoint_.connection(conn->second);
-    if (c == nullptr) continue;
+    if (c == nullptr) {
+      // Syncing without a connection never ends: lose it, so the pause can end.
+      failed.push_back(peer);
+      continue;
+    }
     for (OutgoingTransfer& t : sync.out) {
       if (!t.header_sent) {
         if (!endpoint_.sendReliable(conn->second, type(RecoveryMsg::transfer_begin), encodeTransferBegin(t.header), true)) {
@@ -202,6 +213,12 @@ void HostDriver::tryResume() {
   for (const Seat& s : seats_) {
     if (s.kind == SeatKind::human && s.peer != kHostPeer && peers_.count(s.peer) == 0) return;  // a seat is away
   }
+  // Every connected peer that did not sync in this pause must hold every Pause sent to it first
+  // (delivery tags, so other reliable traffic does not hold the resume back). A peer that never
+  // acknowledges is lost through its link's timeout.
+  for (const auto& [peer, conn] : peers_) {
+    if (synced_.count(peer) == 0 && pause_undelivered_.count(peer) != 0) return;
+  }
   const std::uint64_t frame = *sync_frame_;
   core_.resumeAtNext();
   // Peers that loaded or re-simulated start at the sync frame; the others still get every frame
@@ -213,6 +230,7 @@ void HostDriver::tryResume() {
   pause_cause_ = PauseCause::none;
   desync_.reset();
   sync_frame_.reset();
+  for (PeerId p : synced_) pause_undelivered_.erase(p);  // they loaded past every Pause
   synced_.clear();
   last_resume_ = frame;
   broadcastReliable(static_cast<std::uint16_t>(RecoveryMsg::resume), encodeResume(frame));
@@ -226,6 +244,7 @@ void HostDriver::losePeer(PeerId peer, std::optional<CloseReason> close) {
   senders_.erase(peer);
   syncing_.erase(peer);
   synced_.erase(peer);
+  pause_undelivered_.erase(peer);
   core_.removePeer(peer);  // #156 A6: no checkpoint waits on a peer that is gone
   const std::uint8_t mask = seatMaskOf(seats_, peer);
   lost_seats_ = static_cast<std::uint8_t>(lost_seats_ | mask);
@@ -246,7 +265,18 @@ void HostDriver::losePeer(PeerId peer, std::optional<CloseReason> close) {
   Pause p;
   p.seat_mask = mask;
   p.frame = core_.nextFrame();
-  broadcastReliable(MsgType::pause, encodePause(p));
+  // Tagged, so tryResume knows when each peer holds it.
+  const std::uint64_t tag = ++pause_tag_;
+  const auto body = encodePause(p);
+  std::vector<PeerId> failed;
+  for (const auto& [other, conn] : peers_) {
+    if (endpoint_.sendReliable(conn, type(MsgType::pause), body, true, tag)) {
+      pause_undelivered_[other] = tag;
+    } else {
+      failed.push_back(other);
+    }
+  }
+  for (PeerId f : failed) losePeer(f, CloseReason::timeout);  // qa A5
 }
 
 void HostDriver::handle(const EndpointEvent& e) {
@@ -348,6 +378,9 @@ void HostDriver::tick(std::uint64_t now_us) {
       for (std::uint64_t tag : c->link().takeAckedTags()) senders_.at(peer).onAcked(tag);
       for (std::uint64_t tag : c->link().takeDeliveredTags()) {
         if (tag == delay_change_tag_) core_.onDelayAck(peer);
+        if (const auto it = pause_undelivered_.find(peer); it != pause_undelivered_.end() && it->second == tag) {
+          pause_undelivered_.erase(it);
+        }
       }
     }
   }
@@ -366,7 +399,10 @@ void HostDriver::tick(std::uint64_t now_us) {
     if (steps == kMaxStepsPerTick) stats_.catchup_ticks++;
   }
 
-  if (state_ == SessionState::paused) pumpTransfers();
+  if (state_ == SessionState::paused) {
+    pumpTransfers();
+    tryResume();  // a Pause may have been delivered since the last sync
+  }
 
   for (auto& [peer, sender] : senders_) {
     for (auto& b : sender.build(ReliableLink::maxUnreliableBody())) {
@@ -477,7 +513,10 @@ void PeerDriver::onTransferBegin(const TransferBegin& h) {
     max_frame = maxEndFrame();
   } else {
     if (!recovery_->rejoining || awaiting_resume_) return endAndLeave(EndReason::host_values);
-    // Both public objects are for one frame.
+    // One input log and one trail, both for one frame.
+    if ((h.kind == TransferKind::input_log && resim_log_) || (h.kind == TransferKind::trail && resim_trail_)) {
+      return endAndLeave(EndReason::host_values);
+    }
     if ((resim_log_ || resim_trail_) && h.frame != resim_frame_) return endAndLeave(EndReason::host_values);
     min_frame = 0;
     max_frame = kMaxTransferFrame;  // checkTransfer holds every transfer to it too
@@ -679,10 +718,17 @@ void PeerDriver::handle(const EndpointEvent& e) {
     }
     case MsgType::end: {
       const auto x = decodeEnd(m.body);
+      if (!x) return malformed();
+      if (recovery_ && recovery_->rejoining && !awaiting_resume_) {
+        // A rejoiner that has not synced holds no frame of this session to step to End.frame, so
+        // it cannot check it: it ends at once (the host ended the session it was coming back to).
+        endpoint_.close(host_, CloseReason::normal);
+        return end(EndReason::host_ended);
+      }
       // The host stepped every frame before End.frame, so this peer cannot be past it; nor can the
       // host be further ahead than this peer's inputs let it confirm, plus the checkpoint hold.
       // A larger End.frame would keep this peer "ending" for ever.
-      if (!x || x->frame < core_.nextFrame() || x->frame > maxEndFrame()) return malformed();
+      if (x->frame < core_.nextFrame() || x->frame > maxEndFrame()) return malformed();
       // qa B1: step up to End.frame, then end and close (tick).
       end_frame_ = x->frame;
       pending_end_ = x->reason == EndWireReason::desync   ? EndReason::desync

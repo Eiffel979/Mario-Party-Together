@@ -128,6 +128,7 @@ struct PartyOptions {
   bool lie_after_load = false;
   // This peer steps like everyone else but reports a different hash once it has loaded a state.
   std::optional<std::size_t> lies_after_load;
+  std::uint64_t max_transfer_frame = kMaxTransferFrame;  // HostRecovery's (A8)
 };
 
 struct Party {
@@ -151,9 +152,11 @@ struct Party {
                : JoinKind::private_room;
   }
 
-  std::unique_ptr<PeerDriver> makePeerDriver(std::size_t i, Process& p, ConnectionId conn) {
+  std::unique_ptr<PeerDriver> makePeerDriver(std::size_t i, Process& p, ConnectionId conn,
+                                             std::optional<std::uint8_t> delay = std::nullopt) {
     const std::size_t seat = i + 1;
-    return std::make_unique<PeerDriver>(p.endpoint, conn, seats, static_cast<PeerId>(i + 1), input_delay, p.stepper(),
+    return std::make_unique<PeerDriver>(p.endpoint, conn, seats, static_cast<PeerId>(i + 1), delay.value_or(input_delay),
+                                        p.stepper(),
                                         [seat, two = opts.peer1_holds_seat3](std::uint64_t t) {
                                           Pads pads = changingPads(t, seat);
                                           if (seat == 1 && two) pads[3] = changingPads(t + 7, 3)[3];
@@ -164,7 +167,7 @@ struct Party {
   // Rule 9: peer i comes back as a new process on a new connection. Returns false if the host
   // refused.
   bool rejoin(std::size_t i, JoinKind kind, std::optional<std::uint64_t> diverge_from = std::nullopt,
-              std::optional<std::uint64_t> digest_from = std::nullopt) {
+              std::optional<std::uint64_t> digest_from = std::nullopt, std::size_t resim_per_tick = 600) {
     auto p = std::make_unique<Process>(net);
     if (diverge_from) p->custom = std::make_unique<DivergingStepper>(p->runtime, *diverge_from);
     if (digest_from) p->custom = std::make_unique<DigestStepper>(p->runtime, *digest_from);
@@ -179,8 +182,9 @@ struct Party {
     }
     REQUIRE(host_side);
     if (!host_driver->rejoin(static_cast<PeerId>(i + 1), *host_side, kind)) return false;
-    auto d = makePeerDriver(i, *p, conn);
-    d->enableRecovery(PeerRecovery{identity, &compressor, kind, true, 600});
+    // The delay in force now, as rejoin() asks of the app (A6).
+    auto d = makePeerDriver(i, *p, conn, host_driver->core().schedule().current());
+    d->enableRecovery(PeerRecovery{identity, &compressor, kind, true, resim_per_tick});
     peer_drivers[i] = std::move(d);
     peers[i] = std::move(p);
     peer_conn[i] = conn;
@@ -244,7 +248,7 @@ struct Party {
     identity.state_format_version = host->runtime.saveState().format_version;
     identity.state_raw_cap = 1 << 16;
     if (options.recovery) {
-      HostRecovery hr{identity, &compressor, {}};
+      HostRecovery hr{identity, &compressor, {}, options.max_transfer_frame};
       for (std::size_t i = 0; i < peer_count; ++i) hr.join_kinds[static_cast<PeerId>(i + 1)] = kindOf(i);
       host_driver->enableRecovery(hr);
       for (std::size_t i = 0; i < peer_count; ++i) {
@@ -1008,5 +1012,337 @@ TEST_CASE("net_sim_fake lan: losing a seatless peer that was the last one syncin
     }));
     CHECK(party.host_driver->state() == SessionState::running);
     checkInStepFrom(party, f, 2);
+  }
+}
+
+namespace {
+
+std::uint16_t type(RecoveryMsg m) { return static_cast<std::uint16_t>(m); }
+std::uint16_t type(MsgType m) { return static_cast<std::uint16_t>(m); }
+
+// Sends one object as the host would: its header, then its chunks.
+void sendObject(Endpoint& from, ConnectionId to, const OutgoingTransfer& t) {
+  REQUIRE(from.sendReliable(to, type(RecoveryMsg::transfer_begin), encodeTransferBegin(t.header), true));
+  for (std::size_t off = 0; off < t.data->size(); off += kChunkSize) {
+    const std::size_t n = std::min(kChunkSize, t.data->size() - off);
+    REQUIRE(from.sendReliable(to, type(RecoveryMsg::transfer_chunk),
+                              encodeTransferChunk(t.header.transfer_id, off,
+                                                  std::span<const std::byte>(t.data->data() + off, n)),
+                              true));
+  }
+}
+
+// A rejoining peer whose "host" is the test: the host's endpoint takes the connection, but the
+// HostDriver is never told, so only what the test sends reaches the peer.
+struct HostileRejoin {
+  HostileRejoin(Party& p, JoinKind kind) : party(p) {
+    proc = std::make_unique<Process>(party.net);
+    conn = proc->endpoint.connect(party.host->socket.address(), party.host_public, party.net.now());
+    std::optional<ConnectionId> side;
+    for (int t = 0; t < 300 && !side; ++t) {
+      party.tick();
+      proc->endpoint.poll(party.net.now());
+      for (const auto& c : party.host_driver->takeIncoming()) {
+        if (c.remote == proc->socket.address()) side = c.id;
+      }
+    }
+    REQUIRE(side);
+    host_side = *side;
+    driver = party.makePeerDriver(0, *proc, conn);
+    driver->enableRecovery(PeerRecovery{party.identity, &party.compressor, kind, true, 600});
+  }
+  void ticks(int n) {
+    for (int t = 0; t < n; ++t) {
+      party.tick();
+      driver->tick(party.net.now());
+    }
+  }
+  Party& party;
+  std::unique_ptr<Process> proc;
+  ConnectionId conn = 0;
+  ConnectionId host_side = 0;
+  std::unique_ptr<PeerDriver> driver;
+};
+
+std::vector<InputFrame> blankFrames(std::uint64_t n) {
+  std::vector<InputFrame> out(static_cast<std::size_t>(n));
+  for (std::uint64_t f = 0; f < n; ++f) out[static_cast<std::size_t>(f)].frame = f;
+  return out;
+}
+
+// A state header the peer would take but for what the test changes.
+OutgoingTransfer stateFor(Party& party, std::uint32_t id, std::uint64_t frame) {
+  const auto s = party.host->runtime.saveState();
+  return makeTransfer(id, TransferKind::state, TransferPurpose::recovery, frame, party.identity, s.data, party.compressor,
+                      static_cast<std::uint8_t>(s.title), s.format_version);
+}
+
+}  // namespace
+
+TEST_CASE("net_sim_fake lan (#167 B1): the host resumes only once every bystander holds its Pause") {
+  PartyOptions opts;
+  opts.recovery = true;
+  Party party(81, "lan", 2, opts);
+  party.runFrames(300);
+  // Peer 3 hears nothing from the host for 3 s: its Pause is held up, and the ConfirmedInputs
+  // after a Resume would reach it first and step it past the pause frame.
+  const SimTime start = party.net.now();
+  party.net.addLinkOutage(party.host->ep, party.peers[2]->ep, start, start + 3 * kSecond);
+  party.peer_drivers[0]->leave();
+  REQUIRE(runUntil(party, 120, [&] { return party.host_driver->state() == SessionState::paused; }));
+  const std::uint64_t pause_frame = party.host_driver->core().nextFrame();
+  REQUIRE(party.rejoin(0, JoinKind::private_room));
+  REQUIRE(runUntil(party, 120, [&] { return party.host_driver->syncing() == 0; }));
+  REQUIRE(party.net.now() < start + 2 * kSecond);  // the rejoiner synced well inside the outage
+  party.ticks(30);
+  CHECK_FALSE(party.host_driver->lastResume());  // peer 3 does not hold its Pause yet
+  REQUIRE(runUntil(party, 600, [&] { return party.host_driver->lastResume().has_value(); }));
+  CHECK(party.net.now() >= start + 3 * kSecond);
+  CHECK(*party.host_driver->lastResume() == pause_frame);
+  REQUIRE(runUntil(party, 3000, [&] {
+    for (const auto& d : party.peer_drivers) {
+      if (d->trail().size() < pause_frame + 600) return false;
+    }
+    return true;
+  }));
+  for (const auto& d : party.peer_drivers) CHECK(d->state() == SessionState::running);
+  checkInStepFrom(party, pause_frame);
+}
+
+TEST_CASE("net_sim_fake lan (#167 B3): a rejoin on a closed connection is refused") {
+  PartyOptions opts;
+  opts.recovery = true;
+  Party party(83, "lan", 2, opts);
+  party.runFrames(300);
+  party.peer_drivers[0]->leave();
+  REQUIRE(runUntil(party, 120, [&] { return party.host_driver->state() == SessionState::paused; }));
+  auto p = std::make_unique<Process>(party.net);
+  p->endpoint.connect(party.host->socket.address(), party.host_public, party.net.now());
+  std::optional<ConnectionId> side;
+  for (int t = 0; t < 300 && !side; ++t) {
+    party.tick();
+    p->endpoint.poll(party.net.now());
+    for (const auto& c : party.host_driver->takeIncoming()) {
+      if (c.remote == p->socket.address()) side = c.id;
+    }
+  }
+  REQUIRE(side);
+  party.host->endpoint.close(*side, CloseReason::normal);  // gone at the endpoint's next poll
+  REQUIRE(runUntil(party, 60, [&] { return party.host->endpoint.connection(*side) == nullptr; }));
+  CHECK_FALSE(party.host_driver->rejoin(PeerId{1}, *side, JoinKind::private_room));
+  CHECK(party.host_driver->syncing() == 0);
+  CHECK(party.host_driver->lostSeats() == 0b0010);
+  // A real rejoin still works.
+  REQUIRE(party.rejoin(0, JoinKind::private_room));
+  REQUIRE(runUntil(party, 600, [&] { return party.host_driver->lastResume().has_value(); }));
+}
+
+TEST_CASE("net_sim_fake lan (#167 B3): a syncing peer whose connection is gone is lost, not skipped") {
+  PartyOptions opts;
+  opts.recovery = true;
+  Party party(85, "lan", 2, opts);
+  party.runFrames(300);
+  party.peer_drivers[0]->leave();
+  REQUIRE(runUntil(party, 120, [&] { return party.host_driver->state() == SessionState::paused; }));
+  REQUIRE(party.rejoin(0, JoinKind::private_room));
+  REQUIRE(party.host_driver->syncing() == 1);
+  party.host->endpoint.close(party.host_conns.at(1), CloseReason::normal);  // under the driver
+  REQUIRE(runUntil(party, 60, [&] { return party.host_driver->syncing() == 0; }));
+  CHECK(party.host_driver->lostSeats() == 0b0010);
+  CHECK(party.host_driver->state() == SessionState::paused);
+  CHECK_FALSE(party.host_driver->lastResume());
+}
+
+TEST_CASE("net_sim_fake lan (#167 A3): a rejoiner that gets End before it synced ends as host_ended") {
+  PartyOptions opts;
+  opts.recovery = true;
+  Party party(87, "lan", 2, opts);
+  party.runFrames(400);
+  party.peer_drivers[0]->leave();
+  REQUIRE(runUntil(party, 120, [&] { return party.host_driver->state() == SessionState::paused; }));
+  REQUIRE(party.rejoin(0, JoinKind::public_room));  // re-simulates: syncing for a while
+  REQUIRE(party.host_driver->endSession());
+  REQUIRE(runUntil(party, 600, [&] { return party.peer_drivers[0]->state() == SessionState::ended; }));
+  CHECK(party.peer_drivers[0]->endReason() == EndReason::host_ended);
+}
+
+TEST_CASE("net_sim_fake lan (#167 A4): a rejoiner refuses a second input log or a second trail") {
+  for (const bool trail : {false, true}) {
+    CAPTURE(trail);
+    PartyOptions opts;
+    opts.recovery = true;
+    Party party(89, "lan", 2, opts);
+    party.runFrames(100);
+    HostileRejoin r(party, JoinKind::public_room);
+    const std::uint64_t f = 130;
+    const auto raw = trail ? encodeTrail({}, {}, f) : encodeInputLog(blankFrames(f));
+    const auto kind = trail ? TransferKind::trail : TransferKind::input_log;
+    sendObject(party.host->endpoint, r.host_side,
+               makeTransfer(1, kind, TransferPurpose::rejoin, f, party.identity, raw, party.compressor));
+    r.ticks(30);
+    REQUIRE(r.driver->state() != SessionState::ended);  // the first is fine
+    sendObject(party.host->endpoint, r.host_side,
+               makeTransfer(2, kind, TransferPurpose::rejoin, f, party.identity, raw, party.compressor));
+    r.ticks(30);
+    CHECK(r.driver->state() == SessionState::ended);
+    CHECK(r.driver->endReason() == EndReason::host_values);
+  }
+}
+
+TEST_CASE("net_sim_fake lan (#167 A7): a recovery state is refused without a Desync") {
+  for (const bool paused : {false, true}) {
+    CAPTURE(paused);
+    PartyOptions opts;
+    opts.recovery = true;
+    Party party(91, "lan", 2, opts);
+    party.runFrames(200);
+    PeerDriver& peer = *party.peer_drivers[0];
+    Endpoint& host = party.host->endpoint;
+    const ConnectionId to = party.host_conns.at(1);
+    if (paused) {  // paused, but for a lost peer
+      REQUIRE(host.sendReliable(to, type(MsgType::pause),
+                                encodePause(Pause{PauseReason::peer_lost, 0b0100, peer.core().nextFrame() + 20}), true));
+      REQUIRE(runUntil(party, 60, [&] { return peer.state() == SessionState::paused; }));
+    }
+    REQUIRE(host.sendReliable(to, type(RecoveryMsg::transfer_begin),
+                              encodeTransferBegin(stateFor(party, 1, peer.core().nextFrame() + 20).header), true));
+    party.ticks(30);
+    CHECK(peer.state() == SessionState::ended);
+    CHECK(peer.endReason() == EndReason::host_values);
+  }
+}
+
+TEST_CASE("net_sim_fake lan (#167 A7): a recovery state past next + D + 64 + 120 is refused") {
+  for (const bool past : {false, true}) {
+    CAPTURE(past);
+    PartyOptions opts;
+    opts.recovery = true;
+    Party party(93, "lan", 2, opts);
+    party.runFrames(200);
+    PeerDriver& peer = *party.peer_drivers[0];
+    Endpoint& host = party.host->endpoint;
+    const ConnectionId to = party.host_conns.at(1);
+    REQUIRE(host.sendReliable(to, type(MsgType::desync), encodeFrameHash(FrameHash{180, 1}), true));
+    REQUIRE(runUntil(party, 60, [&] { return peer.state() == SessionState::paused; }));
+    party.ticks(10);
+    const std::uint64_t max_end =
+        peer.core().nextFrame() + peer.core().schedule().current() + kInputWindowExtra + kCheckpointHoldFrames;
+    const std::uint64_t frame = max_end + (past ? 1 : 0);
+    // Its chunks never come: the peer that takes it waits for them.
+    REQUIRE(host.sendReliable(to, type(RecoveryMsg::transfer_begin), encodeTransferBegin(stateFor(party, 1, frame).header),
+                              true));
+    party.ticks(30);
+    if (past) {
+      CHECK(peer.state() == SessionState::ended);
+      CHECK(peer.endReason() == EndReason::host_values);
+    } else {
+      CHECK(peer.state() == SessionState::paused);
+    }
+  }
+}
+
+TEST_CASE("net_sim_fake lan (#167 A7): a Resume for another frame than the pause frame is malformed") {
+  for (const std::int64_t off : {std::int64_t{0}, std::int64_t{1}, std::int64_t{-1}}) {
+    CAPTURE(off);
+    PartyOptions opts;
+    opts.recovery = true;
+    Party party(95, "lan", 2, opts);
+    party.runFrames(200);
+    PeerDriver& peer = *party.peer_drivers[0];
+    Endpoint& host = party.host->endpoint;
+    const ConnectionId to = party.host_conns.at(1);
+    const std::uint64_t f = peer.core().nextFrame() + 30;
+    REQUIRE(host.sendReliable(to, type(MsgType::pause), encodePause(Pause{PauseReason::peer_lost, 0b0100, f}), true));
+    REQUIRE(runUntil(party, 120, [&] { return peer.state() == SessionState::paused && peer.core().nextFrame() == f; }));
+    REQUIRE(host.sendReliable(to, type(RecoveryMsg::resume), encodeResume(static_cast<std::uint64_t>(static_cast<std::int64_t>(f) + off)),
+                              true));
+    party.ticks(30);
+    if (off == 0) {
+      CHECK(peer.state() == SessionState::running);
+    } else {
+      CHECK(peer.state() == SessionState::ended);
+      CHECK(peer.endReason() == EndReason::malformed);
+    }
+  }
+}
+
+TEST_CASE("net_sim_fake lan (#167 A8): past max_transfer_frame a rejoin is refused and a desync ends") {
+  {
+    PartyOptions opts;
+    opts.recovery = true;
+    opts.max_transfer_frame = 250;
+    Party party(97, "lan", 2, opts);
+    party.runFrames(300);
+    party.peer_drivers[0]->leave();
+    REQUIRE(runUntil(party, 120, [&] { return party.host_driver->state() == SessionState::paused; }));
+    CHECK_FALSE(party.rejoin(0, JoinKind::private_room));
+    CHECK(party.host_driver->syncing() == 0);
+  }
+  {
+    PartyOptions opts;
+    opts.recovery = true;
+    opts.max_transfer_frame = 100;
+    opts.diverge = std::pair<std::size_t, std::uint64_t>{1, 150};
+    opts.diverge_until = 155;  // one that a recovery would fix
+    Party party(99, "lan", 2, opts);
+    REQUIRE(runUntil(party, 3000, [&] { return party.host_driver->state() == SessionState::ended; }));
+    CHECK(party.host_driver->endReason() == EndReason::desync);
+    CHECK(party.host_driver->recoveries() == 0);
+  }
+}
+
+TEST_CASE("net_sim_fake lan (#167 B2): the host waits at a shrinking delay until every peer holds it") {
+  PartyOptions opts;
+  opts.spectator = 2;  // sends no inputs, so only the gate can hold the host for it
+  Party party(101, "lan", 15, opts);
+  party.runFrames(300);
+  const SimTime start = party.net.now();
+  party.net.addLinkOutage(party.host->ep, party.peers[2]->ep, start, start + 2 * kSecond);
+  const std::uint64_t next = party.host_driver->core().nextFrame();
+  REQUIRE(party.host_driver->changeInputDelay(2));
+  const auto gate = party.host_driver->core().delayGate();
+  REQUIRE(gate);
+  CHECK(*gate == next + 15 + kDelayChangeLead - 15);  // E - D_old
+  party.ticks(90);
+  CHECK(party.host_driver->core().nextFrame() == *gate);
+  REQUIRE(runUntil(party, 600, [&] { return !party.host_driver->core().delayGate(); }));
+  party.runFrames(*gate + 600);
+  CHECK(party.host_driver->state() == SessionState::running);
+  for (const auto& d : party.peer_drivers) {
+    CHECK(d->state() == SessionState::running);
+    REQUIRE(d->trail().size() >= *gate + 300);
+    CHECK(std::equal(d->trail().begin(), d->trail().begin() + static_cast<std::ptrdiff_t>(*gate + 300),
+                     party.host_driver->trail().begin()));
+  }
+}
+
+TEST_CASE("net_sim_fake lan (#167 A7): after a load, a Resume for another frame than the state's is malformed") {
+  for (const std::int64_t off : {std::int64_t{0}, std::int64_t{1}, std::int64_t{-1}}) {
+    CAPTURE(off);
+    PartyOptions opts;
+    opts.recovery = true;
+    Party party(103, "lan", 2, opts);
+    party.runFrames(200);
+    PeerDriver& peer = *party.peer_drivers[0];
+    Endpoint& host = party.host->endpoint;
+    const ConnectionId to = party.host_conns.at(1);
+    REQUIRE(host.sendReliable(to, type(MsgType::desync), encodeFrameHash(FrameHash{180, 1}), true));
+    REQUIRE(runUntil(party, 60, [&] { return peer.state() == SessionState::paused; }));
+    // The host's own state, for the frame it holds: the peer loads it.
+    const std::uint64_t f = party.host->runtime.saveState().frame;
+    REQUIRE(f >= peer.core().nextFrame());
+    // The state, then at once the Resume: both reach the peer before the real host can react to
+    // its Synced.
+    sendObject(host, to, stateFor(party, 1, f));
+    REQUIRE(host.sendReliable(to, type(RecoveryMsg::resume),
+                              encodeResume(static_cast<std::uint64_t>(static_cast<std::int64_t>(f) + off)), true));
+    REQUIRE(runUntil(party, 60, [&] { return peer.state() != SessionState::paused; }));
+    if (off == 0) {
+      CHECK(peer.state() == SessionState::running);
+      CHECK(peer.core().nextFrame() >= f);
+    } else {
+      CHECK(peer.state() == SessionState::ended);
+      CHECK(peer.endReason() == EndReason::malformed);
+    }
   }
 }

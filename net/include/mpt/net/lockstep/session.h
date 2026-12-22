@@ -96,6 +96,9 @@ struct HostRecovery {
   StateIdentity identity;
   ICompressor* compressor = nullptr;
   std::map<PeerId, JoinKind> join_kinds;
+  // The latest frame the host offers a transfer for; the smaller of this and kMaxTransferFrame
+  // applies. Past it a rejoin is refused and a desync ends the session (rule 8).
+  std::uint64_t max_transfer_frame = kMaxTransferFrame;
 };
 
 // ADR 0014 on a peer: how it joined this time, and whether it is a returning peer that waits for
@@ -140,7 +143,13 @@ class HostDriver {
   void enableRecovery(const HostRecovery& recovery);
   // Rule 9: a lost peer is back on a new connection, as `kind`. The host sends it the state at its
   // pause frame (private) or the input log and trail (public). False unless the session is paused,
-  // recovery is on, and `peer` holds seats and is not connected.
+  // recovery is on, `peer` holds seats and is not connected, `connection` is open, and the pause
+  // frame is within the transfer frame cap.
+  //
+  // It trusts its caller: nothing here checks that the connection belongs to the player who held
+  // `peer`'s seats. Identifying a returning player is the app's (#168).
+  // The app must start the rejoiner's PeerDriver with core().schedule().current() as its input
+  // delay, the delay in force now, not the one the session started with.
   bool rejoin(PeerId peer, ConnectionId connection, JoinKind kind);
   std::uint32_t recoveries() const { return recoveries_; }
   // The frame of the last Resume.
@@ -181,6 +190,7 @@ class HostDriver {
   void onSynced(PeerId peer, const FrameHash& s);
   // Resume once nobody is syncing and every seat's peer is connected.
   void tryResume();
+  std::uint64_t maxTransferFrame() const;
   // Drops a peer (Leave, timeout or a protocol break) and pauses everyone (§3.6).
   void losePeer(PeerId peer, std::optional<CloseReason> close);
   void dropStalledPeers();
@@ -203,6 +213,12 @@ class HostDriver {
   DriverStats stats_;
   std::map<std::uint64_t, std::uint64_t> party_digests_;  // at checkpoint frames
   std::uint64_t delay_change_tag_ = 0;  // the delivery tag of the last SetInputDelay
+  // Pause tags have the top bit set, so they never meet a SetInputDelay tag.
+  static constexpr std::uint64_t kPauseTagBit = std::uint64_t{1} << 63;
+  std::uint64_t pause_tag_ = kPauseTagBit;
+  // A peer's last Pause until it holds it (and so every Pause before it): resuming earlier would
+  // let confirmed inputs carry it past a pause frame it has not heard of yet.
+  std::map<PeerId, std::uint64_t> pause_undelivered_;
   std::vector<std::uint64_t> trail_;
   std::optional<HostRecovery> recovery_;
   std::uint32_t recoveries_ = 0;
