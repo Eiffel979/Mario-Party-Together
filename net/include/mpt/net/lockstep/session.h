@@ -87,6 +87,8 @@ class HostDriver {
              IStepper& stepper, PadSource local_pads);
 
   void tick(std::uint64_t now_us);
+  // An event the lobby polled after Go, before this driver existed (lobby::HostLobby::takeLeftover).
+  void deliver(const EndpointEvent& e) { handle(e); }
   // §3.4: announce a new delay. False if it is outside 2-15 or the session is not running.
   bool changeInputDelay(std::uint8_t new_delay);
   // §3.5/§3.6: end the session for everyone (End{frame = nextFrame()}). ended(desync) after a
@@ -148,6 +150,8 @@ class PeerDriver {
              IStepper& stepper, PadSource local_pads);
 
   void tick(std::uint64_t now_us);
+  // An event the lobby polled after Go, before this driver existed (lobby::PeerLobby::takeLeftover).
+  void deliver(const EndpointEvent& e) { handle(e); }
   // §3.6: leave cleanly. Sends Leave and goes to ended(left); later ticks close the connection
   // once Leave is acknowledged (or the host closes it first).
   void leave();
