@@ -98,6 +98,13 @@ class HostCore {
   // (qa A1: one at a time; the next waits until this one is in force).
   std::optional<SetInputDelay> changeDelay(std::uint8_t new_delay);
   const DelaySchedule& schedule() const { return schedule_; }
+  // #156 A2, host side: after a change, frame effective_frame - new_delay (the first local frame
+  // whose sample the new delay moves) is not confirmed until every peer in `peers` holds the
+  // change. Without that, a peer that learns of a growing delay late leaves a gap the host
+  // would wait on forever.
+  void awaitDelayAcks(const SetInputDelay& change, std::set<PeerId> peers);
+  void onDelayAck(PeerId peer);
+  std::optional<std::uint64_t> delayGate() const { return delay_gate_; }
 
   // ADR 0014 (P2-35). A lost peer leaves the checkpoint set at once, so no comparison waits on
   // it (#156 A6); a rejoined one comes back. Its seats keep holding frames back until it is back.
@@ -127,6 +134,8 @@ class HostCore {
   std::vector<InputFrame> confirmed_;
   std::map<std::uint64_t, Checkpoint> checkpoints_;  // from first_open_ on
   std::uint64_t first_open_ = 0;  // the oldest checkpoint frame without every hash
+  std::optional<std::uint64_t> delay_gate_;  // the first frame held back for delay acks
+  std::set<PeerId> delay_unacked_;
 };
 
 class PeerCore {

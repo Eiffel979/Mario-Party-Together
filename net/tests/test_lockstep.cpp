@@ -379,6 +379,41 @@ TEST_CASE("delay changes are checked against 2-15 and land at least D + 30 frame
   CHECK_FALSE(host.changeDelay(3));
 }
 
+TEST_CASE("the host holds a delay change's first moved frame until every peer has it (#156 A2)") {
+  SeatTable seats;  // only the host plays, so nothing else holds frames back
+  seats[0] = Seat{SeatKind::human, kHostPeer};
+  HostCore host(seats, 2);
+  auto run = [&](std::uint64_t upto) {
+    while (host.nextFrame() < upto) {
+      host.onLocalSample(host.nextFrame(), Pads{});
+      if (!host.confirmable()) return;
+      const std::uint64_t f = host.nextFrame();
+      host.confirm();
+      if (f % kCheckpointInterval == 0) (void)host.onLocalCheckpoint(FrameHash{f, 0});
+    }
+  };
+  run(10);
+  const auto m = host.changeDelay(9);
+  REQUIRE(m);
+  host.awaitDelayAcks(*m, {kHostPeer, 1, 2});
+  const std::uint64_t gate = m->effective_frame - 9;
+  REQUIRE(host.delayGate() == gate);
+  run(200);
+  CHECK(host.nextFrame() == gate);
+  host.onDelayAck(1);
+  run(200);
+  CHECK(host.nextFrame() == gate);
+  host.removePeer(2);  // a lost peer holds nothing back
+  CHECK_FALSE(host.delayGate());
+  run(200);
+  CHECK(host.nextFrame() == 200);
+  // With no peers to wait on there is no gate.
+  const auto m2 = host.changeDelay(4);
+  REQUIRE(m2);
+  host.awaitDelayAcks(*m2, {});
+  CHECK_FALSE(host.delayGate());
+}
+
 TEST_CASE("a peer refuses a delay change that is too early or out of order (qa A2)") {
   PeerCore peer(fourHumans(), 1, 4);
   // Shrinking: samples for frames before nextFrame() + D have gone out already.

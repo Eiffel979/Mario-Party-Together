@@ -112,6 +112,7 @@ std::optional<InputFrame> HostCore::confirmable() const {
   // R15-14: never more than 120 frames past a checkpoint some hash is missing for. A checkpoint
   // frame the host has confirmed but nobody has reported yet counts as missing too.
   if (next_ > first_open_ + kCheckpointHoldFrames) return std::nullopt;
+  if (delay_gate_ && next_ >= *delay_gate_) return std::nullopt;  // #156 A2
   InputFrame in;
   in.frame = next_;
   const Pads idle = idlePads(seats_);
@@ -135,7 +136,20 @@ void HostCore::confirm() {
   schedule_.retire(next_);
 }
 
+void HostCore::awaitDelayAcks(const SetInputDelay& change, std::set<PeerId> peers) {
+  delay_unacked_ = std::move(peers);
+  delay_unacked_.erase(kHostPeer);
+  delay_gate_ = change.effective_frame - change.new_delay;
+  if (delay_unacked_.empty()) delay_gate_.reset();
+}
+
+void HostCore::onDelayAck(PeerId peer) {
+  delay_unacked_.erase(peer);
+  if (delay_unacked_.empty()) delay_gate_.reset();
+}
+
 void HostCore::removePeer(PeerId peer) {
+  onDelayAck(peer);  // a lost peer holds nothing back
   peers_.erase(peer);
   for (auto& [frame, c] : checkpoints_) c.peer_hashes.erase(peer);
   advanceCheckpoints();

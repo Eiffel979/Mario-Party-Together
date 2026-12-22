@@ -321,6 +321,9 @@ void HostDriver::tick(std::uint64_t now_us) {
   for (auto& [peer, conn] : peers_) {
     if (Connection* c = endpoint_.connection(conn)) {
       for (std::uint64_t tag : c->link().takeAckedTags()) senders_.at(peer).onAcked(tag);
+      for (std::uint64_t tag : c->link().takeDeliveredTags()) {
+        if (tag == delay_change_tag_) core_.onDelayAck(peer);
+      }
     }
   }
   dropStalledPeers();
@@ -379,7 +382,21 @@ bool HostDriver::changeInputDelay(std::uint8_t new_delay) {
   if (state_ != SessionState::running) return false;
   const auto m = core_.changeDelay(new_delay);
   if (!m) return false;
-  broadcastReliable(MsgType::set_input_delay, encodeSetInputDelay(*m));
+  // #156 A2: each peer's copy carries a delivery tag; the host confirms past the gate only once
+  // every peer holds the change.
+  const std::uint64_t tag = ++delay_change_tag_;
+  std::set<PeerId> recipients;
+  std::vector<PeerId> failed;
+  const auto body = encodeSetInputDelay(*m);
+  for (const auto& [peer, conn] : peers_) {
+    if (endpoint_.sendReliable(conn, type(MsgType::set_input_delay), body, true, tag)) {
+      recipients.insert(peer);
+    } else {
+      failed.push_back(peer);
+    }
+  }
+  core_.awaitDelayAcks(*m, std::move(recipients));
+  for (PeerId p : failed) losePeer(p, CloseReason::timeout);  // qa A5
   return true;
 }
 

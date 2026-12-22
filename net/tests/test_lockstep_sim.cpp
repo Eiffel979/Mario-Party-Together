@@ -851,3 +851,29 @@ TEST_CASE("net_sim_fake lan (#156 A4): a peer keeps only a window of the host's 
   }
 }
 
+
+TEST_CASE("net_sim_fake lan (#156 A2): the host waits at a growing delay until every peer holds it") {
+  PartyOptions opts;
+  opts.spectator = 2;  // sends no inputs, so only the gate can hold the host for it
+  Party party(55, "lan", 2, opts);
+  party.runFrames(300);
+  // The change cannot reach the spectator for 2 s.
+  const SimTime start = party.net.now();
+  party.net.addLinkOutage(party.host->ep, party.peers[2]->ep, start, start + 2'000'000);
+  REQUIRE(party.host_driver->changeInputDelay(12));
+  const auto gate = party.host_driver->core().delayGate();
+  REQUIRE(gate);
+  party.ticks(90);  // 1.5 s: the outage is still on
+  CHECK(party.host_driver->core().nextFrame() == *gate);
+  CHECK(party.host_driver->core().delayGate() == gate);
+  REQUIRE(runUntil(party, 600, [&] { return !party.host_driver->core().delayGate(); }));
+  CHECK(party.net.now() >= start + 2'000'000);
+  party.runFrames(*gate + 600);
+  CHECK(party.host_driver->state() == SessionState::running);
+  for (const auto& d : party.peer_drivers) {
+    CHECK(d->state() == SessionState::running);
+    REQUIRE(d->trail().size() >= *gate + 300);
+    CHECK(std::equal(d->trail().begin(), d->trail().begin() + static_cast<std::ptrdiff_t>(*gate + 300),
+                     party.host_driver->trail().begin()));
+  }
+}

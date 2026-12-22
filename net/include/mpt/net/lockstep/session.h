@@ -199,6 +199,7 @@ class HostDriver {
   std::optional<std::uint64_t> ended_at_us_;
   DriverStats stats_;
   std::map<std::uint64_t, std::uint64_t> party_digests_;  // at checkpoint frames
+  std::uint64_t delay_change_tag_ = 0;  // the delivery tag of the last SetInputDelay
   std::vector<std::uint64_t> trail_;
   std::optional<HostRecovery> recovery_;
   std::uint32_t recoveries_ = 0;
