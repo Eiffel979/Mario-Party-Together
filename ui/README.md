@@ -11,7 +11,7 @@ shell's presenter (ADR 0010). Its screens:
 | Import | Identify, then build progress, then "ready" or a specific rejection (E11). Cancel stops the build. |
 | Players | Each seat shows its device: "Keyboard", the controller's own name, or "Computer (CPU)". Select a device to change its seat; a new controller joins with any button. "Keyboard + controller, 2 computer players" sets up E1 in one step (ruling M4-U1). Empty seats are computer players, chosen in the game's own setup. A hint says the game may show a black screen at boot and to press START. |
 | Pause | Opened by the host pause action (input/'s reserved binding: Esc, or the gamepad Guide button). "Turn x/y" while a party runs (left out when the title does not report the turn count). Resume, Quit to library, Exit. By controller: South selects; East, Start or Guide resumes. Back does nothing here, so a Back + Start combination never hands its Start to the game. |
-| Rulesets | The built-in presets and the player's own rulesets, each with its description and whether it works with the titles in the library. New from a title's defaults. A `.json` dropped on the window is added. (P2-61) |
+| Rulesets | The built-in presets and the player's own rulesets, each with its description and whether it works with the titles in the library. New from a title's defaults. A `.json` dropped on the window is added; "Open folder" opens the rulesets folder, and nothing else, in the file manager. (P2-61) |
 | Ruleset | What one ruleset sets and what is wrong with it. Use for my next room, edit (a preset: edit a copy), copy, rename, delete (asks first). |
 | Edit ruleset, Minigames | Every option of the ruleset, and its minigame pool. See "Rulesets" below. |
 | Text entry, Please confirm | A name or description, typed or picked from on-screen keys; a question before something is lost. |
@@ -39,11 +39,12 @@ the next choice, and Start or Ctrl+S saves.
 ## Rulesets (P2-61)
 
 - **Everything comes from `rules::TitleRules`**: ranges, defaults, boards, minigames, title
-  options and which options are supported. `ui/` names no title's options. Boards and
-  minigames are named from their content IDs.
+  options and which options are supported. `ui/` names no title's options. Content is
+  named by `content_name()` (`ruleset_text`) alone, for now from the content ID.
 - **An option the title cannot honour** is a disabled row with the reason from
-  `rules/titles/<id>.json`. If a file sets it anyway, the row shows the error and selecting it
-  removes the option. Options that `ResolvedRuleset` v1 has no field for (ADR 0016 E-2) are
+  `rules/titles/<id>.json`, in the last section, "Not available in <title>", which is folded
+  until selected. If a file sets it anyway, the row stays in its usual place with the error,
+  and selecting it removes the option. Options that `ResolvedRuleset` v1 has no field for (ADR 0016 E-2) are
   disabled for every title.
 - **Messages** come only from `validate_ruleset`. `RulesetEditor` puts each at the row its
   JSON pointer names, and `ruleset_text` says it in plain words. Errors start with "Problem:",
@@ -53,9 +54,18 @@ the next choice, and Start or Ctrl+S saves.
   draft is not marked in the file, it is what `validate_ruleset` says today. Files go through
   `parse_ruleset`, and one it refuses is listed with the reason. Text from a file reaches a
   document only through `{{...}}` text bindings and `plain_text()`, never as markup.
+- **Minigame filters** by type, tag or title are kept exactly as they are until the player
+  changes the pool, which writes it as a plain list. The Minigames screen says so first.
+- **A copy of a preset** starts without the preset's description. A copy of the player's own
+  ruleset keeps it.
+- **The choice for the next room** is kept in `<user data>/ruleset_choice.json`. When that
+  ruleset is gone, unreadable, a draft or without its game, `chosen()` is empty and
+  `problem()` says why.
+- **Lists** (class `snap`, `backend/focus_rml.h`) start with a whole row after every step by
+  keyboard or controller, below a bar with the heading of the rows at the top.
 - **For the room screens (P2-60)**: `RulesetChoice` (`model/` `ruleset_choice.h`), from
   `RulesetScreens::choice()`. `chosen()` is empty unless the picked ruleset resolves with the
-  player's titles now. `RulesetEditor::summary()` gives the lines for a lobby.
+  player's titles now; show `problem()` then. `RulesetEditor::summary()` gives the lines for a lobby.
 - **"... does not apply custom rules yet"** (P2-12): the titles are the one list
   `kNoRuleHooks` in `model/src/ruleset_text.cpp`. Take the title out when its adapter applies
   rulesets, and the notices go away.
