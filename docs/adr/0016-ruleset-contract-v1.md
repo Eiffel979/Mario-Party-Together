@@ -1,7 +1,7 @@
 # ADR 0016: Ruleset contract v1, `TitleId` cleanup, `kMaxPlayers` ruling
 
-**Status:** Proposed (draft option list, for architect)
-Author: rules-engine, 2026-12-13 (P2-40 draft of the option list), updated the same day with architect's first rulings (below). To be completed and decided by architect under P2-03, which lands the headers. This draft changes no file in `core/`.
+**Status:** Accepted (architect, 2026-12-21, after qa's review of PR #163)
+Author: rules-engine, 2026-12-13 (P2-40 draft of the option list), updated the same day with architect's first rulings (below). Completed and decided by architect under P2-03, which landed the headers in `core/`.
 
 ## Rulings so far (architect, 2026-12-13)
 | # | Question | Ruling |
@@ -21,6 +21,22 @@ Author: rules-engine, 2026-12-13 (P2-40 draft of the option list), updated the s
 | D-2 | Value forms for title options and per-seat arrays | Title-option values are bool, int64 (negatives included), or a string of `[a-z0-9_.]{1,64}`. Per-seat arrays are exactly 4 integers. The codec has a reader for each (options 1, 2, 5). |
 | D-3 | Where the ruleset goes in the replay | Replay format v1 fills ADR 0006's reserved `ruleset` slot and appends the 32-byte digest after it (option 6). |
 
+## Rulings under P2-03 (architect, 2026-12-21)
+These close the options that were still open.
+
+| # | Question | Ruling |
+|---|---|---|
+| E-1 | Options 1 and 2 (per-seat values, title options) | **Land as proposed.** Both per-seat arrays and `title_options` are in `ResolvedRuleset`. The codec enforces option 1's "one meaning, one encoding": it refuses a scalar and its per-seat array set together, and an array of four equal values. |
+| E-2 | Option 3 (`stars_to_win`, `bonus_star_awards`, `excluded_items`, `excluded_spaces`, `cpu_difficulty`) | **Deferred to Phase 3.** No Phase 2 title can honour them. They are additive, so bytes written now stay valid when they land. The resolver keeps refusing them. |
+| E-3 | Title-option keys | A key must parse as a `ContentId` of the ruleset's title with kind `option`, at most 128 characters. |
+| E-4 | Integers in the encoding | `write_int` calls `int_in_range` and writes nothing for a value the reader would refuse. The encoder then fails instead of producing bytes that do not decode. |
+| E-5 | When the replay writer uses format v1 | **Only when the session has a ruleset.** Without one it writes v0, so those files keep their exact bytes. The reader accepts a v1 file with an empty slot (option 6), but the committed-fixture rule refuses it, because the recorder never writes one. |
+| E-6 | What `ReplayHeader` holds | The canonical bytes (`ReplayHeader::ruleset`), not the struct, so encoding a replay cannot fail and the file carries exactly the bytes the digest covers. The ruleset's title must equal the header's title. |
+| E-7 | `SessionConfig::rules` | A `TitledRuleset`. `Session::start` refuses one for another title before it creates the runtime. |
+| E-8 | Options 4, 6, 7, 9, 11 and 12 | **Accepted as written.** |
+
+**MP4's `build_id` moves.** It covers `core/include` by content (ADR 0009, amendment after P1-16), so landing these headers changes it once.
+
 ## Context
 `ResolvedRuleset` (`core/include/mpt/core/ruleset.h`) is the contract between `rules/` and the adapters. It was written in Phase 0 and holds one value per option for all players: board, turn count, starting coins, star cost, starting stars, bonus stars on or off, a minigame time limit in frames, and a minigame pool. Phase 2 needs more than that (`docs/phases/phase-2.md` P2-03, O7, O8):
 
@@ -30,7 +46,7 @@ Author: rules-engine, 2026-12-13 (P2-40 draft of the option list), updated the s
 - the resolved ruleset in the replay header, so `--verify-replay` re-applies it (O8, an ADR 0006 amendment);
 - the `TitleId` cleanup of SR-5 (ruling R-5) and the `kMaxPlayers` ruling R-4.
 
-P2-40 implemented the ruleset schema v1, the resolver and the canonical bytes in `rules/` against the **current** v0 struct. Everything v0 cannot carry is refused today with a `contract` error ("has no field in ResolvedRuleset v0"), so nothing is ignored while this ADR is open. `rules/README.md` lists every option, its capability key and the hook it needs.
+P2-40 implemented the ruleset schema v1, the resolver and the canonical bytes in `rules/` against the **current** v0 struct. Everything v0 could not carry was refused with a `contract` error ("has no field in ResolvedRuleset v0"), so nothing was ignored while this ADR was open. `rules/README.md` lists every option, its capability key and the hook it needs.
 
 ## Options
 
@@ -87,7 +103,7 @@ None is needed by MP4 in Phase 2 (its capability rows say `unsupported`; CPU dif
 ### 5. Canonical hash input
 **Proposal.** The hash covers the **resolved** ruleset, not the ruleset file: the title, every `ResolvedRuleset` field and its `seed`. Resolution depends on the host's installed titles, so two peers resolving the same file could differ. The host resolves once and sends the canonical bytes; peers parse them and never resolve themselves.
 
-The bytes are the format `rules/` implements today: one JSON object, keys in byte order, no whitespace, non-negative decimal integers, the seed as 16 lowercase hex digits, unset fields omitted, lists sorted and unique, `"format":"mpt.resolved_ruleset"` and `"version":kResolvedRulesetVersion` (1, ruling A-5). The hash is SHA-256 of the bytes (core's `Sha256`). No floats appear in the struct, and none may be added. The decoder refuses any input that is not byte-for-byte canonical, and anything over 64 KiB.
+The bytes are the format `rules/` first implemented and `core/` now holds: one JSON object, keys in byte order, no whitespace, decimal integers (non-negative, except title-option values, ruling D-2), the seed as 16 lowercase hex digits, unset fields omitted, lists sorted and unique, `"format":"mpt.resolved_ruleset"` and `"version":kResolvedRulesetVersion` (1, ruling A-5). The hash is SHA-256 of the bytes (core's `Sha256`). No floats appear in the struct, and none may be added. The decoder refuses any input that is not byte-for-byte canonical, and anything over 64 KiB.
 
 **Where the codec lives (ruling A-2: core).** `--verify-replay` rebuilds a `SessionConfig` from the header (`session_config_for`), so core must decode the bytes. The API for `core/include/mpt/core/ruleset.h`:
 
@@ -111,12 +127,12 @@ std::variant<TitledRuleset, Result> decode_canonical_ruleset(std::string_view by
 Sha256Digest canonical_ruleset_digest(std::string_view canonical_bytes);  // SHA-256 of the bytes
 ```
 
-The implementation is handwritten (a reader for exactly the subset the encoder writes, then a re-encode that must match the input byte for byte) and depends on core only. Its value forms (`rules/src/canonical_io.h`, ruling D-2): `true`/`false`; integers with an optional `-`, no leading zeros, no `-0`, at most 18 digits; strings of `[a-z0-9_.]` with no escapes (content IDs up to 128 characters, option strings up to 64); per-seat arrays of exactly 4 integers; arrays of strings. Error messages echo at most 64 characters of a peer's input. The encoder refuses `smp` and `mpss` already, ahead of option 11. Every resolver output in the `rules/` tests and presets is checked to encode and decode back to an equal value. It lives today in `rules/include/mpt/rules/canonical.h` and `rules/src/canonical.cpp`, declared in namespace `mpt` with these names, so moving it changes the include path and nothing else. `rules::Resolution` is an alias of `TitledRuleset`. `rules/tests/test_canonical.cpp` pins the bytes and digest of a sample and moves with it. `SessionConfig` carries the `TitledRuleset` (its title must equal the session's title).
+The implementation is handwritten (a reader for exactly the subset the encoder writes, then a re-encode that must match the input byte for byte) and depends on core only. Its value forms (`core/src/canonical_io.h`, ruling D-2): `true`/`false`; integers with an optional `-`, no leading zeros, no `-0`, at most 18 digits; strings of `[a-z0-9_.]` with no escapes (content IDs up to 128 characters, option strings up to 64); per-seat arrays of exactly 4 integers; arrays of strings. Error messages echo at most 64 characters of a peer's input. Every resolver output in the `rules/` tests and presets is checked to encode and decode back to an equal value. P2-03 moved it from `rules/` to `core/src/canonical_ruleset.cpp`. `rules::Resolution` is an alias of `TitledRuleset`. `tests/unit/test_canonical_ruleset.cpp` pins the bytes and digests of samples. `SessionConfig` carries the `TitledRuleset` (its title must equal the session's title).
 
 *Alternatives.* (a) Hash the ruleset file's compact JSON. Then two peers with different installed titles agree on a hash but play different sessions. (b) Leave the seed out, so one ruleset has one hash across sessions (nicer for display). The seed is a separate handshake field anyway, but a hash that does not cover it does not cover a random board draw either. (c) A binary encoding. Smaller, but not readable in a replay dump and no simpler to keep canonical.
 
 ### 6. Resolved ruleset in the replay header (ADR 0006 amendment)
-**Ruling D-3.** ADR 0006's header already reserves a `ruleset` slot (u32 length + bytes) right after `save_media_embedded`, with length 0 in format v0. Replay format v1 fills that slot with the canonical bytes (at most `kMaxCanonicalRulesetBytes`; length 0 still means "no ruleset") and appends the 32-byte SHA-256 of the slot's bytes right after it (all zero when the slot is empty). The reader accepts format v0 (the slot must be empty, no digest field) and v1 (the digest must match, the bytes must decode), and refuses any other format version. `make_replay_header` stops refusing a ruleset, and `session_config_for` decodes the slot into the `SessionConfig`. This changes `core/src/replay.cpp` (the format-version check at line 264 and the slot reader); architect makes that change under P2-03. A header carries the resolved ruleset only, never the source file.
+**Ruling D-3.** ADR 0006's header already reserves a `ruleset` slot (u32 length + bytes) right after `save_media_embedded`, with length 0 in format v0. Replay format v1 fills that slot with the canonical bytes (at most `kMaxCanonicalRulesetBytes`; length 0 still means "no ruleset") and appends the 32-byte SHA-256 of the slot's bytes right after it (all zero when the slot is empty). The reader accepts format v0 (the slot must be empty, no digest field) and v1 (the digest must match, the bytes must decode), and refuses any other format version. `make_replay_header` stops refusing a ruleset, and `session_config_for` decodes the slot into the `SessionConfig`. P2-03 made this change in `core/src/replay.cpp`. A header carries the resolved ruleset only, never the source file.
 
 ### 7. Meaning of existing fields, made explicit
 - `turn_count` counts the title's own length unit (turns for MP4; rounds where a title counts rounds). The title data says which.
@@ -146,10 +162,11 @@ Questions 1, 2, 7 and 8 of the first draft are decided (A-1 to A-4). Still open:
    - the ranges and defaults: turns 10-50 in steps of 5, starting coins 0-999, star cost 0-999, starting stars 0-99, defaults of 20 turns, 10 coins, star cost 20 and bonus stars on; and whether the hook allows turn counts outside the menu's steps;
    - Bowser's Gnarly Party (`unlock_required`): does the board hook start a party on it on a fresh save, or does the ruleset also need an unlock (a title option, option 2)? The presets leave it out until then;
    - the pool rules: one each of 4p, 1v3, 2v2, battle and bowser, and the three minigames board events launch by name (`"excludable": false`).
-2. **Options 1-4, 6, 7, 9, 11, 12** await architect's decision under P2-03.
 
-## Consequences (if accepted as proposed)
-- `core/include/mpt/core/ruleset.h` gains the v1 fields, `kResolvedRulesetVersion`, `TitledRuleset` and the canonical codec (moved from `rules/` with its tests); `rules/` drops its `contract` errors for the fields that land.
+Options 1-4, 6, 7, 9, 11 and 12 are decided under P2-03 (rulings E-1 to E-8).
+
+## Consequences
+- `core/include/mpt/core/ruleset.h` gains the v1 fields, `kResolvedRulesetVersion`, `TitledRuleset` and the canonical codec (moved from `rules/` with its tests); `rules/` still refuses per-seat values and title options; rules-engine maps them to the new fields as a follow-up.
 - ADR 0006 gets the replay-header amendment (format version 1).
 - `Mp4Adapter::applyRuleset` refuses every v1 field it cannot do, with a reason.
 - `TitleId` loses `smp` and `mpss`.

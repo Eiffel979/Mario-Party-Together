@@ -5,6 +5,8 @@ add_executable(mpt_unit_tests
   unit/test_asset_import.cpp
   unit/test_audio_queue.cpp
   unit/test_build.cpp
+  unit/test_canonical_io.cpp
+  unit/test_canonical_ruleset.cpp
   unit/test_contract_init.cpp
   unit/test_core.cpp
   unit/test_determinism.cpp
@@ -27,6 +29,8 @@ add_executable(mpt_unit_tests
   unit/test_state_hasher.cpp
 )
 target_link_libraries(mpt_unit_tests PRIVATE mpt::core mpt::asset_import mpt::shell_core doctest::doctest)
+# canonical_io.h is internal to the ruleset codec; its tests read it directly.
+target_include_directories(mpt_unit_tests PRIVATE "${PROJECT_SOURCE_DIR}/core/src")
 target_compile_definitions(mpt_unit_tests PRIVATE
   MPT_KNOWN_DUMPS_JSON="${MPT_KNOWN_DUMPS_JSON}"
   MPT_GOLDEN_DIR="${CMAKE_CURRENT_SOURCE_DIR}/golden"

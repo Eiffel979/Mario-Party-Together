@@ -106,6 +106,9 @@ TEST_CASE("Mp4Adapter on an unbooted Mp4Runtime: no party, the full catalog, onl
   CHECK(rejects([](mpt::ResolvedRuleset& r) {
     r.minigame_pool.push_back(*mpt::ContentId::parse("mp4.minigame.test_minigame"));
   }));
+  CHECK(rejects([](mpt::ResolvedRuleset& r) { r.starting_coins_per_seat = mpt::PerSeat{1, 2, 3, 4}; }));
+  CHECK(rejects([](mpt::ResolvedRuleset& r) { r.starting_stars_per_seat = mpt::PerSeat{1, 0, 0, 0}; }));
+  CHECK(rejects([](mpt::ResolvedRuleset& r) { r.title_options = {{"mp4.option.test_option", true}}; }));
 }
 
 TEST_CASE("Mp4Adapter in Phase 1: writeParty is unused, launchMinigame fails, no minigame result") {

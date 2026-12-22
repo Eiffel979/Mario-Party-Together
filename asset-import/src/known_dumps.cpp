@@ -189,8 +189,6 @@ std::string_view title_display_name(TitleId title) {
     case TitleId::mp8: return "Mario Party 8";
     case TitleId::mp9: return "Mario Party 9";
     case TitleId::mp10: return "Mario Party 10";
-    case TitleId::smp: return "Super Mario Party";
-    case TitleId::mpss: return "Mario Party Superstars";
   }
   return "an unknown title";
 }

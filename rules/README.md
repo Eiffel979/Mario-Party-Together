@@ -127,10 +127,8 @@ SHA-256 of those bytes. Floats never appear. A test pins the bytes and hash of a
 any compiler or platform fails CI. `decode_canonical_ruleset` refuses any input that is not
 byte-for-byte canonical.
 
-The codec is handwritten and depends on core only. It is declared in namespace `mpt` with the names
-core will use, because ADR 0016 moves it into `core/` (P2-03); until then it lives in
-`include/mpt/rules/canonical.h`, and the move changes only the include path. `Resolution` is an alias
-of `mpt::TitledRuleset`.
+The codec lives in `core/` (`mpt/core/ruleset.h`, ADR 0016), because the session config and the replay
+header need it too. `Resolution` is an alias of `mpt::TitledRuleset`.
 
 ## Adding a title or a preset
 

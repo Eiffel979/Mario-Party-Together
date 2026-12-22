@@ -8,14 +8,13 @@
 
 #include "mpt/core/ruleset.h"
 #include "mpt/core/title_id.h"
-#include "mpt/rules/canonical.h"
 #include "mpt/rules/diagnostic.h"
 #include "mpt/rules/ruleset.h"
 #include "mpt/rules/title_rules.h"
 
 namespace mpt::rules {
 
-// The title and the core ResolvedRuleset for one session (the type ADR 0016 moves into core).
+// The title and the core ResolvedRuleset for one session (ADR 0016).
 using Resolution = TitledRuleset;
 
 struct ResolveOutcome {
