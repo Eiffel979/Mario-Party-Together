@@ -308,9 +308,10 @@ Connection* Endpoint::connection(ConnectionId id) {
   return it == connections_.end() ? nullptr : it->second.get();
 }
 
-bool Endpoint::sendReliable(ConnectionId id, std::uint16_t type, std::span<const std::byte> body, bool critical) {
+bool Endpoint::sendReliable(ConnectionId id, std::uint16_t type, std::span<const std::byte> body, bool critical,
+                            std::optional<std::uint64_t> tag) {
   Connection* c = connection(id);
-  return c && c->link().sendReliable(type, body, critical);
+  return c && c->link().sendReliable(type, body, critical, tag);
 }
 
 bool Endpoint::sendUnreliable(ConnectionId id, std::uint16_t type, std::span<const std::byte> body, bool critical,
