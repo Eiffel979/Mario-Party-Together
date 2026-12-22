@@ -1,0 +1,667 @@
+#include "mpt/net/lobby/lobby.h"
+
+#include <algorithm>
+#include <utility>
+
+#include "mpt/core/sha256.h"
+#include "mpt/net/crypto/noise.h"
+
+namespace mpt::net::lobby {
+
+namespace {
+
+std::uint16_t type(MsgType t) { return static_cast<std::uint16_t>(t); }
+
+Sha256 hashOf(std::span<const std::byte> bytes) { return mpt::Sha256::of(bytes); }
+
+// The ban key for an address: the address without its port, and for IPv6 its /64. This matches
+// what p2-hardening calls NetAddress::source(); after that merges this becomes that call.
+NetAddress banSource(const NetAddress& a) {
+  NetAddress s = a;
+  s.port = 0;
+  if (s.family == NetAddress::Family::ipv6) {
+    for (std::size_t i = 8; i < s.ip.size(); ++i) s.ip[i] = 0;
+  }
+  return s;
+}
+
+void wipeString(std::string& s) {
+  if (!s.empty()) crypto::wipe(s.data(), s.size());
+  s.clear();
+}
+
+}  // namespace
+
+std::optional<lockstep::SeatTable> toSeatTable(std::span<const SeatEntry> seats) {
+  if (!validSeats(seats)) return std::nullopt;
+  lockstep::SeatTable t{};
+  for (std::size_t i = 0; i < seats.size(); ++i) {
+    switch (seats[i].kind) {
+      case SeatWire::empty: t[i] = lockstep::Seat{lockstep::SeatKind::empty, lockstep::kHostPeer}; break;
+      case SeatWire::cpu: t[i] = lockstep::Seat{lockstep::SeatKind::cpu, lockstep::kHostPeer}; break;
+      case SeatWire::human: t[i] = lockstep::Seat{lockstep::SeatKind::human, seats[i].peer}; break;
+    }
+  }
+  return t;
+}
+
+// ---- HostLobby ----
+
+HostLobby::HostLobby(Endpoint& endpoint, Config config) : endpoint_(endpoint), config_(std::move(config)) {
+  seats_.resize(kMaxPlayers);
+  const std::uint8_t mine = std::clamp<std::uint8_t>(config_.host_seats, 1, kMaxPlayers);
+  for (std::uint8_t i = 0; i < mine; ++i) seats_[i] = SeatEntry{SeatWire::human, 0, i};
+  if (config_.input_delay < 2 || config_.input_delay > 15) config_.input_delay = 2;
+  offer_ = config_.ruleset;
+  offer_hash_ = hashOf(offer_);
+}
+
+std::vector<PeerId> HostLobby::peers() const {
+  std::vector<PeerId> out;
+  for (const auto& [id, m] : members_) out.push_back(id);
+  return out;
+}
+
+bool HostLobby::isReady(PeerId peer) const {
+  const auto it = members_.find(peer);
+  return it != members_.end() && it->second.ready;
+}
+
+bool HostLobby::send(ConnectionId conn, MsgType t, const std::vector<std::byte>& body) {
+  if (endpoint_.sendReliable(conn, type(t), body, true)) return true;
+  endpoint_.close(conn, CloseReason::timeout);  // qa A5: never dropped silently
+  return false;
+}
+
+std::uint8_t HostLobby::seatCount(PeerId peer) const {
+  return static_cast<std::uint8_t>(std::count_if(seats_.begin(), seats_.end(), [&](const SeatEntry& s) {
+    return s.kind == SeatWire::human && s.peer == peer;
+  }));
+}
+
+bool HostLobby::hasEmptySeat() const {
+  return std::any_of(seats_.begin(), seats_.end(), [](const SeatEntry& s) { return s.kind == SeatWire::empty; });
+}
+
+bool HostLobby::banned(const PeerTag& tag, const NetAddress& from) const {
+  const NetAddress source = banSource(from);
+  return std::any_of(bans_.begin(), bans_.end(), [&](const Ban& b) { return b.tag == tag || b.source.bytes() == source.bytes(); });
+}
+
+Sha256 HostLobby::mediaHash() const { return media_ ? hashOf(*media_) : Sha256{}; }
+
+void HostLobby::sendOffer(ConnectionId conn) { (void)send(conn, MsgType::ruleset_offer, offer_); }
+
+void HostLobby::broadcastState() {
+  LobbyState s;
+  s.offer_hash = offer_hash_;
+  s.save_media_mode = static_cast<std::uint8_t>(media_ ? SaveMediaMode::host_image : SaveMediaMode::blank);
+  s.input_delay = config_.input_delay;
+  s.seats = seats_;
+  for (const auto& [id, m] : members_) {
+    LobbyPeer p;
+    p.peer = id;
+    p.ready = m.ready;
+    p.ping_ms = 0xFFFF;
+    if (Connection* c = endpoint_.connection(m.conn)) {
+      if (const auto rtt = c->link().smoothedRttUs()) p.ping_ms = static_cast<std::uint16_t>(std::min<std::uint64_t>(*rtt / 1000, 0xFFFE));
+    }
+    s.peers.push_back(p);
+  }
+  const auto body = encodeLobbyState(s);
+  std::vector<ConnectionId> conns;
+  for (const auto& [id, m] : members_) conns.push_back(m.conn);
+  for (ConnectionId c : conns) (void)send(c, MsgType::lobby_state, body);
+  last_refresh_us_ = now_us_;
+}
+
+void HostLobby::clearReady(const std::set<PeerId>& peers) {
+  for (PeerId p : peers) {
+    if (auto it = members_.find(p); it != members_.end()) it->second.ready = false;
+  }
+}
+
+void HostLobby::clearAllReady() {
+  for (auto& [id, m] : members_) m.ready = false;
+}
+
+void HostLobby::refuseAndClose(ConnectionId conn, Refuse r) {
+  refusals_.push_back(r);
+  if (endpoint_.sendReliable(conn, type(MsgType::refuse), encodeRefuse(r), true)) {
+    closeAfterSend(conn);
+  } else {
+    endpoint_.close(conn, CloseReason::normal);
+  }
+}
+
+void HostLobby::closeAfterSend(ConnectionId conn) {
+  // From here the connection is no one's: its messages are ignored until it closes.
+  std::erase_if(awaiting_, [&](const Awaiting& a) { return a.conn == conn; });
+  closing_.emplace(conn, now_us_ + kCloseLingerUs);
+}
+
+void HostLobby::finishClosing(std::uint64_t now_us) {
+  for (auto it = closing_.begin(); it != closing_.end();) {
+    Connection* c = endpoint_.connection(it->first);
+    if (!c || c->link().closed()) {
+      it = closing_.erase(it);
+    } else if (c->link().reliableInFlight() == 0 || now_us >= it->second) {
+      endpoint_.close(it->first, CloseReason::normal);
+      it = closing_.erase(it);
+    } else {
+      ++it;
+    }
+  }
+}
+
+void HostLobby::fault(ConnectionId conn, CloseReason why) {
+  endpoint_.close(conn, why);
+  if (const auto it = by_conn_.find(conn); it != by_conn_.end()) dropMember(it->second);
+  std::erase_if(awaiting_, [&](const Awaiting& a) { return a.conn == conn; });
+}
+
+void HostLobby::dropMember(PeerId peer) {
+  const auto it = members_.find(peer);
+  if (it == members_.end()) return;
+  by_conn_.erase(it->second.conn);
+  tags_.erase(it->second.conn);
+  members_.erase(it);
+  for (SeatEntry& s : seats_) {
+    if (s.kind == SeatWire::human && s.peer == peer) s = SeatEntry{};
+  }
+  if (phase_ == LobbyPhase::starting) abortStart();
+  if (phase_ == LobbyPhase::lobby && !members_.empty()) broadcastState();
+}
+
+void HostLobby::abortStart() {
+  // A peer left between StartSession and Go: back to the lobby, and everyone readies again.
+  phase_ = LobbyPhase::lobby;
+  start_cancelled_ = true;
+  start_.reset();
+  for (auto& [id, m] : members_) {
+    m.loaded.reset();
+    m.ready = false;
+  }
+}
+
+void HostLobby::tick(std::uint64_t now_us) {
+  now_us_ = now_us;
+  pump(now_us);
+  if (phase_ != LobbyPhase::lobby && phase_ != LobbyPhase::starting) {
+    finishClosing(now_us);
+    return;
+  }
+  // §3.1 (amendment): 5 s to send a valid Hello.
+  while (!awaiting_.empty() && now_us - awaiting_.front().since_us >= kHelloTimeoutUs) {
+    const ConnectionId c = awaiting_.front().conn;
+    awaiting_.pop_front();
+    endpoint_.close(c, CloseReason::timeout);
+  }
+  if (phase_ == LobbyPhase::lobby && !members_.empty() && now_us - last_refresh_us_ >= kLobbyRefreshUs) {
+    broadcastState();
+  }
+  finishClosing(now_us);
+  pump(now_us);  // send now, not a tick later
+}
+
+void HostLobby::pump(std::uint64_t now_us) {
+  for (auto& e : endpoint_.poll(now_us)) {
+    if (phase_ == LobbyPhase::started) {
+      if (leftover_.size() < kMaxLeftover) leftover_.push_back(std::move(e));
+    } else if (phase_ != LobbyPhase::closed) {
+      handle(e, now_us);
+    }
+  }
+}
+
+void HostLobby::handle(const EndpointEvent& e, std::uint64_t now_us) {
+  if (const auto* c = std::get_if<EvConnected>(&e)) {
+    if (!c->incoming) return;
+    if (phase_ != LobbyPhase::lobby) {
+      refuseAndClose(c->id, Refuse{RefuseReason::host_ending, {}});
+      return;
+    }
+    if (awaiting_.size() >= kMaxAwaitingHello) {  // the oldest waiting connection goes
+      endpoint_.close(awaiting_.front().conn, CloseReason::timeout);
+      awaiting_.pop_front();
+    }
+    awaiting_.push_back(Awaiting{c->id, now_us});
+    return;
+  }
+  if (const auto* m = std::get_if<EvMessage>(&e)) {
+    onMessage(m->id, m->message);
+    return;
+  }
+  if (const auto* closed = std::get_if<EvClosed>(&e)) {
+    std::erase_if(awaiting_, [&](const Awaiting& a) { return a.conn == closed->id; });
+    if (const auto it = by_conn_.find(closed->id); it != by_conn_.end()) dropMember(it->second);
+  }
+}
+
+void HostLobby::onMessage(ConnectionId conn, const DeliveredMessage& m) {
+  if (phase_ == LobbyPhase::closed) return;
+  const bool waiting = std::any_of(awaiting_.begin(), awaiting_.end(), [&](const Awaiting& a) { return a.conn == conn; });
+  if (waiting) {
+    // Only Hello may come first; anything else is that connection's protocol fault.
+    if (m.type != type(MsgType::hello)) return fault(conn, CloseReason::malformed);
+    std::erase_if(awaiting_, [&](const Awaiting& a) { return a.conn == conn; });
+    return onHello(conn, m.body);
+  }
+  const auto it = by_conn_.find(conn);
+  if (it == by_conn_.end()) return;  // after Go, lockstep owns the connection
+  onMemberMessage(it->second, m);
+}
+
+void HostLobby::onHello(ConnectionId conn, std::span<const std::byte> body) {
+  auto hello = decodeHello(body);
+  if (!hello) return refuseAndClose(conn, Refuse{RefuseReason::malformed, {}});
+  Connection* c = endpoint_.connection(conn);
+  if (!c) return;
+  RoomRules rules;
+  rules.password = config_.password;
+  rules.banned = banned(hello->peer_tag, c->remote());
+  rules.full = !hasEmptySeat() || next_peer_id_ > 0xFFFF;
+  auto refusal = checkHello(*hello, config_.identity, rules);
+  if (hello->room_password) wipeString(*hello->room_password);  // never kept or logged
+  if (refusal) return refuseAndClose(conn, *refusal);
+
+  const auto id = static_cast<PeerId>(next_peer_id_++);
+  members_[id] = Member{conn, false, std::nullopt};
+  by_conn_[conn] = id;
+  tags_[conn] = hello->peer_tag;
+  // Welcome gives one empty seat at once, so no lobby peer is seatless (amendment item 5).
+  for (SeatEntry& s : seats_) {
+    if (s.kind == SeatWire::empty) {
+      s = SeatEntry{SeatWire::human, id, 0};
+      break;
+    }
+  }
+  if (!send(conn, MsgType::welcome, encodeWelcome(id))) return;
+  sendOffer(conn);
+  broadcastState();
+}
+
+void HostLobby::onMemberMessage(PeerId peer, const DeliveredMessage& m) {
+  const ConnectionId conn = members_.at(peer).conn;
+  auto protocolFault = [&] { fault(conn, CloseReason::malformed); };
+  switch (static_cast<MsgType>(m.type)) {
+    case MsgType::set_ready: {
+      const auto r = decodeSetReady(m.body);
+      if (!r) return protocolFault();
+      if (phase_ != LobbyPhase::lobby) return;  // crossed StartSession: an honest race, ignored
+      if (r->ruleset_hash != offer_hash_) return;  // for an older offer: does not count
+      members_.at(peer).ready = r->ready;
+      return broadcastState();
+    }
+    case MsgType::claim_seats: {
+      const auto n = decodeClaimSeats(m.body);
+      if (!n) return protocolFault();
+      if (phase_ != LobbyPhase::lobby) return;  // the same race
+      return onClaimSeats(peer, *n);
+    }
+    case MsgType::ready: {
+      const auto r = decodeReady(m.body);
+      if (!r) return protocolFault();
+      if (phase_ == LobbyPhase::lobby && start_cancelled_) return;  // crossed the cancel: a race
+      if (phase_ != LobbyPhase::starting || members_.at(peer).loaded) return protocolFault();
+      return onReady(peer, *r);
+    }
+    case MsgType::host_refused: {
+      const auto r = decodeHostRefused(m.body);
+      if (!r) return protocolFault();
+      peer_refusals_.push_back(r->field);
+      endpoint_.close(conn, CloseReason::normal);
+      return dropMember(peer);
+    }
+    default:
+      // A second Hello, a host message, or anything else: that peer's protocol fault (P2-33
+      // amendment item 4). Unknown messages without the critical flag are skipped.
+      if (m.type == type(MsgType::hello) || m.critical) protocolFault();
+      return;
+  }
+}
+
+void HostLobby::onClaimSeats(PeerId peer, std::uint8_t count) {
+  const std::uint8_t have = seatCount(peer);
+  if (count == have) return broadcastState();
+  if (count > have) {
+    const auto empty = static_cast<std::size_t>(
+        std::count_if(seats_.begin(), seats_.end(), [](const SeatEntry& s) { return s.kind == SeatWire::empty; }));
+    if (empty < static_cast<std::size_t>(count - have)) return broadcastState();  // not in full: nothing changes
+    std::uint8_t pad = have;
+    for (SeatEntry& s : seats_) {
+      if (pad == count) break;
+      if (s.kind == SeatWire::empty) s = SeatEntry{SeatWire::human, peer, pad++};
+    }
+  } else {
+    for (SeatEntry& s : seats_) {
+      if (s.kind == SeatWire::human && s.peer == peer && s.local_pad >= count) s = SeatEntry{};
+    }
+  }
+  clearReady({peer});
+  broadcastState();
+}
+
+void HostLobby::onReady(PeerId peer, const Ready& r) {
+  Member& m = members_.at(peer);
+  if (r.ruleset_hash != offer_hash_) {
+    refuseAndClose(m.conn, Refuse{RefuseReason::ruleset_hash, toHex(offer_hash_)});
+    return dropMember(peer);
+  }
+  if (r.save_media_hash != mediaHash()) {
+    refuseAndClose(m.conn, Refuse{RefuseReason::save_media_hash, toHex(mediaHash())});
+    return dropMember(peer);
+  }
+  m.loaded = r;
+  if (!std::all_of(members_.begin(), members_.end(), [](const auto& kv) { return kv.second.loaded.has_value(); })) {
+    return;
+  }
+  // Every peer loaded and agrees: Go (§3.2.7).
+  StartedSession s;
+  s.seats = *toSeatTable(start_->seats);
+  for (const auto& [id, member] : members_) s.peers[id] = member.conn;
+  s.seed = start_->seed;
+  s.input_delay = start_->input_delay;
+  s.ruleset = offer_;
+  s.save_media = media_;
+  const auto go = encodeGo(0);
+  for (const auto& [id, member] : s.peers) (void)send(member, MsgType::go, go);
+  started_ = std::move(s);
+  by_conn_.clear();  // lockstep owns the connections from here
+  phase_ = LobbyPhase::started;
+}
+
+bool HostLobby::setRuleset(std::span<const std::byte> canonical) {
+  if (phase_ != LobbyPhase::lobby || canonical.empty() || canonical.size() > kMaxCanonicalRulesetBytes) return false;
+  offer_.assign(canonical.begin(), canonical.end());
+  offer_hash_ = hashOf(offer_);
+  clearAllReady();
+  for (const auto& [id, m] : members_) sendOffer(m.conn);
+  broadcastState();
+  return true;
+}
+
+bool HostLobby::setSaveMedia(std::optional<std::vector<std::byte>> image) {
+  if (phase_ != LobbyPhase::lobby) return false;
+  if (image && (config_.ever_listed || image->empty() || image->size() > kMaxSaveMediaBytes)) return false;
+  media_ = std::move(image);
+  clearAllReady();
+  broadcastState();
+  return true;
+}
+
+bool HostLobby::setSeat(std::size_t index, SeatWire kind) {
+  if (phase_ != LobbyPhase::lobby || index >= seats_.size() || kind == SeatWire::human) return false;
+  if (seats_[index].kind == SeatWire::human) return false;  // a held seat is the holder's to give up
+  seats_[index] = SeatEntry{kind, 0, 0};
+  broadcastState();
+  return true;
+}
+
+bool HostLobby::setInputDelay(std::uint8_t delay) {
+  if (phase_ != LobbyPhase::lobby || delay < 2 || delay > 15) return false;
+  config_.input_delay = delay;
+  broadcastState();
+  return true;
+}
+
+bool HostLobby::kick(PeerId peer, bool ban) {
+  const auto it = members_.find(peer);
+  if (it == members_.end() || phase_ == LobbyPhase::started) return false;
+  const ConnectionId conn = it->second.conn;
+  if (ban) {
+    // An address ban also keeps out everyone else behind that address (amendment item 7).
+    Ban b;
+    if (const auto t = tags_.find(conn); t != tags_.end()) b.tag = t->second;
+    if (Connection* c = endpoint_.connection(conn)) b.source = banSource(c->remote());
+    if (bans_.size() >= kMaxBans) bans_.erase(bans_.begin());
+    bans_.push_back(b);
+  }
+  dropMember(peer);
+  if (endpoint_.sendReliable(conn, type(MsgType::kicked), encodeKicked(ban ? KickReason::banned : KickReason::kicked),
+                             true)) {
+    closeAfterSend(conn);
+  } else {
+    endpoint_.close(conn, CloseReason::normal);
+  }
+  return true;
+}
+
+bool HostLobby::start() {
+  if (phase_ != LobbyPhase::lobby || members_.empty()) return false;
+  if (!std::all_of(members_.begin(), members_.end(), [](const auto& kv) { return kv.second.ready; })) return false;
+  if (!validSeats(seats_)) return false;
+  StartSession s;
+  s.session_mode = static_cast<std::uint8_t>(SessionMode::lockstep);
+  s.ruleset_hash = offer_hash_;
+  s.seed = config_.seed;
+  s.seats = seats_;
+  s.input_delay = config_.input_delay;
+  s.checkpoint_interval = kCheckpointInterval;
+  if (media_) {
+    s.save_media_mode = static_cast<std::uint8_t>(SaveMediaMode::host_image);
+    s.save_media_size = media_->size();
+    s.save_media_sha256 = mediaHash();
+  }
+  const auto body = encodeStartSession(s);
+  start_ = s;
+  start_cancelled_ = false;
+  phase_ = LobbyPhase::starting;
+  std::vector<ConnectionId> conns;
+  for (const auto& [id, m] : members_) conns.push_back(m.conn);
+  for (ConnectionId c : conns) (void)send(c, MsgType::start_session, body);
+  // The image follows as a bulk transfer (P2-35's TransferBegin/Chunk, kind = save_media): seam.
+  return true;
+}
+
+void HostLobby::close() {
+  for (const auto& [id, m] : members_) endpoint_.close(m.conn, CloseReason::normal);
+  for (const Awaiting& a : awaiting_) endpoint_.close(a.conn, CloseReason::normal);
+  members_.clear();
+  by_conn_.clear();
+  awaiting_.clear();
+  phase_ = LobbyPhase::closed;
+}
+
+// ---- PeerLobby ----
+
+PeerLobby::PeerLobby(Endpoint& endpoint, ConnectionId host, Hello hello, PeerLimits limits, RulesetCheck ruleset_ok)
+    : endpoint_(endpoint),
+      host_(host),
+      hello_(std::move(hello)),
+      limits_(limits),
+      ruleset_ok_(std::move(ruleset_ok)) {}
+
+bool PeerLobby::send(MsgType t, const std::vector<std::byte>& body) {
+  if (endpoint_.sendReliable(host_, type(t), body, true)) return true;
+  endpoint_.close(host_, CloseReason::timeout);
+  phase_ = LobbyPhase::closed;
+  close_reason_ = CloseReason::timeout;
+  return false;
+}
+
+void PeerLobby::tick(std::uint64_t now_us) {
+  now_us_ = now_us;
+  if (close_at_) {
+    Connection* c = endpoint_.connection(host_);
+    if (!c || c->link().closed() || c->link().reliableInFlight() == 0 || now_us >= *close_at_) {
+      endpoint_.close(host_, CloseReason::normal);
+      close_at_.reset();
+    }
+    (void)endpoint_.poll(now_us);
+    return;
+  }
+  pump(now_us);
+  if (!hello_sent_ && phase_ == LobbyPhase::joining && endpoint_.connection(host_) != nullptr) {
+    hello_sent_ = true;
+    auto body = encodeHello(hello_);
+    if (hello_.room_password) wipeString(*hello_.room_password);
+    (void)send(MsgType::hello, body);
+    crypto::wipe(body.data(), body.size());
+    pump(now_us);
+  }
+}
+
+void PeerLobby::pump(std::uint64_t now_us) {
+  for (auto& e : endpoint_.poll(now_us)) {
+    if (phase_ == LobbyPhase::started) {
+      if (leftover_.size() < HostLobby::kMaxLeftover) leftover_.push_back(std::move(e));
+    } else if (phase_ != LobbyPhase::closed) {
+      handle(e);
+    }
+  }
+}
+
+void PeerLobby::handle(const EndpointEvent& e) {
+  if (const auto* f = std::get_if<EvConnectFailed>(&e)) {
+    if (f->id == host_) {
+      phase_ = LobbyPhase::closed;
+      connect_failed_ = f->reason;
+    }
+    return;
+  }
+  if (const auto* m = std::get_if<EvMessage>(&e)) {
+    if (m->id == host_) onMessage(m->message);
+    return;
+  }
+  if (const auto* c = std::get_if<EvClosed>(&e)) {
+    if (c->id != host_ || phase_ == LobbyPhase::started) return;
+    if (phase_ != LobbyPhase::closed) close_reason_ = c->reason;
+    phase_ = LobbyPhase::closed;
+  }
+}
+
+void PeerLobby::malformed() {
+  endpoint_.close(host_, CloseReason::malformed);
+  close_reason_ = CloseReason::malformed;
+  phase_ = LobbyPhase::closed;
+}
+
+void PeerLobby::refuseHost(StartField field) {
+  refused_host_ = field;
+  close_reason_ = CloseReason::normal;
+  phase_ = LobbyPhase::closed;
+  // And leave (§3.2.4), once the host has it.
+  if (endpoint_.sendReliable(host_, type(MsgType::host_refused),
+                             encodeHostRefused(HostRefused{RefuseReason::host_values, field}), true)) {
+    close_at_ = now_us_ + HostLobby::kCloseLingerUs;
+  } else {
+    endpoint_.close(host_, CloseReason::normal);
+  }
+}
+
+void PeerLobby::onMessage(const DeliveredMessage& m) {
+  if (phase_ == LobbyPhase::closed || phase_ == LobbyPhase::started) return;
+  const auto t = static_cast<MsgType>(m.type);
+  if (t == MsgType::refuse) {
+    auto r = decodeRefuse(m.body);
+    if (!r) return malformed();
+    refused_ = std::move(*r);
+    phase_ = LobbyPhase::closed;
+    return;
+  }
+  if (t == MsgType::kicked) {
+    const auto k = decodeKicked(m.body);
+    if (!k || phase_ == LobbyPhase::joining) return malformed();
+    kicked_ = *k;
+    phase_ = LobbyPhase::closed;
+    return;
+  }
+  if (phase_ == LobbyPhase::joining) {
+    // Welcome comes first.
+    const auto id = t == MsgType::welcome ? decodeWelcome(m.body) : std::nullopt;
+    if (!id) return malformed();
+    self_ = *id;
+    phase_ = LobbyPhase::lobby;
+    return;
+  }
+  switch (t) {
+    case MsgType::ruleset_offer: {
+      const auto bytes = decodeRulesetOffer(m.body);
+      if (!bytes || phase_ != LobbyPhase::lobby) return malformed();
+      // A ruleset this peer cannot decode is a host value it will not take (§3.2.4).
+      if (ruleset_ok_ && !ruleset_ok_(*bytes)) return refuseHost(StartField::ruleset);
+      offer_.assign(bytes->begin(), bytes->end());
+      offer_hash_ = hashOf(offer_);
+      return;
+    }
+    case MsgType::lobby_state: {
+      auto s = decodeLobbyState(m.body);
+      if (!s) return malformed();
+      if (phase_ == LobbyPhase::starting) {
+        // A peer left between StartSession and Go: the host is back in the lobby (pending ruling,
+        // question 10). The start is off and readiness starts over.
+        start_.reset();
+        media_.reset();
+        media_wanted_ = false;
+        phase_ = LobbyPhase::lobby;
+      }
+      state_ = std::move(*s);
+      return;
+    }
+    case MsgType::start_session: {
+      auto s = decodeStartSession(m.body);
+      if (!s || phase_ != LobbyPhase::lobby) return malformed();
+      if (const auto bad = checkStartSession(*s, limits_, offer_hash_, *self_)) return refuseHost(*bad);
+      start_ = std::move(*s);
+      phase_ = LobbyPhase::starting;
+      media_wanted_ = start_->save_media_mode == static_cast<std::uint8_t>(SaveMediaMode::host_image);
+      if (!media_wanted_) sendReady();
+      return;
+    }
+    case MsgType::go: {
+      const auto g = decodeGo(m.body);
+      // Go only after this peer sent Ready, which needs its media.
+      if (!g || phase_ != LobbyPhase::starting || (media_wanted_ && !media_)) return malformed();
+      StartedSession s;
+      s.seats = *toSeatTable(start_->seats);
+      s.peers[lockstep::kHostPeer] = host_;
+      s.seed = start_->seed;
+      s.input_delay = start_->input_delay;
+      s.ruleset = offer_;
+      s.save_media = media_;
+      started_ = std::move(s);
+      phase_ = LobbyPhase::started;
+      return;
+    }
+    default:
+      if (m.critical) return malformed();  // a second Welcome, or anything else out of place
+      return;
+  }
+}
+
+void PeerLobby::sendReady() {
+  Ready r;
+  r.ruleset_hash = offer_hash_.value_or(Sha256{});
+  r.save_media_hash = media_ ? hashOf(*media_) : Sha256{};
+  (void)send(MsgType::ready, encodeReady(r));
+}
+
+bool PeerLobby::provideSaveMedia(std::vector<std::byte> image) {
+  if (!waitingForMedia()) return false;
+  // What the transfer will check before and after the body: the declared size and the cap. The
+  // SHA-256 is compared by the host from Ready, so a wrong image is refused there.
+  if (image.size() != start_->save_media_size || image.size() > limits_.save_media_cap) return false;
+  media_ = std::move(image);
+  sendReady();
+  return true;
+}
+
+bool PeerLobby::setReady(bool ready) {
+  if (phase_ != LobbyPhase::lobby || !offer_hash_) return false;
+  return send(MsgType::set_ready, encodeSetReady(SetReady{ready, *offer_hash_}));
+}
+
+bool PeerLobby::claimSeats(std::uint8_t count) {
+  if (phase_ != LobbyPhase::lobby || count < 1 || count > kMaxPlayers) return false;
+  return send(MsgType::claim_seats, encodeClaimSeats(count));
+}
+
+void PeerLobby::leave() {
+  if (phase_ == LobbyPhase::closed) return;
+  endpoint_.close(host_, CloseReason::normal);
+  close_reason_ = CloseReason::normal;
+  phase_ = LobbyPhase::closed;
+}
+
+}  // namespace mpt::net::lobby

@@ -62,6 +62,17 @@ target_include_directories(mpt_net_lockstep PUBLIC include)
 target_link_libraries(mpt_net_lockstep PUBLIC mpt::net_transport mpt::core)
 mpt_set_warnings(mpt_net_lockstep)
 
+# mpt_net_lobby  the handshake and lobby messages and the host's join checks (ADR 0015 §3.1-3.2,
+#                P2-34).
+add_library(mpt_net_lobby
+  src/lobby/lobby.cpp
+  src/lobby/messages.cpp
+)
+add_library(mpt::net_lobby ALIAS mpt_net_lobby)
+target_include_directories(mpt_net_lobby PUBLIC include)
+target_link_libraries(mpt_net_lobby PUBLIC mpt::net_lockstep mpt::core)
+mpt_set_warnings(mpt_net_lobby)
+
 if(MPT_BUILD_TESTS)
   find_package(doctest CONFIG REQUIRED)
   enable_testing()
@@ -116,13 +127,26 @@ if(MPT_BUILD_TESTS)
   add_test(NAME net_lockstep COMMAND mpt_net_lockstep_tests --test-case-exclude=net_sim_fake*)
   add_test(NAME net_sim_fake_lockstep COMMAND mpt_net_lockstep_tests --test-case=net_sim_fake*)
 
+  add_executable(mpt_net_lobby_tests
+    tests/main.cpp
+    tests/test_lobby_messages.cpp
+    tests/test_lobby.cpp
+    tests/test_lobby_session.cpp
+  )
+  # FakeRuntime is qa's test runtime (tests/support), used read-only.
+  target_include_directories(mpt_net_lobby_tests PRIVATE ${PROJECT_SOURCE_DIR}/tests/support)
+  target_link_libraries(mpt_net_lobby_tests PRIVATE mpt::net_lobby mpt::net_sim doctest::doctest)
+  mpt_set_warnings(mpt_net_lobby_tests)
+  add_test(NAME net_lobby COMMAND mpt_net_lobby_tests --test-case-exclude=net_sim_fake*)
+  add_test(NAME net_sim_fake_lobby COMMAND mpt_net_lobby_tests --test-case=net_sim_fake*)
+
   # The wire fuzz target replayed over seeded mutations: runs everywhere as a plain test. qa
   # runs the libFuzzer build in CI (P2-73).
   add_executable(mpt_net_fuzz_replay
     fuzz/fuzz_wire.cpp
     fuzz/replay_main.cpp
   )
-  target_link_libraries(mpt_net_fuzz_replay PRIVATE mpt::net_lockstep mpt::net_sim)
+  target_link_libraries(mpt_net_fuzz_replay PRIVATE mpt::net_lobby mpt::net_sim)
   mpt_set_warnings(mpt_net_fuzz_replay)
   # fuzz/regressions holds inputs that once failed a check, replayed before the mutations.
   add_test(NAME net_fuzz_wire_replay COMMAND mpt_net_fuzz_replay ${CMAKE_CURRENT_SOURCE_DIR}/fuzz/regressions)
@@ -135,7 +159,7 @@ endif()
 option(MPT_NET_LIBFUZZER "Build the netplay wire parser as a libFuzzer target (clang)" OFF)
 if(MPT_NET_LIBFUZZER)
   add_executable(mpt_net_fuzz_wire fuzz/fuzz_wire.cpp)
-  target_link_libraries(mpt_net_fuzz_wire PRIVATE mpt::net_lockstep)
+  target_link_libraries(mpt_net_fuzz_wire PRIVATE mpt::net_lobby)
   target_compile_options(mpt_net_fuzz_wire PRIVATE -fsanitize=fuzzer,address,undefined)
   target_link_options(mpt_net_fuzz_wire PRIVATE -fsanitize=fuzzer,address,undefined)
   mpt_set_warnings(mpt_net_fuzz_wire)

@@ -1,0 +1,227 @@
+#pragma once
+
+// The lobby over an Endpoint (ADR 0015 §3.1-3.2 and its P2-34 amendment): the host's join checks,
+// seats, the ruleset offer, readiness, kick and ban, and the start (StartSession, Ready, Go). It
+// ends where lockstep begins: after Go, started() gives the seat table, the peers' connections,
+// the seed and the input delay for HostDriver and PeerDriver.
+//
+// Save media: the host's image crosses as a bulk transfer (ADR 0014 rule 10's TransferBegin and
+// TransferChunk with kind = save_media), which lands with P2-35. Until then that is a seam: the
+// peer is handed the bytes with PeerLobby::provideSaveMedia and checks them like the transfer will.
+
+#include <cstddef>
+#include <cstdint>
+#include <deque>
+#include <functional>
+#include <map>
+#include <optional>
+#include <set>
+#include <span>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "mpt/net/endpoint.h"
+#include "mpt/net/lobby/messages.h"
+#include "mpt/net/lockstep/core.h"
+
+namespace mpt::net::lobby {
+
+enum class LobbyPhase : std::uint8_t {
+  joining,   // peer: Hello sent, no Welcome yet
+  lobby,     // seats, offers and readiness change
+  starting,  // StartSession sent; waiting for every Ready (host) or for media and Go (peer)
+  started,   // Go sent or received: hand over to lockstep
+  closed,    // refused, kicked, left or the host went away
+};
+
+// What the lobby hands to lockstep (lockstep::HostDriver / PeerDriver).
+struct StartedSession {
+  lockstep::SeatTable seats{};
+  std::map<lockstep::PeerId, ConnectionId> peers;  // host side: every peer's connection
+  std::uint64_t seed = 0;
+  std::uint8_t input_delay = 0;
+  std::vector<std::byte> ruleset;  // canonical bytes (ADR 0016)
+  std::optional<std::vector<std::byte>> save_media;  // the image, or nullopt for blank media
+};
+
+// Converts the wire seat table; nullopt unless it is valid.
+std::optional<lockstep::SeatTable> toSeatTable(std::span<const SeatEntry> seats);
+
+class HostLobby {
+ public:
+  static constexpr std::uint64_t kHelloTimeoutUs = 5'000'000;
+  static constexpr std::size_t kMaxAwaitingHello = 8;
+  static constexpr std::size_t kMaxBans = 256;
+  static constexpr std::uint64_t kLobbyRefreshUs = 2'000'000;  // pings in LobbyState
+  // A Refuse or Kicked is acknowledged before the connection closes, for at most this long: a
+  // Close sent at once would overtake it (ReliableLink::close sends only the Close).
+  static constexpr std::uint64_t kCloseLingerUs = 2'000'000;
+  // After Go the lobby still polls when ticked (so Go and Close go out) and keeps what arrives for
+  // the driver, up to this many events. The driver should take over at once.
+  static constexpr std::size_t kMaxLeftover = 4096;
+
+  struct Config {
+    HostIdentity identity;
+    std::optional<std::string> password;  // 1-64 bytes, NFC
+    bool ever_listed = false;             // the room was listed publicly: blank media only (R15-21)
+    std::uint8_t host_seats = 1;          // seats 0..n-1 are the host's
+    std::uint8_t input_delay = 2;
+    std::uint64_t seed = 0;
+    std::vector<std::byte> ruleset;  // the first offer's canonical bytes
+  };
+
+  HostLobby(Endpoint& endpoint, Config config);
+
+  void tick(std::uint64_t now_us);
+
+  // Host actions. Each returns false and changes nothing when it does not apply.
+  bool setRuleset(std::span<const std::byte> canonical);  // a new offer: clears every ready
+  bool setSaveMedia(std::optional<std::vector<std::byte>> image);  // host_image if !ever_listed
+  bool setSeat(std::size_t index, SeatWire kind);  // empty or cpu, for a seat no peer holds
+  bool setInputDelay(std::uint8_t delay);           // 2-15
+  bool kick(PeerId peer, bool ban);
+  bool start();  // every peer lobby-ready: sends StartSession
+  void close();  // the host leaves the lobby: the room closes
+
+  LobbyPhase phase() const { return phase_; }
+  const std::vector<SeatEntry>& seats() const { return seats_; }
+  std::vector<PeerId> peers() const;
+  bool isReady(PeerId peer) const;
+  std::size_t awaitingHello() const { return awaiting_.size(); }
+  const Sha256& offerHash() const { return offer_hash_; }
+  // Refusals sent, for tests and the host's log.
+  const std::vector<Refuse>& refusals() const { return refusals_; }
+  // Peers that refused a StartSession value (HostRefused), by field.
+  const std::vector<StartField>& peerRefusals() const { return peer_refusals_; }
+  const std::optional<StartedSession>& started() const { return started_; }
+  // Events polled after Go: hand each to HostDriver::deliver, then tick the driver, not the lobby.
+  std::vector<EndpointEvent> takeLeftover() { return std::exchange(leftover_, {}); }
+
+ private:
+  struct Awaiting {
+    ConnectionId conn = 0;
+    std::uint64_t since_us = 0;
+  };
+  struct Member {
+    ConnectionId conn = 0;
+    bool ready = false;
+    std::optional<Ready> loaded;  // starting: its Ready
+  };
+  struct Ban {
+    PeerTag tag{};
+    NetAddress source{};
+  };
+
+  void pump(std::uint64_t now_us);
+  void handle(const EndpointEvent& e, std::uint64_t now_us);
+  void onMessage(ConnectionId conn, const DeliveredMessage& m);
+  void onHello(ConnectionId conn, std::span<const std::byte> body);
+  void onMemberMessage(PeerId peer, const DeliveredMessage& m);
+  void onClaimSeats(PeerId peer, std::uint8_t count);
+  void onReady(PeerId peer, const Ready& r);
+  void refuseAndClose(ConnectionId conn, Refuse r);
+  void closeAfterSend(ConnectionId conn);
+  void finishClosing(std::uint64_t now_us);
+  void fault(ConnectionId conn, CloseReason why);
+  void dropMember(PeerId peer);
+  void clearReady(const std::set<PeerId>& peers);
+  void clearAllReady();
+  void sendOffer(ConnectionId conn);
+  void broadcastState();
+  bool send(ConnectionId conn, MsgType t, const std::vector<std::byte>& body);
+  std::uint8_t seatCount(PeerId peer) const;
+  bool hasEmptySeat() const;
+  bool banned(const PeerTag& tag, const NetAddress& from) const;
+  Sha256 mediaHash() const;
+  void abortStart();
+
+  Endpoint& endpoint_;
+  Config config_;
+  LobbyPhase phase_ = LobbyPhase::lobby;
+  std::vector<SeatEntry> seats_;
+  std::deque<Awaiting> awaiting_;
+  std::map<PeerId, Member> members_;
+  std::map<ConnectionId, PeerId> by_conn_;
+  std::map<ConnectionId, PeerTag> tags_;
+  std::uint32_t next_peer_id_ = 1;
+  std::vector<std::byte> offer_;
+  Sha256 offer_hash_{};
+  std::optional<std::vector<std::byte>> media_;
+  std::vector<Ban> bans_;
+  std::vector<Refuse> refusals_;
+  std::vector<StartField> peer_refusals_;
+  std::optional<StartSession> start_;
+  bool start_cancelled_ = false;  // a Ready may still cross the cancel
+  std::optional<StartedSession> started_;
+  std::uint64_t now_us_ = 0;
+  std::uint64_t last_refresh_us_ = 0;
+  std::vector<EndpointEvent> leftover_;
+  std::map<ConnectionId, std::uint64_t> closing_;  // connection -> close deadline
+};
+
+class PeerLobby {
+ public:
+  // Decodes canonical ruleset bytes (rules/ until P2-03 moves the codec to core): false if this
+  // peer cannot take them. Injected, so net does not depend on rules/.
+  using RulesetCheck = std::function<bool(std::span<const std::byte> canonical)>;
+
+  PeerLobby(Endpoint& endpoint, ConnectionId host, Hello hello, PeerLimits limits, RulesetCheck ruleset_ok);
+
+  void tick(std::uint64_t now_us);
+
+  bool setReady(bool ready);           // for the latest offer
+  bool claimSeats(std::uint8_t count);  // 1-4 in all
+  // Seam for the save-media transfer (P2-35): the image's bytes as they arrived.
+  bool provideSaveMedia(std::vector<std::byte> image);
+  void leave();
+
+  LobbyPhase phase() const { return phase_; }
+  std::optional<PeerId> self() const { return self_; }
+  const std::optional<Refuse>& refused() const { return refused_; }        // the host's Refuse
+  const std::optional<KickReason>& kicked() const { return kicked_; }
+  const std::optional<StartField>& refusedHost() const { return refused_host_; }  // we refused
+  std::optional<CloseReason> closeReason() const { return close_reason_; }
+  std::optional<ConnectFailure> connectFailed() const { return connect_failed_; }
+  const std::optional<LobbyState>& lobbyState() const { return state_; }
+  const std::optional<Sha256>& offerHash() const { return offer_hash_; }
+  bool waitingForMedia() const { return phase_ == LobbyPhase::starting && media_wanted_ && !media_; }
+  const std::optional<StartedSession>& started() const { return started_; }
+  // Events polled after Go: hand each to PeerDriver::deliver, then tick the driver, not the lobby.
+  std::vector<EndpointEvent> takeLeftover() { return std::exchange(leftover_, {}); }
+
+ private:
+  void pump(std::uint64_t now_us);
+  void handle(const EndpointEvent& e);
+  void onMessage(const DeliveredMessage& m);
+  void refuseHost(StartField field);
+  void malformed();
+  void sendReady();
+  bool send(MsgType t, const std::vector<std::byte>& body);
+
+  Endpoint& endpoint_;
+  ConnectionId host_;
+  Hello hello_;
+  PeerLimits limits_;
+  RulesetCheck ruleset_ok_;
+  LobbyPhase phase_ = LobbyPhase::joining;
+  bool hello_sent_ = false;
+  std::optional<PeerId> self_;
+  std::optional<Refuse> refused_;
+  std::optional<KickReason> kicked_;
+  std::optional<StartField> refused_host_;
+  std::optional<CloseReason> close_reason_;
+  std::optional<ConnectFailure> connect_failed_;
+  std::optional<LobbyState> state_;
+  std::vector<std::byte> offer_;
+  std::optional<Sha256> offer_hash_;
+  std::optional<StartSession> start_;
+  bool media_wanted_ = false;
+  std::optional<std::vector<std::byte>> media_;
+  std::optional<StartedSession> started_;
+  std::vector<EndpointEvent> leftover_;
+  std::optional<std::uint64_t> close_at_;  // HostRefused: close once it is acknowledged
+  std::uint64_t now_us_ = 0;
+};
+
+}  // namespace mpt::net::lobby
