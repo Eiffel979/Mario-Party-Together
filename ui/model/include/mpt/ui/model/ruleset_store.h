@@ -49,7 +49,8 @@ class RulesetStore final : public RulesetChoice {
   // write_file_atomic, which keeps this model free of the shell and SDL).
   using Writer = std::function<Result(const std::filesystem::path&, std::string_view)>;
 
-  RulesetStore(std::filesystem::path folder, std::vector<rules::TitleRules> titles, std::vector<rules::Preset> presets,
+  // `choice_file` keeps the choice for the next room; it is not in `folder`.
+  RulesetStore(std::filesystem::path folder, std::filesystem::path choice_file, std::vector<rules::TitleRules> titles, std::vector<rules::Preset> presets,
                Writer writer);
 
   // The titles in the player's library.
@@ -77,14 +78,19 @@ class RulesetStore final : public RulesetChoice {
 
   // Picks the ruleset for the next room. Fails with the reason unless it is ready.
   Result choose(std::string_view id);
-  void clear_choice() { chosen_.clear(); }
+  void clear_choice();
   std::optional<ChosenRuleset> chosen() const override;
+  std::string problem() const override;
+  // False when the choice counts only until the launcher closes: its file was not written.
+  bool choice_kept() const { return choice_kept_; }
 
  private:
   RulesetEntry make_entry(std::string id, bool builtin, std::filesystem::path file, rules::Ruleset ruleset) const;
   RulesetEntry read_entry(const std::filesystem::path& file) const;
   void judge(RulesetEntry& entry) const;
   void sort();
+  void load_choice();
+  void keep_choice();
   Result write(const std::filesystem::path& file, const rules::Ruleset& ruleset) const;
   std::filesystem::path free_file(std::string_view name) const;
 
@@ -94,7 +100,14 @@ class RulesetStore final : public RulesetChoice {
   Writer writer_;
   std::vector<TitleId> installed_;
   std::vector<RulesetEntry> entries_;
+  std::filesystem::path choice_file_;
   std::string chosen_;
+  std::string chosen_name_;  // to name it when it is gone
+  bool choice_kept_ = true;
+  bool choice_damaged_ = false;
 };
+
+// What to hand the operating system to open `folder` in its file manager.
+std::string folder_target(const std::filesystem::path& folder);
 
 }  // namespace mpt::ui

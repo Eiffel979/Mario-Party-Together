@@ -12,6 +12,7 @@
 #include <filesystem>
 #include <functional>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 #include <RmlUi/Core.h>
@@ -32,7 +33,11 @@ Rml::String plain_text(std::string_view text);
 
 class RulesetScreens {
  public:
-  RulesetScreens(LauncherFlow& flow, std::filesystem::path folder);
+  // Opens a folder (folder_target) in the system's file manager; false when it could not.
+  using FolderOpener = std::function<bool(const std::string&)>;
+
+  // Saved rulesets are in <user_dir>/rulesets/, the choice in <user_dir>/ruleset_choice.json.
+  RulesetScreens(LauncherFlow& flow, const std::filesystem::path& user_dir, FolderOpener open_folder);
 
   static bool owns(Screen screen);
   static const char* document_for(Screen screen);  // null for the launcher's own screens
@@ -52,11 +57,15 @@ class RulesetScreens {
   void on_erase();
   // A file dropped on the picker. False when the screen does not take files.
   bool on_file(const std::filesystem::path& file);
+  void on_window_focus();  // the player may have put files into the folder meanwhile
+  // The heading of the list part on screen, shown above the list (backend focus_rml.h).
+  void set_group(const Rml::String& group) { set("list_group", view_.group, group); }
 
  private:
   struct Card {
     Rml::String name, description, status, state;
-    bool chosen = false, first_own = false, first_builtin = false;
+    Rml::String heading;  // on the first card of a group
+    bool chosen = false;
     bool operator==(const Card&) const = default;
   };
   struct Row {
@@ -71,7 +80,7 @@ class RulesetScreens {
   struct View {
     std::vector<Card> cards;
     std::vector<Rml::String> new_titles;
-    Rml::String notice, message, error;
+    Rml::String notice, message, error, lost, group;
     Rml::String name, description, status, state, problem;
     std::vector<Rml::String> lines, problems, notes;
     bool builtin = false, readable = false, ready = false, chosen = false;
@@ -79,7 +88,7 @@ class RulesetScreens {
     std::vector<Rml::String> ed_general;
     std::vector<Row> ed_rows, pool_rows;
     bool ed_bad = false;
-    Rml::String pool_error;
+    Rml::String pool_error, pool_note;
     Rml::String text_title, text_value, text_count, text_error;
     std::vector<Rml::String> text_keys;
     Rml::String ask_title, ask_text;
@@ -102,15 +111,17 @@ class RulesetScreens {
   void rename_shown();
   void duplicate_shown();
   void delete_shown();
+  void open_folder();
 
   template <typename T>
-  void set(const char* name, T& field, T value) {
+  void set(const char* name, T& field, std::type_identity_t<T> value) {
     if (field == value) return;
     field = std::move(value);
     model_.DirtyVariable(name);
   }
 
   LauncherFlow& flow_;
+  FolderOpener open_folder_;
   RulesetStore store_;
   RulesetEditor editor_;
   TextEntry entry_;

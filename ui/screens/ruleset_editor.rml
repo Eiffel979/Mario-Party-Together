@@ -11,18 +11,22 @@
   <p class="row-warning" data-if="ed_note != ''">{{ed_note}}</p>
   <p class="error" data-if="rs_error != ''">{{rs_error}}</p>
 
-  <div class="list rows">
-    <div class="row" data-for="r, i : ed_rows" data-attr-row="i" data-class-section="r.section" data-class-off="r.disabled" data-class-set="r.set" data-event-click="ed_activate(i)" autofocus="">
-      <div class="line">
-        <span class="label">{{r.label}}</span>
-        <span class="step" data-if="r.adjustable" data-event-click="ed_adjust(i, -1)">-</span>
-        <span class="value" data-if="!r.section">{{r.value}}</span>
-        <span class="step" data-if="r.adjustable" data-event-click="ed_adjust(i, 1)">+</span>
+  <div class="group-bar">{{list_group}}</div>
+  <div class="list rows snap">
+    <div data-for="r, i : ed_rows">
+      <div class="row" data-attr-row="i" data-class-section="r.section" data-class-first="r.section &amp;&amp; i == 0" data-attr-group="r.label" data-class-off="r.disabled" data-class-set="r.set" data-class-adjustable="r.adjustable" data-event-click="ed_activate(i)" autofocus="">
+        <div class="line">
+          <span class="label">{{r.label}}</span>
+          <span class="step" data-if="r.adjustable" data-event-click="ed_adjust(i, -1)">-</span>
+          <span class="value" data-if="!r.section">{{r.value}}</span>
+          <span class="step" data-if="r.adjustable" data-event-click="ed_adjust(i, 1)">+</span>
+        </div>
+        <p class="row-hint" data-if="r.hint != ''">{{r.hint}}</p>
+        <p class="row-error" data-if="r.error != ''">Problem: {{r.error}}</p>
+        <p class="row-warning" data-if="r.warning != ''">Note: {{r.warning}}</p>
       </div>
-      <p class="row-hint" data-if="r.hint != ''">{{r.hint}}</p>
-      <p class="row-error" data-if="r.error != ''">Problem: {{r.error}}</p>
-      <p class="row-warning" data-if="r.warning != ''">Note: {{r.warning}}</p>
     </div>
+    <div class="tail"></div>
   </div>
 
   <div class="actions">

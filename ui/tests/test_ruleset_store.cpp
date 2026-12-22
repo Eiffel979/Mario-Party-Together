@@ -25,15 +25,17 @@ using State = RulesetEntry::State;
 namespace {
 
 struct Folder {
-  fs::path dir = fs::temp_directory_path() / "mpt_ui_ruleset_store_tests";
+  fs::path base = fs::temp_directory_path() / "mpt_ui_ruleset_store_tests";
+  fs::path dir = base / "rulesets";
+  fs::path choice = base / "choice.json";
   bool fail_writes = false;
   Folder() {
-    fs::remove_all(dir);
+    fs::remove_all(base);
     fs::create_directories(dir);
   }
   ~Folder() {
     std::error_code ec;
-    fs::remove_all(dir, ec);
+    fs::remove_all(base, ec);
   }
   void put(const std::string& name, const std::string& text) const { std::ofstream(dir / name, std::ios::binary) << text; }
   std::string get(const fs::path& file) const {
@@ -44,7 +46,7 @@ struct Folder {
   RulesetStore store(std::vector<std::string> unsupported = {}) {
     const std::vector<rules::Preset> presets = {{"plain", parsed(file_text("Plain"))},
                                                 {"dear", parsed(file_text("Dear Stars", R"(,"stars":{"cost":30})"))}};
-    RulesetStore s(dir, {made_up_title("mp5", "turns", unsupported)}, presets, [this](const fs::path& file, std::string_view text) {
+    RulesetStore s(dir, choice, {made_up_title("mp5", "turns", unsupported)}, presets, [this](const fs::path& file, std::string_view text) {
       if (fail_writes) return Result::failure("made-up disk error");
       std::ofstream(file, std::ios::binary) << text;
       return Result::success();
@@ -259,6 +261,85 @@ TEST_CASE("the ruleset for a room follows the list") {
   REQUIRE(s.create(parsed(file_text("Mine")), id).ok());  // the same file name again
   CHECK_FALSE(room.chosen());
   CHECK_FALSE(s.choose("file:gone.json").ok());
+}
+
+TEST_CASE("the choice for the next room is kept across restarts") {
+  Folder f;
+  std::string id;
+  {
+    RulesetStore s = f.store();
+    CHECK(s.problem().empty());
+    REQUIRE(s.create(parsed(file_text("Mine")), id).ok());
+    REQUIRE(s.choose(id).ok());
+    CHECK(s.choice_kept());
+    REQUIRE(s.rename(id, "Mine too").ok());
+  }
+  {
+    const RulesetStore s = f.store();
+    REQUIRE(s.chosen());
+    CHECK(s.chosen()->ruleset.name == "Mine too");
+    CHECK(s.problem().empty());
+    CHECK(f.count() == 1);  // the choice is not among the rulesets
+  }
+  // Every way to lose it: nothing is chosen, and the reason names the ruleset.
+  const std::string lost = "\"Mine too\" was chosen for your next room, but ";
+  f.put("mine.json", file_text("Mine too", R"(,"stars":{"cost":1})"));
+  CHECK_FALSE(f.store().chosen());
+  CHECK(f.store().problem() == lost + "it now has problems to fix. No ruleset is chosen.");
+  f.put("mine.json", "{");
+  CHECK_FALSE(f.store().chosen());
+  CHECK(f.store().problem() == lost + "its file can't be read any more. No ruleset is chosen.");
+  fs::remove(f.dir / "mine.json");
+  CHECK_FALSE(f.store().chosen());
+  CHECK(f.store().problem() == lost + "its file is gone. No ruleset is chosen.");
+
+  RulesetStore s = f.store();
+  REQUIRE(s.create(parsed(file_text("Mine")), id).ok());  // the same file name, another ruleset
+  CHECK_FALSE(s.chosen());
+  CHECK(s.problem().empty());
+  REQUIRE(s.choose("preset:dear").ok());
+  CHECK(f.store().chosen()->id == "preset:dear");
+  s.set_installed({});
+  CHECK(s.problem() == "\"Dear Stars\" was chosen for your next room, but it needs a game that is not in your library. No ruleset is chosen.");
+  s.set_installed({TitleId::mp5});
+  REQUIRE(s.choose(id).ok());
+  REQUIRE(s.remove(id).ok());
+  CHECK_FALSE(f.store().chosen());
+  CHECK(f.store().problem().empty());  // the player deleted it on purpose
+}
+
+TEST_CASE("a choice file that is damaged, or can't be written") {
+  Folder f;
+  for (const std::string& text : {std::string("{"), std::string("[]"), std::string(100000, '['), std::string(R"({"format":"mpt.ruleset_choice","id":5})"),
+                                  std::string(R"({"format":"other","id":"preset:plain"})")}) {
+    std::ofstream(f.choice, std::ios::binary) << text;
+    RulesetStore s = f.store();
+    CHECK_FALSE(s.chosen());
+    CHECK(s.problem() == "The ruleset chosen for your next room could not be read back. No ruleset is chosen.");
+    REQUIRE(s.choose("preset:plain").ok());
+    CHECK(s.problem().empty());
+  }
+  // An ID is only compared with the list: a path in it leads nowhere.
+  std::ofstream(f.choice, std::ios::binary) << R"({"format":"mpt.ruleset_choice","id":"file:../choice.json","name":"X"})";
+  CHECK_FALSE(f.store().chosen());
+
+  fs::remove(f.choice);
+  RulesetStore s = f.store();
+  f.fail_writes = true;
+  REQUIRE(s.choose("preset:plain").ok());  // still good for this session
+  CHECK(s.chosen());
+  CHECK_FALSE(s.choice_kept());
+  CHECK_FALSE(f.store().chosen());
+}
+
+TEST_CASE("the target for the file manager is the folder itself") {
+  const std::string target = folder_target(fs::temp_directory_path() / "a b%" / "rulesets");
+#ifdef _WIN32
+  CHECK(target.ends_with("\\a b%\\rulesets\\"));
+#else
+  CHECK(target.starts_with("file:///"));
+  CHECK(target.ends_with("/a%20b%25/rulesets/"));
+#endif
 }
 
 TEST_CASE("adding a shared file copies it under a free name, and refuses a bad one") {

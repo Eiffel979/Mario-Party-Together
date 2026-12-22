@@ -18,10 +18,10 @@
       <div class="btn" data-if="rs_readable &amp;&amp; rs_builtin" data-event-click="rs_edit" autofocus="">Edit a copy</div>
       <div class="btn" data-if="rs_readable" data-event-click="rs_duplicate">Copy</div>
       <div class="btn" data-if="rs_readable &amp;&amp; !rs_builtin" data-event-click="rs_rename">Rename</div>
-      <div class="btn" data-if="!rs_builtin" data-event-click="rs_delete" autofocus="">Delete</div>
+      <div class="btn" data-if="!rs_builtin" data-event-click="rs_delete">Delete</div>
       <div class="btn" data-event-click="back" autofocus="">Back</div>
     </div>
-    <div class="side">
+    <div class="side" id="read">
       <div class="panel" data-if="!rs_readable">
         <p class="error">{{rs_problem}}</p>
       </div>
@@ -31,6 +31,7 @@
         <p class="row-error" data-for="l : rs_problems">Problem: {{l}}</p>
         <p class="row-warning" data-for="l : rs_notes">Note: {{l}}</p>
       </div>
+      <div class="tail"></div>
     </div>
   </div>
 

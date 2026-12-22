@@ -15,8 +15,9 @@
   </div>
 
   <p class="muted small">Select a controller to change its seat. Press any button on a new controller to join.</p>
-  <div class="list">
+  <div class="list snap">
     <div class="btn" data-for="d, i : devices" data-event-click="seat_cycle(i, 1)" autofocus="">{{d.name}}: {{d.port}}</div>
+    <div class="tail"></div>
   </div>
   <p class="muted small">{{seat_note}}</p>
 

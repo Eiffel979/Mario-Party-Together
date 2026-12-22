@@ -22,6 +22,7 @@
 #include "focus_rml.h"
 #include "mpt/input/sdl_input.h"
 #include "mpt/ui/launcher.h"
+#include "mpt/ui/model/ruleset_store.h"
 #include "overlay.h"
 #include "ui_host.h"
 
@@ -54,6 +55,8 @@ struct App {
   fs::path user_dir = fs::temp_directory_path() / "mpt_ui_ruleset_screens_tests";
   std::unique_ptr<shell::IOverlay> overlay;
   std::uint64_t tick = 0;
+  std::vector<std::string> opened;  // folders handed to the (replaced) file manager
+  bool can_open = true;
 
   explicit App(bool with_game = true, const std::vector<std::pair<std::string, std::string>>& files = {}) {
     // Screenshots use the real renderer, as a player sees it, on a window that stays hidden.
@@ -80,9 +83,24 @@ struct App {
     host.user_dir = user_dir;
     host.cache_dir = user_dir / "cache";
     host.status = [] { return shell::SessionStatus{}; };
-    overlay = ui::make_launcher(host, ui::LauncherOptions{fs::path(MPT_UI_SOURCE_DIR)});
+    start(host);
+    launch = host;
+  }
+  shell::UiHost launch;
+  void start(const shell::UiHost& host) {
+    ui::LauncherOptions options;
+    options.asset_root = fs::path(MPT_UI_SOURCE_DIR);
+    options.open_folder = [this](const std::string& target) {
+      opened.push_back(target);
+      return can_open;
+    };
+    overlay = ui::make_launcher(host, options);
     REQUIRE(overlay);
     frames(3);
+  }
+  void restart() {
+    overlay.reset();
+    start(launch);
   }
   ~App() {
     overlay.reset();
@@ -225,6 +243,38 @@ struct App {
     }
   }
 
+  // What a list looks like at its top after a step: it starts with a whole row, and the
+  // heading of the focused row's group can be read, in the list or above it.
+  void check_list_edge() const {
+    Rml::Element* list = focus() ? focus()->Closest(".snap") : nullptr;
+    if (!list) return;
+    INFO(title() << ": " << focused());
+    const float top = list->GetAbsoluteTop();
+    const float bottom = top + list->GetClientHeight();
+    CHECK(focus()->GetAbsoluteTop() >= top - 0.6f);
+    CHECK(focus()->GetAbsoluteTop() + focus()->GetBox().GetSize(Rml::BoxArea::Border).y <= bottom + 0.6f);
+    Rml::ElementList items;
+    list->QuerySelectorAll(items, ".row, .btn, .section");
+    std::string group;
+    bool group_seen = false;
+    for (Rml::Element* item : items) {
+      const float from = item->GetAbsoluteTop();
+      const float to = from + item->GetBox().GetSize(Rml::BoxArea::Border).y;
+      if (item->IsVisible()) CHECK_FALSE((from < top - 0.6f && to > top + 0.6f));  // cut at the top
+      if (item->IsClassSet("section")) {
+        group = item->GetAttribute<Rml::String>("group", "");
+        group_seen = item->IsVisible() && from >= top - 0.6f;
+      }
+      if (item == focus()) break;
+    }
+    if (group.empty() || group_seen) return;
+    Rml::Element* bar = doc()->QuerySelector(".group-bar");
+    REQUIRE(bar);
+    std::string above;
+    gather(bar, above);
+    CHECK(above.find(group) != std::string::npos);
+  }
+
   void shot(const std::string& name) {
     const char* folder = SDL_getenv("MPT_UI_SHOTS");
     if (!folder) return;
@@ -255,6 +305,7 @@ TEST_CASE("rulesets by gamepad alone: copy a preset, edit it, name it, use it fo
   app.confirm();
   REQUIRE(app.title() == "Ruleset");
   CHECK(app.shows("10 turns"));
+  CHECK(app.shows("A short party"));
   CHECK_FALSE(app.shows("Rename"));  // a preset is read-only
   CHECK_FALSE(app.shows("Delete"));
   app.check_all_reachable();
@@ -264,6 +315,7 @@ TEST_CASE("rulesets by gamepad alone: copy a preset, edit it, name it, use it fo
   INFO(app.focused());
   REQUIRE(app.title() == "Edit ruleset");
   CHECK(app.shows("Quick Spin 2"));
+  CHECK_FALSE(app.shows("A short party"));  // that describes the preset
   CHECK(app.shows("Mario Party 4 does not apply custom rules yet."));
   app.check_all_reachable();
 
@@ -279,13 +331,22 @@ TEST_CASE("rulesets by gamepad alone: copy a preset, edit it, name it, use it fo
   app.pad(SDL_GAMEPAD_BUTTON_DPAD_LEFT);
   CHECK(app.on("29 coins"));
 
-  // The rows an option cannot be set on are readable, and do nothing.
+  // Options that can't be set are folded away at the end. Their rows are readable, and do nothing.
+  CHECK_FALSE(app.shows("Stars to win"));
+  app.down_to("Show 8 options");
+  CHECK(app.shows("Not available in Mario Party 4"));
+  app.shot("16-unavailable-folded");
+  app.confirm();
+  CHECK(app.on("Hide these options"));
   app.down_to("Stars to win");
   const std::string before = app.focused();
   app.shot("04-unsupported-option");
   app.confirm();
   app.pad(SDL_GAMEPAD_BUTTON_DPAD_RIGHT);
   CHECK(app.focused() == before);
+  app.up_to("Hide these options");
+  app.confirm();
+  CHECK_FALSE(app.shows("Stars to win"));
 
   // Unequal stars.
   app.up_to("Starting stars per player");
@@ -428,7 +489,8 @@ TEST_CASE("a draft from a file: messages at their fields, not for a room, and fi
   app.down_to("Minigame time limit");
   CHECK(app.on("Problem: Mario Party 4 can't do this:"));
   app.shot("11-validation-errors");
-  app.confirm();  // removes it
+  app.confirm();  // removes it: the focus goes on to the next option, not back to the top
+  CHECK(app.on("Starting coins"));
   app.up_to("Party length in turns");
   app.pad(SDL_GAMEPAD_BUTTON_DPAD_RIGHT);
   app.down_to("Starting coins per player");
@@ -463,6 +525,7 @@ TEST_CASE("a bad file is listed with its reason and can only be deleted") {
   CHECK_FALSE(app.shows("Edit"));
   CHECK_FALSE(app.shows("Copy"));
   CHECK(app.shows("Delete"));
+  CHECK(app.on("Back"));  // not on Delete
   app.check_all_reachable();
   app.shot("14-bad-file");
   app.pad(SDL_GAMEPAD_BUTTON_EAST);
@@ -523,6 +586,130 @@ TEST_CASE("a file dropped on the picker is added, and a bad one says why") {
   CHECK(app.shows("was not added. This is not a ruleset file, or it is damaged."));
 }
 
+TEST_CASE("copying a preset clears its description, copying the player's own keeps it") {
+  App app(true, {{"mine.json", file_text("Mine", R"(,"description":"My own words")")}});
+  app.open_picker();
+  app.open_ruleset("Quick Spin");
+  app.down_to("Copy");
+  app.confirm();
+  app.key(SDLK_RETURN);
+  REQUIRE(app.shows("Copied."));
+  CHECK_FALSE(app.shows("A short party"));
+  CHECK(app.saved("quick_spin_2.json").find("A short party") == std::string::npos);
+  app.pad(SDL_GAMEPAD_BUTTON_EAST);
+  app.go(SDL_GAMEPAD_BUTTON_DPAD_DOWN, "My own words");
+  app.confirm();
+  app.down_to("Copy");
+  app.confirm();
+  app.key(SDLK_RETURN);
+  REQUIRE(app.shows("Copied."));
+  CHECK(app.shows("My own words"));
+}
+
+TEST_CASE("the ruleset for the next room is remembered, and a lost one is explained") {
+  App app(true, {{"mine.json", file_text("Mine")}});
+  app.open_picker();
+  app.open_ruleset("Mine");
+  app.up_to("Use for my next room");
+  app.confirm();
+  app.restart();
+  app.open_picker();
+  CHECK(app.shows("Chosen for your next room"));
+  CHECK_FALSE(app.shows("No ruleset is chosen."));
+  fs::remove(app.rulesets() / "mine.json");
+  app.restart();
+  app.open_picker();
+  CHECK_FALSE(app.shows("Chosen for your next room"));
+  CHECK(app.shows("\"Mine\" was chosen for your next room, but its file is gone. No ruleset is chosen."));
+  app.check_all_reachable();
+  app.shot("17-choice-lost");
+}
+
+TEST_CASE("Open folder opens the rulesets folder and nothing else, and new files show on return") {
+  App app(true, {{"mine.json", file_text("C:/Windows")}});
+  app.open_picker();
+  app.go(SDL_GAMEPAD_BUTTON_DPAD_UP, "New for");
+  app.go(SDL_GAMEPAD_BUTTON_DPAD_RIGHT, "Open folder");
+  app.confirm();
+  REQUIRE(app.opened.size() == 1);
+  CHECK(app.opened[0] == ui::folder_target(app.rulesets()));
+  std::ofstream(app.rulesets() / "new.json", std::ios::binary) << file_text("Put there by hand");
+  SDL_Event e{};
+  e.type = SDL_EVENT_WINDOW_FOCUS_GAINED;
+  app.send(e);
+  CHECK(app.shows("Put there by hand"));
+  fs::remove_all(app.rulesets());
+  app.confirm();
+  CHECK(fs::is_directory(app.rulesets()));  // made when it is missing
+  app.can_open = false;
+  app.confirm();
+  CHECK(app.shows("The rulesets folder could not be opened."));
+}
+
+TEST_CASE("lists start with a whole row under the heading of its group, down and up") {
+  App app(true, {{"a.json", file_text("Aa")}, {"b.json", file_text("Bb")}, {"c.json", file_text("Cc")}, {"tags.json", file_text("Dd",
+      R"(,"boards":{"selection":"random","pool":["mp4.board.nowhere"]},"minigames":{"exclude":{"types":["battle"]}})")}});
+  const auto walk = [&](const std::string& last) {
+    app.check_list_edge();
+    for (int i = 0; i < 150 && !app.on(last); ++i) {
+      app.pad(SDL_GAMEPAD_BUTTON_DPAD_DOWN);
+      app.check_list_edge();
+    }
+    CHECK(app.on(last));
+    for (int i = 0; i < 150; ++i) {
+      const Rml::Element* was = app.focus();
+      app.pad(SDL_GAMEPAD_BUTTON_DPAD_UP);
+      app.check_list_edge();
+      if (app.focus() == was) break;
+    }
+  };
+  app.open_picker();
+  walk("Dd");
+  app.open_ruleset("Dd");
+  app.down_to("Edit");
+  app.confirm();
+  REQUIRE(app.title() == "Edit ruleset");
+  walk("Show ");
+  app.down_to("Show ");
+  app.confirm();
+  walk("Save");
+  app.down_to("Minigames");
+  app.confirm();
+  REQUIRE(app.title() == "Minigames");
+  CHECK(app.shows("Changing the pool replaces the rule"));
+  app.shot("18-rule-note");
+  walk("Done");
+  app.down_to("Every minigame");
+  app.confirm();
+  CHECK_FALSE(app.shows("Changing the pool replaces the rule"));
+}
+
+TEST_CASE("a long list of problems can be read with a controller") {
+  App app(true, {{"rough.json", file_text("Rough", R"(,"length":{"rounds":7},"stars":{"to_win":5},"minigame_time_limit_seconds":30,
+      "bonus_stars":{"enabled":true,"awards":["a","b"]},"spaces":{"exclude":["mp4.space.a"]},"cpu":{"difficulty":"hard"},"boards":{"selection":"random","pool":["mp4.board.a","mp4.board.b","mp4.board.c","mp4.board.d"]},
+      "handicaps":{"starting_coins":[0,5,10,20]},"items":{"exclude":["mp4.item.a"]},"minigames":{"exclude":{"types":["battle","duel"]}})")}});
+  app.open_picker();
+  app.open_ruleset("Rough");
+  app.check_all_reachable();
+  app.pad(SDL_GAMEPAD_BUTTON_DPAD_RIGHT);
+  REQUIRE(app.focus()->GetId() == "read");
+  for (int i = 0; i < 40; ++i) app.pad(SDL_GAMEPAD_BUTTON_DPAD_DOWN);
+  Rml::Element* box = app.focus();
+  Rml::ElementList lines;
+  box->QuerySelectorAll(lines, "p");
+  std::erase_if(lines, [](Rml::Element* p) { return !p->IsVisible(true); });
+  const auto top_of = [&](Rml::Element* p) { return p->GetAbsoluteTop() - box->GetAbsoluteTop(); };
+  CHECK(top_of(lines.front()) < 0.0f);
+  CHECK(top_of(lines.back()) + lines.back()->GetBox().GetSize(Rml::BoxArea::Border).y <= box->GetBox().GetSize(Rml::BoxArea::Border).y);
+  for (Rml::Element* p : lines)  // none is cut at the top
+    CHECK_FALSE((top_of(p) < 0.0f && top_of(p) + p->GetBox().GetSize(Rml::BoxArea::Border).y > 3.6f));
+  app.shot("19-long-problems");
+  for (int i = 0; i < 40; ++i) app.pad(SDL_GAMEPAD_BUTTON_DPAD_UP);
+  CHECK(box->GetScrollTop() == 0.0f);
+  app.pad(SDL_GAMEPAD_BUTTON_DPAD_LEFT);
+  CHECK_FALSE(app.focus()->GetId() == "read");
+}
+
 #ifdef _WIN32
 TEST_CASE("a write that fails keeps the old file and says so") {
   App app(true, {{"mine.json", file_text("Mine")}});
@@ -560,6 +747,8 @@ TEST_CASE("the mouse works too, and hands over to the controller") {
   Rml::ElementList steps;
   row->QuerySelectorAll(steps, ".step");
   REQUIRE(steps.size() == 2);
+  // Minus, value and plus are together.
+  CHECK(steps[1]->GetAbsoluteLeft() - steps[0]->GetAbsoluteLeft() < 260.0f);
   app.click(steps[1]);
   CHECK(app.on("Party length in turns"));  // the row, not the + inside it
   CHECK(app.on("15 turns"));

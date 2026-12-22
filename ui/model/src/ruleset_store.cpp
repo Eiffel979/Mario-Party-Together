@@ -7,6 +7,8 @@
 #include <system_error>
 #include <utility>
 
+#include <nlohmann/json.hpp>
+
 #include "mpt/rules/resolve.h"
 #include "mpt/ui/model/ruleset_text.h"
 #include "mpt/ui/model/text_entry.h"
@@ -68,10 +70,15 @@ bool is_json(const fs::path& file) { return lower(utf8(file.extension())) == ".j
 
 std::string RulesetEntry::name() const { return ruleset ? ruleset->name : utf8(file.filename()); }
 
-RulesetStore::RulesetStore(fs::path folder, std::vector<rules::TitleRules> titles, std::vector<rules::Preset> presets,
-                           Writer writer)
-    : folder_(std::move(folder)), titles_(std::move(titles)), presets_(std::move(presets)), writer_(std::move(writer)) {
+RulesetStore::RulesetStore(fs::path folder, fs::path choice_file, std::vector<rules::TitleRules> titles,
+                           std::vector<rules::Preset> presets, Writer writer)
+    : folder_(std::move(folder)),
+      titles_(std::move(titles)),
+      presets_(std::move(presets)),
+      writer_(std::move(writer)),
+      choice_file_(std::move(choice_file)) {
   reload();
+  load_choice();
 }
 
 void RulesetStore::set_installed(std::vector<TitleId> installed) {
@@ -210,6 +217,7 @@ Result RulesetStore::create(const rules::Ruleset& ruleset, std::string& id) {
   const fs::path file = free_file(named.name);
   if (Result written = write(file, named); !written) return written;
   id = "file:" + utf8(file.filename());
+  if (id == chosen_) clear_choice();  // that was another ruleset, whose file is gone
   entries_.push_back(make_entry(id, false, file, std::move(named)));
   sort();
   return Result::success();
@@ -225,6 +233,10 @@ Result RulesetStore::save(std::string_view id, const rules::Ruleset& ruleset) {
     if (std::string problem = name_problem(named.name, id); !problem.empty()) return Result::failure(std::move(problem));
   }
   if (Result written = write(e->file, named); !written) return written;
+  if (chosen_ == id && chosen_name_ != named.name) {
+    chosen_name_ = named.name;
+    keep_choice();
+  }
   entries_[static_cast<std::size_t>(e - entries_.data())] = make_entry(e->id, false, e->file, std::move(named));
   sort();
   return Result::success();
@@ -244,7 +256,7 @@ Result RulesetStore::remove(std::string_view id) {
   std::error_code ec;
   fs::remove(e->file, ec);
   if (ec) return Result::failure(in_quotes(e->name()) + " could not be deleted. Another program may be using the file.");
-  if (chosen_ == id) chosen_.clear();  // a later ruleset may get the same file name
+  if (chosen_ == id) clear_choice();  // a later ruleset may get the same file name
   entries_.erase(entries_.begin() + (e - entries_.data()));
   return Result::success();
 }
@@ -260,7 +272,12 @@ Result RulesetStore::choose(std::string_view id) {
   const RulesetEntry* e = find(id);
   if (!e) return Result::failure("This ruleset no longer exists.");
   switch (e->state) {
-    case State::ready: chosen_ = e->id; return Result::success();
+    case State::ready:
+      chosen_ = e->id;
+      chosen_name_ = e->name();
+      choice_damaged_ = false;
+      keep_choice();
+      return Result::success();
     case State::needs_game: return Result::failure(e->status + ".");
     case State::draft: return Result::failure("This ruleset is a draft. Fix its problems before using it in a room.");
     case State::unreadable: break;
@@ -272,6 +289,77 @@ std::optional<ChosenRuleset> RulesetStore::chosen() const {
   const RulesetEntry* e = find(chosen_);
   if (!e || e->state != State::ready) return std::nullopt;
   return ChosenRuleset{e->id, *e->ruleset};
+}
+
+std::string RulesetStore::problem() const {
+  if (choice_damaged_) return "The ruleset chosen for your next room could not be read back. No ruleset is chosen.";
+  if (chosen_.empty()) return {};
+  const RulesetEntry* e = find(chosen_);
+  if (e && e->state == State::ready) return {};
+  std::string why = "its file is gone";
+  if (!e && chosen_.starts_with("preset:")) why = "this version does not have it";
+  if (e && e->state == State::unreadable) why = "its file can't be read any more";
+  if (e && e->state == State::draft) why = "it now has problems to fix";
+  if (e && e->state == State::needs_game) why = "it needs a game that is not in your library";
+  return in_quotes(chosen_name_) + " was chosen for your next room, but " + why + ". No ruleset is chosen.";
+}
+
+// ---- The choice for the next room, kept in its own small file ------------------------
+
+void RulesetStore::load_choice() {
+  std::error_code ec;
+  if (!fs::exists(choice_file_, ec)) return;
+  choice_damaged_ = true;
+  const std::optional<std::string> text = read_file(choice_file_);
+  if (!text || text->size() > 4096) return;
+  const nlohmann::json j = nlohmann::json::parse(*text, nullptr, /*allow_exceptions=*/false);
+  if (!j.is_object()) return;
+  const auto field = [&](const char* key) {
+    const auto it = j.find(key);
+    return it != j.end() && it->is_string() ? it->get<std::string>() : std::string();
+  };
+  if (field("format") != "mpt.ruleset_choice" || field("id").empty()) return;
+  chosen_ = field("id");  // only ever compared with the IDs in the list, never used as a path
+  chosen_name_ = field("name");
+  choice_damaged_ = false;
+}
+
+void RulesetStore::keep_choice() {
+  const nlohmann::json j = {{"format", "mpt.ruleset_choice"}, {"version", 1}, {"id", chosen_}, {"name", chosen_name_}};
+  choice_kept_ = writer_(choice_file_, j.dump(2, ' ', false, nlohmann::json::error_handler_t::replace) + "\n").ok();
+}
+
+void RulesetStore::clear_choice() {
+  chosen_.clear();
+  chosen_name_.clear();
+  choice_damaged_ = false;
+  std::error_code ec;
+  fs::remove(choice_file_, ec);  // if it stays, the next start says that the ruleset is gone
+}
+
+std::string folder_target(const fs::path& folder) {
+  std::error_code ec;
+  fs::path full = fs::absolute(folder, ec);
+  if (ec) full = folder;
+#ifdef _WIN32
+  // Explorer takes a path as it is. The separator at the end makes it a folder and nothing else.
+  full.make_preferred();
+  return utf8(full) + "\\";
+#else
+  std::string url = "file://";
+  for (const char c : utf8(full)) {
+    const bool plain = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+                       std::string_view("/-_.~").find(c) != std::string_view::npos;
+    if (plain) {
+      url += c;
+      continue;
+    }
+    constexpr const char* kHex = "0123456789ABCDEF";
+    const auto byte = static_cast<unsigned char>(c);
+    url += {'%', kHex[byte >> 4], kHex[byte & 15]};
+  }
+  return url + "/";
+#endif
 }
 
 }  // namespace mpt::ui

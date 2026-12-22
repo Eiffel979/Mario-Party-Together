@@ -2,6 +2,7 @@
 
 #include <cstdio>
 #include <span>
+#include <system_error>
 #include <utility>
 
 #include "durable_file.h"
@@ -52,9 +53,10 @@ Rml::String plain_text(std::string_view text) {
   return out;
 }
 
-RulesetScreens::RulesetScreens(LauncherFlow& flow, std::filesystem::path folder)
+RulesetScreens::RulesetScreens(LauncherFlow& flow, const std::filesystem::path& user_dir, FolderOpener open_folder)
     : flow_(flow),
-      store_(std::move(folder), rules::builtin_title_rules(), rules::builtin_presets(), write_ruleset),
+      open_folder_(std::move(open_folder)),
+      store_(user_dir / "rulesets", user_dir / "ruleset_choice.json", rules::builtin_title_rules(), rules::builtin_presets(), write_ruleset),
       editor_(rules::builtin_title_rules()) {}
 
 const char* RulesetScreens::document_for(Screen screen) {
@@ -191,9 +193,10 @@ void RulesetScreens::duplicate_shown() {
   const RulesetEntry* e = shown();
   if (!e || !e->ruleset) return;
   clear_messages();
-  ask_text("Name the copy", store_.free_name(e->name()), kMaxRulesetName, [this, copy = *e->ruleset](const std::string& name) {
+  ask_text("Name the copy", store_.free_name(e->name()), kMaxRulesetName, [this, copy = *e->ruleset, builtin = e->builtin](const std::string& name) {
     rules::Ruleset named = copy;
     named.name = name;
+    if (builtin) named.description.clear();  // it describes the preset, not what the player makes of it
     std::string id;
     if (Result made = store_.create(named, id); !made) return made.error();
     show_detail(id, "Copied.");
@@ -277,6 +280,19 @@ bool RulesetScreens::on_file(const std::filesystem::path& file) {
   return true;
 }
 
+void RulesetScreens::on_window_focus() {
+  if (flow_.screen() == Screen::rulesets) store_.reload();
+}
+
+// Always the store's own folder: no path from a file or from the player comes here.
+void RulesetScreens::open_folder() {
+  clear_messages();
+  std::error_code ec;
+  std::filesystem::create_directories(store_.folder(), ec);  // nothing may be saved yet
+  if (!std::filesystem::is_directory(store_.folder(), ec) || !open_folder_(folder_target(store_.folder())))
+    error_ = "The rulesets folder could not be opened.";
+}
+
 // ---- Bindings ------------------------------------------------------------------------
 
 void RulesetScreens::bind(Rml::DataModelConstructor& c) {
@@ -286,8 +302,7 @@ void RulesetScreens::bind(Rml::DataModelConstructor& c) {
     s.RegisterMember("status", &Card::status);
     s.RegisterMember("state", &Card::state);
     s.RegisterMember("chosen", &Card::chosen);
-    s.RegisterMember("first_own", &Card::first_own);
-    s.RegisterMember("first_builtin", &Card::first_builtin);
+    s.RegisterMember("heading", &Card::heading);
   }
   if (auto s = c.RegisterStruct<Row>()) {
     s.RegisterMember("label", &Row::label);
@@ -309,6 +324,8 @@ void RulesetScreens::bind(Rml::DataModelConstructor& c) {
   c.Bind("rs_notice", &view_.notice);
   c.Bind("rs_message", &view_.message);
   c.Bind("rs_error", &view_.error);
+  c.Bind("rs_lost", &view_.lost);
+  c.Bind("list_group", &view_.group);
   c.Bind("rs_name", &view_.name);
   c.Bind("rs_description", &view_.description);
   c.Bind("rs_status", &view_.status);
@@ -330,6 +347,7 @@ void RulesetScreens::bind(Rml::DataModelConstructor& c) {
   c.Bind("ed_rows", &view_.ed_rows);
   c.Bind("pool_rows", &view_.pool_rows);
   c.Bind("pool_error", &view_.pool_error);
+  c.Bind("pool_note", &view_.pool_note);
   c.Bind("text_title", &view_.text_title);
   c.Bind("text_value", &view_.text_value);
   c.Bind("text_count", &view_.text_count);
@@ -367,14 +385,20 @@ void RulesetScreens::bind(Rml::DataModelConstructor& c) {
     if (Result chosen = store_.choose(shown_id_); !chosen) {
       error_ = chosen.error();
     } else {
-      message_ = "This ruleset will be used for your next room.";
+      message_ = store_.choice_kept() ? "This ruleset will be used for your next room."
+                                      : "This ruleset will be used for your next room, until you close the launcher: the choice "
+                                        "could not be saved.";
     }
   });
+  on("rs_folder", [this] { open_folder(); });
   on("rs_edit", [this] {
     const RulesetEntry* e = shown();
     if (!e || !e->ruleset) return;
     rules::Ruleset ruleset = *e->ruleset;
-    if (e->builtin) ruleset.name = store_.free_name(ruleset.name);  // presets are read-only: this is a copy
+    if (e->builtin) {  // presets are read-only: this is a copy
+      ruleset.name = store_.free_name(ruleset.name);
+      ruleset.description.clear();
+    }
     edit(std::move(ruleset), e->builtin ? std::string() : e->id);
   });
   on("rs_duplicate", [this] { duplicate_shown(); });
@@ -429,6 +453,7 @@ void RulesetScreens::refresh(Rml::DataModelHandle model, const std::vector<Title
   const std::optional<ChosenRuleset> chosen = store_.chosen();
   set("rs_message", view_.message, plain_text(message_));
   set("rs_error", view_.error, plain_text(error_));
+  set("rs_lost", view_.lost, plain_text(store_.problem()));
 
   std::vector<TitleId> noticed;
   if (screen == Screen::rulesets) {
@@ -441,8 +466,7 @@ void RulesetScreens::refresh(Rml::DataModelHandle model, const std::vector<Title
       card.status = plain_text(e.status);
       card.state = state_name(e.state);
       card.chosen = chosen && chosen->id == e.id;
-      card.first_builtin = cards.empty() && e.builtin;
-      card.first_own = !e.builtin && (cards.empty() || store_.entries()[cards.size() - 1].builtin);
+      if (cards.empty() || store_.entries()[cards.size() - 1].builtin != e.builtin) card.heading = e.builtin ? "Built in" : "Your own";
       cards.push_back(std::move(card));
     }
     for (const rules::TitleRules& t : store_.titles()) {
@@ -497,6 +521,7 @@ void RulesetScreens::refresh(Rml::DataModelHandle model, const std::vector<Title
     std::vector<Row> pool;
     for (const EditorRow& r : editor_.pool_rows()) pool.push_back(row_of(r));
     set("pool_rows", view_.pool_rows, std::move(pool));
+    set("pool_note", view_.pool_note, plain_text(editor_.pool_note()));
     set("ed_title", view_.ed_title, plain_text(editor_.ruleset().name));
     const std::size_t errors = editor_.error_count();
     const std::size_t warnings = editor_.warning_count();
