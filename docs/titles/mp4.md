@@ -1961,7 +1961,7 @@ Every party-eligible minigame (the 51 E2 rows) and a full seed 1 party, under Ad
 
 ### 30.2 Findings and patches
 
-All were deterministic, with no allocation between the free and the access. A skipped access only touched free bytes, which are never hashed and are cleared on allocation by patch 0026, or a stack array outside its scope:
+All were deterministic. In every case found, the freed block had not been handed out again when it was accessed. For 0063, 0067 and 0068 other allocations may have happened in between. The skipped accesses touched free bytes, which are never hashed and are cleared on allocation by patch 0026, or a stack array outside its scope. For 0067 and 0068 the old code also followed stale pointers from the freed anim to separate blocks (`bank`, `pat`, `bmp`) and freed them; had one been handed out again, it would have freed another owner's block:
 
 | Patch | Site | What it did |
 |---|---|---|
@@ -1977,12 +1977,14 @@ All were deterministic, with no allocation between the free and the access. A sk
 | 0068 | `HuSprAnimKill` (mstory3's final results) | killed an anim that the particle model's own kill had already freed |
 | 0069 | m457, Bowser's itemhook name | read a stack array after its block closed (stack-use-after-scope) |
 
-- **0067 and 0068 share one cause.** `HuSprAnimRead` starts `useNum` at 0, so a game that kills its own reference to an anim it handed to a model frees the anim early. On the console the later kill decrements the count in free memory, and HuMem refuses the frees ("HuMem>memory free error", which the seed 1 party prints four times, as before). On PC each site first asks `mptHuMemLive` (malloc.c, through memory.c's header walk `mpt_humem_block_state`) whether the data lies in a free heap block, and if so leaves it alone. A block handed out again counts as live, so in that case the code runs as on the console.
+- **0067 and 0068 share one cause.** `HuSprAnimRead` starts `useNum` at 0, so a game that kills its own reference to an anim it handed to a model frees the anim early. On the console the later kill decrements the count in free memory, and HuMem refuses the frees ("HuMem>memory free error": the seed 1 party printed 12 of these before the patches and prints 4 now, at addresses that were among the 12). On PC each site first asks `mptHuMemLive` (malloc.c, through memory.c's header walk `mpt_humem_block_state`) whether the data lies in a free heap block, and if so leaves it alone. A block handed out again counts as live, so in that case the code runs as on the console.
 - **0064 (ruling).** The particle effect isn't drawn on its last frame. Drawing isn't game state, so this was accepted (the patch header says so too).
 
 ### 30.3 ASan's 25-site limit
 
 Three runs stopped with `EXCEPTION_BREAKPOINT` inside the ASan runtime right after their 25th report (shard 4, the seed 1 party, and the m410/m411/m456 diagnosis). That is ASan's own limit, not a game crash. In recover mode compiler-rt keeps a 25-entry pool of the distinct pcs that have reported (`kAsanBuggyPcPoolSize` in `asan_report.cpp`), and the 26th distinct site calls `Die()`. With `suppress_equal_pcs=0` that path is skipped. A capped run hides every later site: the party's mstory3 and m457 findings only appeared once 0067 had removed the earlier ones.
+
+**Reused blocks are not seen.** ASan reports a stale access only while the block is still free. Once the block has been handed out again, the access looks valid. One known case remains: `HuPrcChildUnlink` (0063) still stores into a new process that reuses an ended process's address, as the original code does. This is the same on every PC, so it is not a desync by itself.
 
 ### 30.4 Results
 
