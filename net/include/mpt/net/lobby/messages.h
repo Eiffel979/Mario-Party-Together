@@ -34,6 +34,7 @@
 #include <vector>
 
 #include "mpt/core/input.h"
+#include "mpt/core/ruleset.h"
 #include "mpt/core/title_id.h"
 
 namespace mpt::net::lobby {
@@ -58,13 +59,13 @@ enum class MsgType : std::uint16_t {
 inline constexpr std::uint16_t kProtocolMajor = 1;
 inline constexpr std::uint16_t kProtocolMinor = 0;
 
-// Caps (§2.4: lobby messages 4 KiB, save media 16 MiB; canonical rulesets 64 KiB, ADR 0016).
+// Caps (§2.4: lobby messages 4 KiB, save media 16 MiB). Canonical rulesets use core's
+// mpt::kMaxCanonicalRulesetBytes (64 KiB, ADR 0016).
 inline constexpr std::size_t kMaxLobbyMessage = 4 * 1024;
 inline constexpr std::size_t kMaxAppVersion = 96;
 inline constexpr std::size_t kMaxPlatform = 32;
 inline constexpr std::size_t kMaxPassword = 64;
 inline constexpr std::size_t kMaxRefuseValue = 128;
-inline constexpr std::size_t kMaxCanonicalRulesetBytes = 64 * 1024;  // ADR 0016; core's once P2-03 lands
 inline constexpr std::uint64_t kMaxSaveMediaBytes = 16ull << 20;
 inline constexpr std::uint8_t kCheckpointInterval = 60;
 inline constexpr std::size_t kMaxLobbyPeers = kMaxPlayers;  // every lobby peer holds a seat

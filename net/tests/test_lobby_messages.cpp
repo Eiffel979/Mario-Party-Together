@@ -104,8 +104,8 @@ TEST_CASE("lobby messages round-trip and reject anything else") {
   CHECK_FALSE(decodeSetReady(std::vector<std::byte>(33, std::byte{2})));
   CHECK_FALSE(decodeHostRefused(encodeHostRefused(HostRefused{RefuseReason::dump, StartField::seats})));
   CHECK_FALSE(decodeRulesetOffer({}));
-  CHECK(decodeRulesetOffer(std::vector<std::byte>(kMaxCanonicalRulesetBytes)));
-  CHECK_FALSE(decodeRulesetOffer(std::vector<std::byte>(kMaxCanonicalRulesetBytes + 1)));
+  CHECK(decodeRulesetOffer(std::vector<std::byte>(mpt::kMaxCanonicalRulesetBytes)));
+  CHECK_FALSE(decodeRulesetOffer(std::vector<std::byte>(mpt::kMaxCanonicalRulesetBytes + 1)));
 
   // Refuse: only reasons that compare something carry the host's value.
   CHECK(decodeRefuse(encodeRefuse(Refuse{RefuseReason::dump, "ab"})));
@@ -312,5 +312,5 @@ TEST_CASE("the lobby's largest messages fit their caps") {
   s.seats.assign(kMaxSeatsOnWire, SeatEntry{});
   CHECK(decodeStartSession(encodeStartSession(s)));
   // RulesetOffer is the canonical bytes alone: the largest is exactly one reassembled message.
-  CHECK(kMaxCanonicalRulesetBytes <= mpt::net::ReliableLink::kMaxMessage);
+  CHECK(mpt::kMaxCanonicalRulesetBytes <= mpt::net::ReliableLink::kMaxMessage);
 }

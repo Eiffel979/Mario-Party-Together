@@ -393,7 +393,7 @@ Building the handshake and lobby (§3.1, §3.2, §6) needed message numbers and 
    - The peer computes the hash itself from the offer's bytes.
    - If `StartSession.ruleset_hash` is not the latest offer the peer holds, the peer answers `host_values` (field `ruleset`).
    - `StartSession` as first written, carrying the bytes along with its other fields, could not hold a maximum-size ruleset: 64 KiB of bytes plus the fields would exceed the 64 KiB reassembly cap (qa, #163). `RulesetOffer` fixes that. It carries the canonical bytes alone, so a ruleset of exactly `kMaxCanonicalRulesetBytes` (64 KiB) fits the cap, and a test sends one. `StartSession` names the offer only by its hash.
-   - The peer decodes each offer through a check the app injects (`rules/` until P2-03 moves the codec to `core/`), so `net` never depends on `rules/`. An offer it cannot decode is refused as `host_values` (field `ruleset`) as soon as it arrives.
+   - The peer decodes each offer with core's `decode_canonical_ruleset` and never resolves it (§3.2 step 5). An offer it cannot decode, or one for another title than the room's, is refused as `host_values` (field `ruleset`) as soon as it arrives. The host's `setRuleset` takes only bytes that decode for the room's title. Its first offer comes from the room's configuration, which the caller must make with `encode_canonical_ruleset`.
 4. **The refused field is implicit.** `Refuse` sends only the host's value, because the joiner knows its own. It never echoes a password or a `peer_tag`.
 5. **New reason `role = 19`** for a `spectator` Hello. Spectators stay reserved (R-4).
 6. **Seats.**

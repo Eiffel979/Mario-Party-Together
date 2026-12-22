@@ -1,7 +1,10 @@
 #include "mpt/net/lobby/lobby.h"
 
 #include <algorithm>
+#include <optional>
+#include <string_view>
 #include <utility>
+#include <variant>
 
 #include "mpt/core/sha256.h"
 #include "mpt/net/crypto/noise.h"
@@ -14,15 +17,14 @@ std::uint16_t type(MsgType t) { return static_cast<std::uint16_t>(t); }
 
 Sha256 hashOf(std::span<const std::byte> bytes) { return mpt::Sha256::of(bytes); }
 
-// The ban key for an address: the address without its port, and for IPv6 its /64. This matches
-// what p2-hardening calls NetAddress::source(); after that merges this becomes that call.
-NetAddress banSource(const NetAddress& a) {
-  NetAddress s = a;
-  s.port = 0;
-  if (s.family == NetAddress::Family::ipv6) {
-    for (std::size_t i = 8; i < s.ip.size(); ++i) s.ip[i] = 0;
-  }
-  return s;
+// Canonical ruleset bytes decoded by core (ADR 0016), never resolved: nullopt unless they decode
+// and are for `title`.
+std::optional<mpt::TitledRuleset> decodeOffer(std::span<const std::byte> bytes, mpt::TitleId title) {
+  const std::string_view text(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+  auto decoded = mpt::decode_canonical_ruleset(text);
+  auto* r = std::get_if<mpt::TitledRuleset>(&decoded);
+  if (r == nullptr || r->title != title) return std::nullopt;
+  return std::move(*r);
 }
 
 void wipeString(std::string& s) {
@@ -84,7 +86,7 @@ bool HostLobby::hasEmptySeat() const {
 }
 
 bool HostLobby::banned(const PeerTag& tag, const NetAddress& from) const {
-  const NetAddress source = banSource(from);
+  const NetAddress source = from.source();  // a ban covers the address (an IPv6 /64), any port
   return std::any_of(bans_.begin(), bans_.end(), [&](const Ban& b) { return b.tag == tag || b.source.bytes() == source.bytes(); });
 }
 
@@ -397,6 +399,7 @@ void HostLobby::onReady(PeerId peer, const Ready& r) {
 
 bool HostLobby::setRuleset(std::span<const std::byte> canonical) {
   if (phase_ != LobbyPhase::lobby || canonical.empty() || canonical.size() > kMaxCanonicalRulesetBytes) return false;
+  if (!decodeOffer(canonical, config_.identity.title)) return false;  // no peer would take it
   offer_.assign(canonical.begin(), canonical.end());
   offer_hash_ = hashOf(offer_);
   clearAllReady();
@@ -437,7 +440,7 @@ bool HostLobby::kick(PeerId peer, bool ban) {
     // An address ban also keeps out everyone else behind that address (amendment item 7).
     Ban b;
     if (const auto t = tags_.find(conn); t != tags_.end()) b.tag = t->second;
-    if (Connection* c = endpoint_.connection(conn)) b.source = banSource(c->remote());
+    if (Connection* c = endpoint_.connection(conn)) b.source = c->remote().source();
     if (bans_.size() >= kMaxBans) bans_.erase(bans_.begin());
     bans_.push_back(b);
   }
@@ -489,12 +492,11 @@ void HostLobby::close() {
 
 // ---- PeerLobby ----
 
-PeerLobby::PeerLobby(Endpoint& endpoint, ConnectionId host, Hello hello, PeerLimits limits, RulesetCheck ruleset_ok)
+PeerLobby::PeerLobby(Endpoint& endpoint, ConnectionId host, Hello hello, PeerLimits limits)
     : endpoint_(endpoint),
       host_(host),
       hello_(std::move(hello)),
-      limits_(limits),
-      ruleset_ok_(std::move(ruleset_ok)) {}
+      limits_(limits) {}
 
 bool PeerLobby::send(MsgType t, const std::vector<std::byte>& body) {
   if (endpoint_.sendReliable(host_, type(t), body, true)) return true;
@@ -603,8 +605,11 @@ void PeerLobby::onMessage(const DeliveredMessage& m) {
     case MsgType::ruleset_offer: {
       const auto bytes = decodeRulesetOffer(m.body);
       if (!bytes || phase_ != LobbyPhase::lobby) return malformed();
-      // A ruleset this peer cannot decode is a host value it will not take (§3.2.4).
-      if (ruleset_ok_ && !ruleset_ok_(*bytes)) return refuseHost(StartField::ruleset);
+      // A ruleset this peer cannot decode is a host value it will not take (§3.2.4). Decoded,
+      // never resolved (§3.2 step 5).
+      auto decoded = decodeOffer(*bytes, hello_.title);
+      if (!decoded) return refuseHost(StartField::ruleset);
+      offer_ruleset_ = std::move(decoded);
       offer_.assign(bytes->begin(), bytes->end());
       offer_hash_ = hashOf(offer_);
       return;

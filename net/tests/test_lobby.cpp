@@ -3,11 +3,16 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
+#include <cstring>
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
+#include <variant>
 #include <vector>
 
+#include "mpt/core/ruleset.h"
 #include "mpt/core/sha256.h"
 #include "mpt/core/title_runtime.h"
 #include "mpt/net/endpoint.h"
@@ -33,7 +38,66 @@ HostIdentity identity() {
   return h;
 }
 
-std::vector<std::byte> ruleset(char fill, std::size_t n = 64) { return std::vector<std::byte>(n, static_cast<std::byte>(fill)); }
+std::vector<std::byte> bytesOf(std::string_view text) {
+  std::vector<std::byte> out(text.size());
+  std::memcpy(out.data(), text.data(), text.size());
+  return out;
+}
+
+std::vector<std::byte> encode(const mpt::TitledRuleset& r) {
+  const auto enc = mpt::encode_canonical_ruleset(r);
+  const auto* text = std::get_if<std::string>(&enc);
+  REQUIRE(text != nullptr);
+  return bytesOf(*text);
+}
+
+// Canonical bytes of an mp4 ruleset; `variant` picks the seed, so each variant is another offer.
+std::vector<std::byte> ruleset(char variant) {
+  mpt::TitledRuleset r;
+  r.title = mpt::TitleId::mp4;
+  r.rules.seed = static_cast<std::uint64_t>(variant);
+  r.rules.turn_count = 20;
+  return encode(r);
+}
+
+// Bytes no peer decodes (not canonical).
+std::vector<std::byte> garbage(char fill, std::size_t n = 64) { return std::vector<std::byte>(n, static_cast<std::byte>(fill)); }
+
+// Canonical bytes of exactly `size`: title options with 64-character values, the last one sized
+// to make up the rest.
+std::vector<std::byte> rulesetOfSize(std::size_t size) {
+  mpt::TitledRuleset r;
+  r.title = mpt::TitleId::mp4;
+  auto sizeOf = [](const mpt::TitledRuleset& x) -> std::size_t {
+    const auto enc = mpt::encode_canonical_ruleset(x);
+    const auto* text = std::get_if<std::string>(&enc);
+    return text ? text->size() : SIZE_MAX;
+  };
+  auto option = [](std::size_t i, std::size_t chars) {
+    char key[32];
+    std::snprintf(key, sizeof key, "mp4.option.o%05zu", i);
+    return mpt::TitleOption{key, std::string(chars, 'a')};
+  };
+  while (true) {  // as many full options as fit
+    r.rules.title_options.push_back(option(r.rules.title_options.size(), 64));
+    if (sizeOf(r) > size) {
+      r.rules.title_options.pop_back();
+      break;
+    }
+  }
+  // Shrink the last full option a character at a time until one more option fits exactly.
+  for (std::size_t shrink = 0; shrink < 64; ++shrink) {
+    auto& last = std::get<std::string>(r.rules.title_options.back().value);
+    last.resize(64 - shrink);
+    for (std::size_t chars = 1; chars <= 64; ++chars) {
+      auto x = r;
+      x.rules.title_options.push_back(option(x.rules.title_options.size(), chars));
+      if (sizeOf(x) == size) return encode(x);
+    }
+  }
+  FAIL("no ruleset of that size");
+  return {};
+}
 
 struct Node {
   explicit Node(NetworkSim& net) : socket(net, net.addEndpoint()), endpoint(socket) {}
@@ -42,11 +106,10 @@ struct Node {
 };
 
 struct Joiner {
-  Joiner(NetworkSim& net, const NetAddress& host, const mpt::net::crypto::Key32& host_key, Hello hello, PeerLimits limits,
-         PeerLobby::RulesetCheck check = {})
+  Joiner(NetworkSim& net, const NetAddress& host, const mpt::net::crypto::Key32& host_key, Hello hello, PeerLimits limits)
       : node(net) {
     conn = node.endpoint.connect(host, host_key, net.now());
-    lobby = std::make_unique<PeerLobby>(node.endpoint, conn, std::move(hello), limits, std::move(check));
+    lobby = std::make_unique<PeerLobby>(node.endpoint, conn, std::move(hello), limits);
   }
   Node node;
   ConnectionId conn = 0;
@@ -76,9 +139,8 @@ struct Room {
     host = std::make_unique<HostLobby>(host_node.endpoint, std::move(config));
   }
 
-  Joiner& join(Hello hello, PeerLimits limits = {}, PeerLobby::RulesetCheck check = {}) {
-    joiners.push_back(std::make_unique<Joiner>(net, host_node.socket.address(), keys.public_key, std::move(hello), limits,
-                                               std::move(check)));
+  Joiner& join(Hello hello, PeerLimits limits = {}) {
+    joiners.push_back(std::make_unique<Joiner>(net, host_node.socket.address(), keys.public_key, std::move(hello), limits));
     return *joiners.back();
   }
   Joiner& join(std::uint8_t tag = 1, PeerLimits limits = {}) { return join(helloFor(identity(), tag), limits); }
@@ -289,9 +351,10 @@ TEST_CASE("a ruleset of exactly kMaxCanonicalRulesetBytes crosses as one offer")
   Room room({});
   Joiner& a = room.join(1);
   room.run(2 * kSecond);
-  const auto big = ruleset('z', kMaxCanonicalRulesetBytes);
+  const auto big = rulesetOfSize(mpt::kMaxCanonicalRulesetBytes);
+  REQUIRE(big.size() == mpt::kMaxCanonicalRulesetBytes);
   REQUIRE(room.host->setRuleset(big));
-  CHECK_FALSE(room.host->setRuleset(ruleset('z', kMaxCanonicalRulesetBytes + 1)));
+  CHECK_FALSE(room.host->setRuleset(garbage('z', mpt::kMaxCanonicalRulesetBytes + 1)));
   room.run(5 * kSecond);
   CHECK(a.lobby->phase() == LobbyPhase::lobby);
   CHECK(a.lobby->offerHash() == mpt::Sha256::of(big));
@@ -304,15 +367,50 @@ TEST_CASE("a ruleset of exactly kMaxCanonicalRulesetBytes crosses as one offer")
 }
 
 TEST_CASE("a ruleset the peer cannot decode is refused as a host value") {
+  mpt::TitledRuleset other;
+  other.title = mpt::TitleId::mp5;
+  const std::vector<std::byte> offers[] = {
+      garbage('a'),                                     // not canonical JSON
+      bytesOf(R"({"format":"mpt.resolved_ruleset"})"),  // JSON, not a ruleset
+      encode(other),                                    // canonical, for another title
+  };
+  for (const auto& offer : offers) {
+    CAPTURE(offer.size());
+    HostLobby::Config config;
+    config.ruleset = offer;  // the first offer is the caller's: not checked by the host
+    Room room(config);
+    Joiner& a = room.join(1);
+    room.run(2 * kSecond);
+    CHECK(a.lobby->refusedHost() == StartField::ruleset);
+    CHECK(a.lobby->phase() == LobbyPhase::closed);
+    CHECK_FALSE(a.lobby->offer());
+    REQUIRE(room.host->peerRefusals().size() == 1);
+    CHECK(room.host->peerRefusals()[0] == StartField::ruleset);
+    CHECK(room.host->peers().empty());
+  }
+}
+
+TEST_CASE("the peer decodes the host's ruleset and never resolves it; the host offers only decodable bytes") {
   Room room({});
-  PeerLobby::RulesetCheck reject = [](std::span<const std::byte>) { return false; };
-  Joiner& a = room.join(helloFor(identity(), 1), {}, reject);
+  Joiner& a = room.join(1);
   room.run(2 * kSecond);
-  CHECK(a.lobby->refusedHost() == StartField::ruleset);
-  CHECK(a.lobby->phase() == LobbyPhase::closed);
-  REQUIRE(room.host->peerRefusals().size() == 1);
-  CHECK(room.host->peerRefusals()[0] == StartField::ruleset);
-  CHECK(room.host->peers().empty());
+  REQUIRE(a.lobby->offer());
+  CHECK(a.lobby->offer()->title == mpt::TitleId::mp4);
+  CHECK(a.lobby->offer()->rules.seed == static_cast<std::uint64_t>('a'));
+  CHECK(a.lobby->offer()->rules.turn_count == 20);
+  // A non-canonical spelling of the same ruleset (a space) is refused, so one ruleset has one hash.
+  auto spaced = ruleset('b');
+  spaced.insert(spaced.begin() + 1, std::byte{' '});
+  CHECK_FALSE(room.host->setRuleset(spaced));
+  CHECK_FALSE(room.host->setRuleset(garbage('x')));
+  mpt::TitledRuleset other;
+  other.title = mpt::TitleId::mp5;
+  CHECK_FALSE(room.host->setRuleset(encode(other)));  // not the room's title
+  REQUIRE(room.host->setRuleset(ruleset('b')));
+  room.run(1 * kSecond);
+  REQUIRE(a.lobby->offer());
+  CHECK(a.lobby->offer()->rules.seed == static_cast<std::uint64_t>('b'));
+  CHECK(a.lobby->phase() == LobbyPhase::lobby);
 }
 
 TEST_CASE("host_image: a public joiner refuses it before any body, a private one loads it") {
@@ -612,7 +710,7 @@ TEST_CASE("a peer ignores a Go or StartCancelled for an older start and faults o
     Rig(NetworkSim& n, const mpt::net::crypto::KeyPair& k) : host(n), peer_node(n) {
       host.node.endpoint.listen(k);
       const ConnectionId c = peer_node.endpoint.connect(host.node.socket.address(), k.public_key, n.now());
-      lobby = std::make_unique<PeerLobby>(peer_node.endpoint, c, helloFor(identity(), 1), PeerLimits{}, nullptr);
+      lobby = std::make_unique<PeerLobby>(peer_node.endpoint, c, helloFor(identity(), 1), PeerLimits{});
     }
     void run(NetworkSim& n, std::uint64_t us) {
       const std::uint64_t end = n.now() + us;

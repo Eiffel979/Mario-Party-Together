@@ -3,10 +3,14 @@
 #include <doctest/doctest.h>
 
 #include <cstdint>
+#include <cstring>
 #include <memory>
+#include <string>
+#include <variant>
 #include <vector>
 
 #include "fake_runtime.h"
+#include "mpt/core/ruleset.h"
 #include "mpt/core/title_runtime.h"
 #include "mpt/net/lobby/lobby.h"
 #include "mpt/net/lockstep/session.h"
@@ -78,13 +82,22 @@ TEST_CASE("net_sim_fake_lobby: a lobby's start runs lockstep in step on every pe
   config.identity.build_id.fill(2);
   config.seed = 0xFEED;
   config.input_delay = 3;
-  config.ruleset = std::vector<std::byte>(32, std::byte{'r'});
+  {
+    mpt::TitledRuleset r;
+    r.title = config.identity.title;
+    r.rules.seed = 7;
+    const auto enc = mpt::encode_canonical_ruleset(r);
+    REQUIRE(std::holds_alternative<std::string>(enc));
+    const auto& text = std::get<std::string>(enc);
+    config.ruleset.resize(text.size());
+    std::memcpy(config.ruleset.data(), text.data(), text.size());
+  }
   lb::HostLobby hl(host.endpoint, config);
   std::vector<std::unique_ptr<lb::PeerLobby>> pls;
   for (std::size_t i = 0; i < peers.size(); ++i) {
     const ConnectionId c = peers[i]->endpoint.connect(host.socket.address(), keys.public_key, net.now());
     pls.push_back(std::make_unique<lb::PeerLobby>(peers[i]->endpoint, c, helloFor(config.identity, static_cast<std::uint8_t>(i + 1)),
-                                                  lb::PeerLimits{}, nullptr));
+                                                  lb::PeerLimits{}));
   }
   auto tickLobbies = [&](int n) {
     for (int t = 0; t < n; ++t) {

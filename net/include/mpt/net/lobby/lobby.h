@@ -21,6 +21,7 @@
 #include <utility>
 #include <vector>
 
+#include "mpt/core/ruleset.h"
 #include "mpt/net/endpoint.h"
 #include "mpt/net/lobby/messages.h"
 #include "mpt/net/lockstep/core.h"
@@ -70,7 +71,7 @@ class HostLobby {
     std::uint8_t host_seats = 1;          // seats 0..n-1 are the host's
     std::uint8_t input_delay = 2;
     std::uint64_t seed = 0;
-    std::vector<std::byte> ruleset;  // the first offer's canonical bytes
+    std::vector<std::byte> ruleset;  // the first offer: encode_canonical_ruleset's bytes
   };
 
   HostLobby(Endpoint& endpoint, Config config);
@@ -78,7 +79,9 @@ class HostLobby {
   void tick(std::uint64_t now_us);
 
   // Host actions. Each returns false and changes nothing when it does not apply.
-  bool setRuleset(std::span<const std::byte> canonical);  // a new offer: clears every ready
+  // A new offer: clears every ready. Only bytes that decode_canonical_ruleset takes, for the
+  // room's title.
+  bool setRuleset(std::span<const std::byte> canonical);
   bool setSaveMedia(std::optional<std::vector<std::byte>> image);  // host_image if !ever_listed
   bool setSeat(std::size_t index, SeatWire kind);  // empty or cpu, for a seat no peer holds
   bool setInputDelay(std::uint8_t delay);           // 2-15
@@ -166,11 +169,10 @@ class HostLobby {
 
 class PeerLobby {
  public:
-  // Decodes canonical ruleset bytes (rules/ until P2-03 moves the codec to core): false if this
-  // peer cannot take them. Injected, so net does not depend on rules/.
-  using RulesetCheck = std::function<bool(std::span<const std::byte> canonical)>;
-
-  PeerLobby(Endpoint& endpoint, ConnectionId host, Hello hello, PeerLimits limits, RulesetCheck ruleset_ok);
+  // Each RulesetOffer is decoded with mpt::decode_canonical_ruleset and never resolved (ADR 0015
+  // §3.2 step 5): an offer that does not decode, or is for another title than hello.title, is
+  // refused as a host value (field ruleset).
+  PeerLobby(Endpoint& endpoint, ConnectionId host, Hello hello, PeerLimits limits);
 
   void tick(std::uint64_t now_us);
 
@@ -189,6 +191,8 @@ class PeerLobby {
   std::optional<ConnectFailure> connectFailed() const { return connect_failed_; }
   const std::optional<LobbyState>& lobbyState() const { return state_; }
   const std::optional<Sha256>& offerHash() const { return offer_hash_; }
+  // The latest offer, decoded.
+  const std::optional<mpt::TitledRuleset>& offer() const { return offer_ruleset_; }
   bool waitingForMedia() const { return phase_ == LobbyPhase::starting && media_wanted_ && !media_; }
   const std::optional<StartedSession>& started() const { return started_; }
   // Events polled after Go: hand each to PeerDriver::deliver, then tick the driver, not the lobby.
@@ -207,7 +211,6 @@ class PeerLobby {
   ConnectionId host_;
   Hello hello_;
   PeerLimits limits_;
-  RulesetCheck ruleset_ok_;
   LobbyPhase phase_ = LobbyPhase::joining;
   bool hello_sent_ = false;
   std::optional<PeerId> self_;
@@ -219,6 +222,7 @@ class PeerLobby {
   std::optional<LobbyState> state_;
   std::vector<std::byte> offer_;
   std::optional<Sha256> offer_hash_;
+  std::optional<mpt::TitledRuleset> offer_ruleset_;
   std::optional<StartSession> start_;
   StartId last_start_id_ = 0;  // the highest StartSession id seen
   bool media_wanted_ = false;
