@@ -126,6 +126,8 @@ struct PartyOptions {
   std::vector<std::size_t> public_peers;
   std::uint64_t diverge_until = UINT64_MAX;
   bool lie_after_load = false;
+  // This peer steps like everyone else but reports a different hash once it has loaded a state.
+  std::optional<std::size_t> lies_after_load;
 };
 
 struct Party {
@@ -198,6 +200,10 @@ struct Party {
       Process& p = *peers.at(options.diverge->first);
       p.custom = std::make_unique<DivergingStepper>(p.runtime, options.diverge->second, options.diverge_until,
                                                     options.lie_after_load);
+    }
+    if (options.lies_after_load) {
+      Process& p = *peers.at(*options.lies_after_load);
+      p.custom = std::make_unique<DivergingStepper>(p.runtime, UINT64_MAX, UINT64_MAX, true);
     }
     if (options.host_halts_at) host->custom = std::make_unique<HaltingStepper>(host->runtime, *options.host_halts_at);
     seats[0] = Seat{SeatKind::human, kHostPeer};
@@ -930,4 +936,77 @@ TEST_CASE("net_sim_fake lan: connections nobody takes are capped, the oldest clo
   CHECK(party.host_driver->state() == SessionState::running);
   CHECK(party.host_driver->takeIncoming().size() == HostDriver::kMaxIncoming);
   CHECK(party.host_driver->incomingCount() == 0);
+}
+
+TEST_CASE("net_sim_fake lan: a late mismatching checkpoint while a peer rejoins recovers everyone") {
+  // Peer B (index 1) diverges for a few frames before checkpoint 300, and an outage holds its
+  // checkpoint back. Meanwhile peer A (index 0) leaves and rejoins, and a cut on the host's link
+  // to A keeps A's state in flight, so B's checkpoint lands while A is mid-rejoin.
+  PartyOptions opts;
+  opts.recovery = true;
+  opts.diverge = std::pair<std::size_t, std::uint64_t>{1, 270};
+  opts.diverge_until = 275;
+  Party party(71, "lan", 15, opts);
+  REQUIRE(runUntil(party, 3000, [&] { return party.peer_drivers[1]->trail().size() >= 296; }));
+  party.net.addEndpointOutage(party.peers[1]->ep, party.net.now(), party.net.now() + 1 * kSecond);
+  // B's inputs already cover the next 15 frames, so the host steps past 300 while B, cut off,
+  // cannot step to 300 and send its checkpoint.
+  REQUIRE(runUntil(party, 120, [&] { return party.host_driver->trail().size() > 302; }));
+  CHECK(party.peer_drivers[1]->trail().size() <= 300);
+  party.peer_drivers[0]->leave();
+  REQUIRE(runUntil(party, 120, [&] { return party.host_driver->state() == SessionState::paused; }));
+  const std::uint64_t pause_frame = party.host_driver->core().nextFrame();
+  CAPTURE(pause_frame);
+  REQUIRE(pause_frame > 300);  // the host has its own checkpoint 300 to compare B's with
+  CHECK(party.host_driver->recoveries() == 0);
+  REQUIRE(party.rejoin(0, JoinKind::private_room));
+  party.net.addLinkOutage(party.host->ep, party.peers[0]->ep, party.net.now(), party.net.now() + 4 * kSecond);
+  REQUIRE(runUntil(party, 600, [&] { return party.host_driver->recoveries() == 1; }));
+  CHECK(party.host_driver->syncing() >= 1);  // A was still syncing when B's checkpoint came in
+  CHECK_FALSE(party.host_driver->lastResume());
+  REQUIRE(runUntil(party, 1800, [&] { return party.host_driver->lastResume().has_value(); }));
+  CHECK(*party.host_driver->lastResume() == pause_frame);
+  // Before the fix, A refused the recovery state queued behind its rejoin state (host_values) and
+  // left, and the host stayed paused waiting for A's seat.
+  REQUIRE(runUntil(party, 3000, [&] {
+    for (const auto& d : party.peer_drivers) {
+      if (d->trail().size() < pause_frame + 600) return false;
+    }
+    return true;
+  }));
+  CHECK(party.host_driver->state() == SessionState::running);
+  CHECK(party.host_driver->lostSeats() == 0b0010);  // only A's leave, never B or the rejoined A
+  for (const auto& d : party.peer_drivers) CHECK(d->state() == SessionState::running);
+  checkInStepFrom(party, pause_frame);
+}
+
+TEST_CASE("net_sim_fake lan: losing a seatless peer that was the last one syncing resumes the others") {
+  for (const bool wrong_hash : {false, true}) {
+    CAPTURE(wrong_hash);
+    PartyOptions opts;
+    opts.recovery = true;
+    opts.spectator = 2;  // peer 3 holds no seat
+    // Peer 2 diverges once, so every peer gets the host's state.
+    opts.diverge = std::pair<std::size_t, std::uint64_t>{1, 150};
+    opts.diverge_until = 155;
+    if (wrong_hash) opts.lies_after_load = 2;  // the spectator's Synced hash will differ
+    Party party(wrong_hash ? 73 : 75, "lan", 2, opts);
+    // The host's link to the spectator goes down just before checkpoint 180, so its state is the
+    // last to arrive: the others sync first.
+    REQUIRE(runUntil(party, 3000, [&] { return party.host_driver->trail().size() >= 175; }));
+    party.net.addLinkOutage(party.host->ep, party.peers[2]->ep, party.net.now(), party.net.now() + 2 * kSecond);
+    REQUIRE(runUntil(party, 600, [&] { return party.host_driver->recoveries() == 1; }));
+    REQUIRE(runUntil(party, 600, [&] { return party.host_driver->syncing() == 1; }));  // only the spectator
+    CHECK_FALSE(party.host_driver->lastResume());
+    if (!wrong_hash) party.peer_drivers[2]->leave();  // lost mid-transfer
+    // Lost (Leave, or rule 8 on its Synced hash): nothing else would end the pause.
+    REQUIRE(runUntil(party, 600, [&] { return party.host_driver->lastResume().has_value(); }));
+    const std::uint64_t f = *party.host_driver->lastResume();
+    CHECK(party.host_driver->lostSeats() == 0);  // it held no seat
+    REQUIRE(runUntil(party, 3000, [&] {
+      return party.peer_drivers[0]->trail().size() >= f + 600 && party.peer_drivers[1]->trail().size() >= f + 600;
+    }));
+    CHECK(party.host_driver->state() == SessionState::running);
+    checkInStepFrom(party, f, 2);
+  }
 }

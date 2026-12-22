@@ -198,13 +198,13 @@ TEST_CASE("a zstd transfer crosses in chunks and is refused over the compressed 
   const Bytes raw = patterned(5 << 20);
   OutgoingTransfer out = makeTransfer(9, TransferKind::state, TransferPurpose::recovery, 120, id, raw, z, 3, 3);
   CHECK(out.header.raw_size == raw.size());
-  CHECK(out.header.compressed_size == out.data.size());
-  CHECK(out.data.size() < raw.size());
+  CHECK(out.header.compressed_size == out.data->size());
+  CHECK(out.data->size() < raw.size());
   CHECK(checkTransfer(out.header, id, JoinKind::private_room, 0, 1000) == TransferCheck::ok);
   IncomingTransfer in(out.header);
-  for (std::size_t at = 0; at < out.data.size(); at += kChunkSize) {
-    const std::size_t n = std::min(kChunkSize, out.data.size() - at);
-    REQUIRE(in.add(TransferChunk{9, at, std::span<const std::byte>(out.data).subspan(at, n)}));
+  for (std::size_t at = 0; at < out.data->size(); at += kChunkSize) {
+    const std::size_t n = std::min(kChunkSize, out.data->size() - at);
+    REQUIRE(in.add(TransferChunk{9, at, std::span<const std::byte>(*out.data).subspan(at, n)}));
   }
   const auto got = in.finish(z);
   REQUIRE(got);
@@ -221,9 +221,9 @@ TEST_CASE("a zstd transfer crosses in chunks and is refused over the compressed 
   TransferBegin lie = out.header;
   lie.raw_size = raw.size() + 1;
   IncomingTransfer liar(lie);
-  for (std::size_t at = 0; at < out.data.size(); at += kChunkSize) {
-    const std::size_t n = std::min(kChunkSize, out.data.size() - at);
-    REQUIRE(liar.add(TransferChunk{9, at, std::span<const std::byte>(out.data).subspan(at, n)}));
+  for (std::size_t at = 0; at < out.data->size(); at += kChunkSize) {
+    const std::size_t n = std::min(kChunkSize, out.data->size() - at);
+    REQUIRE(liar.add(TransferChunk{9, at, std::span<const std::byte>(*out.data).subspan(at, n)}));
   }
   CHECK_FALSE(liar.finish(z));
 }

@@ -192,7 +192,7 @@ TEST_CASE("an incoming transfer takes its chunks in order and checks size and SH
   OutgoingTransfer out = makeTransfer(3, TransferKind::state, TransferPurpose::recovery, 10, identity(), raw, c, 3, 3);
   IncomingTransfer in(out.header);
   const auto chunk = [&](std::uint64_t at, std::size_t n) {
-    return TransferChunk{3, at, std::span<const std::byte>(out.data).subspan(static_cast<std::size_t>(at), n)};
+    return TransferChunk{3, at, std::span<const std::byte>(*out.data).subspan(static_cast<std::size_t>(at), n)};
   };
   CHECK_FALSE(in.add(chunk(kChunkSize, kChunkSize)));  // out of order
   CHECK(in.add(chunk(0, kChunkSize)));
@@ -236,4 +236,37 @@ TEST_CASE("a lost peer leaves the checkpoint set, so comparisons go on without i
   CHECK_FALSE(host.hasPeer(kHostPeer));
   host.addPeer(5);  // nor a peer without seats
   CHECK_FALSE(host.hasPeer(5));
+}
+
+TEST_CASE("every transfer's frame is capped at what the trail cap reaches") {
+  REQUIRE(crypto::initialize());
+  const StateIdentity id = identity();
+  CHECK(kMaxTransferFrame == (kTrailRawCap / kTrailEntrySize) * kCheckpointInterval);
+  CHECK(kMaxTransferFrame == 2'621'400);
+  struct Kind {
+    const char* name;
+    TransferKind kind;
+    TransferPurpose purpose;
+    JoinKind self;
+  };
+  const Kind kinds[] = {
+      {"state for recovery", TransferKind::state, TransferPurpose::recovery, JoinKind::private_room},
+      {"state for a rejoin", TransferKind::state, TransferPurpose::rejoin, JoinKind::private_room},
+      {"input log", TransferKind::input_log, TransferPurpose::rejoin, JoinKind::public_room},
+      {"trail", TransferKind::trail, TransferPurpose::rejoin, JoinKind::public_room},
+  };
+  for (const Kind& k : kinds) {
+    CAPTURE(k.name);
+    TransferBegin h = header(k.kind);
+    h.purpose = k.purpose;
+    for (const std::uint64_t frame : {kMaxTransferFrame, kMaxTransferFrame + 1, std::uint64_t{UINT64_MAX}}) {
+      CAPTURE(frame);
+      h.frame = frame;
+      // A trail's size follows its frame; at the cap it is 43,690 entries, within 1 MiB.
+      if (k.kind == TransferKind::trail && frame == kMaxTransferFrame) h.raw_size = 43'690 * kTrailEntrySize;
+      const TransferCheck got = checkTransfer(h, id, k.self, 0, UINT64_MAX);
+      CHECK(got == (frame == kMaxTransferFrame ? TransferCheck::ok : TransferCheck::wrong_frame));
+    }
+  }
+  CHECK(43'690 * kTrailEntrySize <= kTrailRawCap);
 }

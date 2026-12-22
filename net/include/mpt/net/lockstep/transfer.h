@@ -71,6 +71,12 @@ inline constexpr std::uint64_t kTrailRawCap = 1ull << 20;
 // zstd can grow incompressible input slightly; the trail's compressed cap allows for that.
 inline constexpr std::uint64_t kTrailCompressedCap = kTrailRawCap + (64ull << 10);
 inline constexpr std::size_t kTrailEntrySize = 24;  // frame u64, state hash u64, party digest u64 (ADR 0006)
+// The latest frame any transfer may be for: as far as the trail cap reaches, floor(1 MiB / 24) =
+// 43,690 checkpoints of 60 frames, 2,621,400 frames (about 12 hours at 60 fps). It bounds what a
+// hostile host can make a peer allocate: an input log of that many frames, a trail, or a peer's
+// own trail resized to a loaded state's frame.
+inline constexpr std::uint64_t kMaxTransferFrame = (kTrailRawCap / kTrailEntrySize) * kCheckpointInterval;
+static_assert(kMaxTransferFrame == 2'621'400);
 
 struct TransferBegin {
   std::uint32_t transfer_id = 0;
@@ -151,11 +157,14 @@ std::uint64_t checkpointsBefore(std::uint64_t frame);
 // channel, ADR 0015 §1.3).
 struct OutgoingTransfer {
   TransferBegin header;
-  std::vector<std::byte> data;  // compressed
+  // Compressed, and shared: one state sent to every peer is compressed once (withId).
+  std::shared_ptr<const std::vector<std::byte>> data;
   std::size_t sent = 0;
   bool header_sent = false;
-  bool done() const { return header_sent && sent == data.size(); }
+  bool done() const { return header_sent && sent == data->size(); }
 };
+// The same object under another transfer id, sharing its compressed bytes.
+OutgoingTransfer withId(const OutgoingTransfer& t, std::uint32_t id);
 // Builds the header and the compressed body.
 OutgoingTransfer makeTransfer(std::uint32_t id, TransferKind kind, TransferPurpose purpose, std::uint64_t frame,
                               const StateIdentity& identity, std::span<const std::byte> raw,
@@ -163,7 +172,8 @@ OutgoingTransfer makeTransfer(std::uint32_t id, TransferKind kind, TransferPurpo
 
 // Why a peer refuses a TransferBegin before taking its body (rule 10).
 enum class TransferCheck : std::uint8_t { ok, wrong_build, wrong_kind, wrong_frame, too_large };
-// The frame must lie in [min_frame, max_frame]; a state only goes to a private peer.
+// The frame must lie in [min_frame, max_frame] and never past kMaxTransferFrame; a state only goes
+// to a private peer.
 TransferCheck checkTransfer(const TransferBegin& h, const StateIdentity& identity, JoinKind self,
                             std::uint64_t min_frame, std::uint64_t max_frame);
 

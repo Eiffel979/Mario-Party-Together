@@ -180,14 +180,24 @@ OutgoingTransfer makeTransfer(std::uint32_t id, TransferKind kind, TransferPurpo
   t.header.platform = identity.platform;
   t.header.raw_size = raw.size();
   t.header.sha256 = crypto::sha256(raw);
-  t.data = compressor.compress(raw);
-  t.header.compressed_size = t.data.size();
+  t.data = std::make_shared<const std::vector<std::byte>>(compressor.compress(raw));
+  t.header.compressed_size = t.data->size();
   return t;
+}
+
+OutgoingTransfer withId(const OutgoingTransfer& t, std::uint32_t id) {
+  OutgoingTransfer out;
+  out.header = t.header;
+  out.header.transfer_id = id;
+  out.data = t.data;
+  return out;
 }
 
 TransferCheck checkTransfer(const TransferBegin& h, const StateIdentity& identity, JoinKind self,
                             std::uint64_t min_frame, std::uint64_t max_frame) {
   if (h.build_id != identity.build_id || h.platform != identity.platform) return TransferCheck::wrong_build;
+  // Before anything sized by the frame (the trail's checkpoint count would overflow near 2^64).
+  if (h.frame > kMaxTransferFrame) return TransferCheck::wrong_frame;
   std::uint64_t raw_cap = 0;
   std::uint64_t compressed_cap = 0;
   switch (h.kind) {

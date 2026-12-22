@@ -82,6 +82,7 @@ void HostDriver::enableRecovery(const HostRecovery& recovery) { recovery_ = reco
 
 bool HostDriver::canRecover() const {
   if (!recovery_ || recovery_->compressor == nullptr || recoveries_ >= kMaxRecoveries) return false;
+  if (core_.nextFrame() > kMaxTransferFrame) return false;  // no peer would take the state: rule 8 ends
   for (const auto& [peer, conn] : peers_) {
     const auto it = recovery_->join_kinds.find(peer);
     if (it == recovery_->join_kinds.end() || it->second != JoinKind::private_room) return false;
@@ -106,16 +107,26 @@ void HostDriver::startRecovery() {
   }
   ++recoveries_;
   beginSync();
+  // Compressed once for every peer (a 149 MB state takes about 0.5 s and 23 MB).
+  std::optional<OutgoingTransfer> object;
   for (const auto& [peer, conn] : peers_) {
-    sendTransfer(peer, makeTransfer(next_transfer_id_++, TransferKind::state, TransferPurpose::recovery, state->frame,
-                                    recovery_->identity, state->data, *recovery_->compressor,
-                                    static_cast<std::uint8_t>(state->title), state->format_version));
+    // A peer rejoining in this pause is already getting, or holds, the host's state at the sync
+    // frame: the host has not stepped since. A second state would be refused (it is not paused
+    // for a desync), so it gets nothing more and resumes with the others.
+    if (syncing_.count(peer) != 0 || synced_.count(peer) != 0) continue;
+    if (!object) {
+      object = makeTransfer(0, TransferKind::state, TransferPurpose::recovery, state->frame, recovery_->identity,
+                            state->data, *recovery_->compressor, static_cast<std::uint8_t>(state->title),
+                            state->format_version);
+    }
+    sendTransfer(peer, withId(*object, next_transfer_id_++));
   }
 }
 
 bool HostDriver::rejoin(PeerId peer, ConnectionId connection, JoinKind kind) {
   if (!recovery_ || recovery_->compressor == nullptr || state_ != SessionState::paused) return false;
   if (peer == kHostPeer || seatMaskOf(seats_, peer) == 0 || peers_.count(peer) != 0) return false;
+  if (core_.nextFrame() > kMaxTransferFrame) return false;  // no peer would take any of its objects
   beginSync();
   const std::uint64_t frame = *sync_frame_;
   if (kind == JoinKind::private_room) {
@@ -155,9 +166,9 @@ void HostDriver::pumpTransfers() {
         }
         t.header_sent = true;
       }
-      while (t.sent < t.data.size() && c->link().queuedBytes() + kChunkSize <= kBulkQueueBudget) {
-        const std::size_t n = std::min(kChunkSize, t.data.size() - t.sent);
-        const auto body = encodeTransferChunk(t.header.transfer_id, t.sent, std::span(t.data).subspan(t.sent, n));
+      while (t.sent < t.data->size() && c->link().queuedBytes() + kChunkSize <= kBulkQueueBudget) {
+        const std::size_t n = std::min(kChunkSize, t.data->size() - t.sent);
+        const auto body = encodeTransferChunk(t.header.transfer_id, t.sent, std::span(*t.data).subspan(t.sent, n));
         if (!endpoint_.sendReliable(conn->second, type(RecoveryMsg::transfer_chunk), body, true)) {
           failed.push_back(peer);
           break;
@@ -218,8 +229,15 @@ void HostDriver::losePeer(PeerId peer, std::optional<CloseReason> close) {
   core_.removePeer(peer);  // #156 A6: no checkpoint waits on a peer that is gone
   const std::uint8_t mask = seatMaskOf(seats_, peer);
   lost_seats_ = static_cast<std::uint8_t>(lost_seats_ | mask);
-  // A peer with no seat holds no frame back, so losing it pauses nothing.
-  if (state_ == SessionState::ended || mask == 0) return;
+  if (state_ == SessionState::ended) return;
+  if (mask == 0) {
+    // A peer with no seat holds no frame back, so losing it pauses nothing. But it may have been
+    // the last one syncing: then the pause can end now, as nothing else would call tryResume.
+    // (tryResume returns at once unless paused with nothing syncing, and it changes state before
+    // it broadcasts, so a peer lost inside it does not resume twice.)
+    tryResume();
+    return;
+  }
   // A desync pause stays a desync pause; the others still learn which seat left.
   if (state_ == SessionState::running) {
     state_ = SessionState::paused;
@@ -462,7 +480,7 @@ void PeerDriver::onTransferBegin(const TransferBegin& h) {
     // Both public objects are for one frame.
     if ((resim_log_ || resim_trail_) && h.frame != resim_frame_) return endAndLeave(EndReason::host_values);
     min_frame = 0;
-    max_frame = UINT64_MAX;
+    max_frame = kMaxTransferFrame;  // checkTransfer holds every transfer to it too
   }
   if (checkTransfer(h, recovery_->identity, recovery_->self, min_frame, max_frame) != TransferCheck::ok) {
     return endAndLeave(EndReason::host_values);  // rule 10: refused before any of the body
