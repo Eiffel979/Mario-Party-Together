@@ -86,6 +86,7 @@ if(MPT_BUILD_TESTS)
   add_executable(mpt_ui_overlay_tests
     tests/main.cpp
     tests/test_overlay_replay.cpp
+    tests/test_ruleset_screens.cpp
   )
   # RmlUi too: the walkthrough reads the shown document back (M4-09).
   target_link_libraries(mpt_ui_overlay_tests PRIVATE mpt::ui mpt::shell_core RmlUi::RmlUi doctest::doctest)
