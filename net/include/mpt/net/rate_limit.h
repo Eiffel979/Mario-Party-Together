@@ -7,7 +7,9 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <list>
 #include <map>
+#include <utility>
 
 #include "mpt/net/address.h"
 
@@ -18,15 +20,16 @@ class RateLimiter {
   static constexpr std::size_t kDefaultMaxSources = 4096;
 
   // Each source may spend `burst` tokens at once; one token comes back every `interval_us`.
-  // At most `max_sources` sources are tracked; a full table forgets full buckets first (they
-  // behave like new ones), then the least recently used.
+  // At most `max_sources` sources are tracked; a full table forgets the least recently used one
+  // in O(1) (#159 A1). It is the one most likely to have refilled, and a forgotten source starts
+  // again with a full bucket.
   RateLimiter(std::uint32_t burst, std::uint64_t interval_us, std::size_t max_sources = kDefaultMaxSources);
 
   // Spends a token for `from`'s source. False (spending nothing) if its bucket is empty.
   bool take(const NetAddress& from, std::uint64_t now_us);
   // Whether `from`'s source has a token now, without spending it.
   bool allows(const NetAddress& from, std::uint64_t now_us) const;
-  std::size_t tracked() const { return buckets_.size(); }
+  std::size_t tracked() const { return index_.size(); }
 
  private:
   using Key = std::array<std::uint8_t, NetAddress::kBytesSize>;
@@ -36,13 +39,14 @@ class RateLimiter {
     std::uint64_t credit_us = 0;
     std::uint64_t last_us = 0;
   };
+  using Lru = std::list<std::pair<Key, Bucket>>;  // least recently used first
   std::uint64_t creditNow(const Bucket& b, std::uint64_t now_us) const;
-  void makeRoom(std::uint64_t now_us);
 
   std::uint64_t interval_us_;
   std::uint64_t capacity_us_;
   std::size_t max_sources_;
-  std::map<Key, Bucket> buckets_;
+  Lru lru_;
+  std::map<Key, Lru::iterator> index_;
 };
 
 }  // namespace mpt::net

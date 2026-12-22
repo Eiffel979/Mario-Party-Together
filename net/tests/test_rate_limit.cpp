@@ -62,9 +62,23 @@ TEST_CASE("the table of sources stays bounded") {
   CHECK(limit.tracked() == 4);
   CHECK(limit.take(v4(0, 1), 11));
   CHECK_FALSE(limit.take(v4(3, 1), 12));  // still tracked, still empty
-  // Buckets that have refilled are forgotten first.
-  CHECK(limit.take(v4(20, 1), 5'000'000));
-  CHECK(limit.tracked() == 1);
+  // Using a source makes it the most recently used: 2 goes next, not 3.
+  CHECK(limit.take(v4(20, 1), 13));
+  CHECK(limit.tracked() == 4);
+  CHECK_FALSE(limit.take(v4(3, 1), 14));
+  CHECK(limit.take(v4(2, 1), 15));  // forgotten, so full again
+}
+
+TEST_CASE("a full table forgets a source in constant time (#159 A1)") {
+  RateLimiter limit(1, 1'000'000);
+  std::uint64_t t = 0;
+  for (std::uint32_t i = 0; i < 3 * RateLimiter::kDefaultMaxSources; ++i) {
+    NetAddress a = v4(static_cast<std::uint8_t>(i), 1);
+    a.ip[1] = static_cast<std::uint8_t>(i >> 8);
+    a.ip[2] = static_cast<std::uint8_t>(i >> 16);
+    CHECK(limit.take(a, ++t));
+  }
+  CHECK(limit.tracked() == RateLimiter::kDefaultMaxSources);
 }
 
 TEST_CASE("the canonical address bytes include the IPv6 scope id (qa A9)") {

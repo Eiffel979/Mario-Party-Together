@@ -1,6 +1,7 @@
 #include "mpt/net/rate_limit.h"
 
 #include <algorithm>
+#include <iterator>
 
 namespace mpt::net {
 
@@ -15,26 +16,24 @@ std::uint64_t RateLimiter::creditNow(const Bucket& b, std::uint64_t now_us) cons
 }
 
 bool RateLimiter::allows(const NetAddress& from, std::uint64_t now_us) const {
-  const auto it = buckets_.find(from.source().bytes());
-  return it == buckets_.end() || creditNow(it->second, now_us) >= interval_us_;
-}
-
-void RateLimiter::makeRoom(std::uint64_t now_us) {
-  std::erase_if(buckets_, [&](const auto& kv) { return creditNow(kv.second, now_us) == capacity_us_; });
-  if (buckets_.size() < max_sources_) return;
-  const auto lru = std::min_element(buckets_.begin(), buckets_.end(),
-                                    [](const auto& a, const auto& b) { return a.second.last_us < b.second.last_us; });
-  buckets_.erase(lru);
+  const auto it = index_.find(from.source().bytes());
+  return it == index_.end() || creditNow(it->second->second, now_us) >= interval_us_;
 }
 
 bool RateLimiter::take(const NetAddress& from, std::uint64_t now_us) {
   const Key key = from.source().bytes();
-  auto it = buckets_.find(key);
-  if (it == buckets_.end()) {
-    if (buckets_.size() >= max_sources_) makeRoom(now_us);
-    it = buckets_.emplace(key, Bucket{capacity_us_, now_us}).first;
+  auto it = index_.find(key);
+  if (it == index_.end()) {
+    if (index_.size() >= max_sources_) {
+      index_.erase(lru_.front().first);
+      lru_.pop_front();
+    }
+    lru_.emplace_back(key, Bucket{capacity_us_, now_us});
+    it = index_.emplace(key, std::prev(lru_.end())).first;
+  } else {
+    lru_.splice(lru_.end(), lru_, it->second);  // now the most recently used; iterators stay valid
   }
-  Bucket& b = it->second;
+  Bucket& b = it->second->second;
   b.credit_us = creditNow(b, now_us);
   b.last_us = std::max(b.last_us, now_us);
   if (b.credit_us < interval_us_) return false;
