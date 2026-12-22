@@ -358,3 +358,79 @@ qa's review of P2-31 (#152) asked for these limits on the host's unauthenticated
 5. **A known `conn_id` is always read, from any address.** Data for a known `conn_id` is decrypted wherever it comes from, so a NAT rebinding always reaches its connection, even to an address a spoofer is flooding. A connection follows a new address only on an authenticated packet newer than any before it. A joiner that names a link-local IPv6 host without a scope (scope 0) accepts that host's handshake replies on any scope and then talks to the scope they came from (#153 A4).
 6. **Drop counters (§2.4).** Every endpoint counts dropped datagrams by reason: `malformed`, `unknown_conn`, `auth_failed`, `replayed`, `bad_cookie`, `rate_limited`. Each connection also counts its own `auth_failed` and `replayed`. The counters are local diagnostics and are never sent.
 7. **Ping token (§2.3, 0x0001).** The token is the sender's microseconds since the link was made, not its raw monotonic clock, so it does not reveal the machine's uptime. Only the sender reads it, so peers are unaffected.
+
+## Amendment for P2-34: handshake and lobby messages (drafted by netplay, 2026-12-21; pending architect)
+Building the handshake and lobby (§3.1, §3.2, §6) needed message numbers and rulings that the text above left open. The coordinator's rulings of 2026-12-21 on nine questions are folded in (items 2-10). Items 11-13 record choices made while building, and item 14 lists questions still open. Nothing has shipped, so `protocol_version` stays 1.0.
+
+1. **Message numbers.** All are reliable and critical. Every decoder reads a bounded span and accepts only bodies that re-encode to the same bytes (fuzzed, §2.4). A `str8` is a `u8` length followed by that many bytes.
+
+   | Type | Name | Direction | Body |
+   |---|---|---|---|
+   | 0x0101 | `Hello` | joiner → host | `major u16`, `minor u16`, `app_version str8`, `core_contract u32`, `platform str8`, `title u8`, `dump_sha256 [32]`, `build_id [32]`, `flags u8` (1 = unpinned, 2 = password follows), `role u8`, `peer_tag [16]`, then `room_password str8` if flag 2 |
+   | 0x0102 | `Welcome` | host → joiner | `peer_id u16` (1-65535) |
+   | 0x0103 | `Refuse` | host → joiner | `reason u8`, `host_value str8`; then the host closes |
+   | 0x0104 | `LobbyState` | host → peer | `offer_hash [32]`, `save_media_mode u8`, `input_delay u8`, `seat_count u8` + seats, `peer_count u8` + `{peer u16, ready u8, ping_ms u16}` in ascending peer order |
+   | 0x0105 | `StartSession` | host → peer | `session_mode u8`, `ruleset_hash [32]`, `seed u64`, `seat_count u8` + seats, `input_delay u8`, `checkpoint_interval u8`, `save_media_mode u8`, `save_media_size u64`, `save_media_sha256 [32]` |
+   | 0x0106 | `Ready` | peer → host | `ruleset_hash [32]`, `save_media_hash [32]` (all zero for blank media) |
+   | 0x0107 | `Go` | host → peer | `start_frame u64`, always 0 |
+   | 0x0108 | `HostRefused` | peer → host | `reason u8` (always `host_values`), `field u8` |
+   | 0x0109 | `RulesetOffer` | host → peer | the canonical ruleset bytes alone (ADR 0016), 1 to `kMaxCanonicalRulesetBytes` |
+   | 0x010A | `SetReady` | peer → host | `ready u8`, `ruleset_hash [32]` |
+   | 0x010B | `ClaimSeats` | peer → host | `count u8` (1-4) |
+   | 0x0501 | `Kicked` | host → peer | `reason u8`: kicked = 1, banned = 2; then the host closes |
+
+   - A seat is `{kind u8, peer u16, local_pad u8}` with kind `empty = 0`, `human = 1`, `cpu = 2`. Only a human seat names a peer and a pad. The table carries its own count (§3.9). Decoders read at most 16 entries and the checks refuse more than `kMaxPlayers`.
+   - Only reasons that compare a value send one: `protocol`, `app_version`, `core_contract`, `platform`, `title`, `dump`, `build_id`, `unpinned`, `ruleset_hash` and `save_media_hash`. That value is at most 128 bytes of printable ASCII, with hashes in lowercase hex. Every other reason sends an empty value. A `Refuse` that breaks either rule is malformed.
+   - `HostRefused.field` values: `session_mode = 1`, `ruleset = 2`, `seats = 3`, `input_delay = 4`, `checkpoint_interval = 5`, `save_media_mode = 6`, `save_media_size = 7`.
+   - Blank media sends a size of 0 and an all-zero digest. Anything else with `blank` is malformed.
+2. **Two readies, and the first is bound to an offer.** `SetReady{ready, ruleset_hash}` is lobby readiness.
+   - The host ignores a `SetReady` whose hash is not the current offer's. A ready sent just before a ruleset change therefore never counts for the new rules.
+   - A ruleset or save-mode change clears every peer's ready. A seat change clears it only for the peers whose seats changed.
+   - `StartSession` needs every peer lobby-ready.
+   - `Ready{ruleset_hash, save_media_hash}` and `Go` stay as §3.2 describes.
+3. **The ruleset crosses as `RulesetOffer`, and `StartSession` names it by hash** (this amends §3.2.3).
+   - The peer computes the hash itself from the offer's bytes.
+   - If `StartSession.ruleset_hash` is not the latest offer the peer holds, the peer answers `host_values` (field `ruleset`).
+   - A ruleset of exactly `kMaxCanonicalRulesetBytes` (64 KiB) fits the 64 KiB reassembly cap, since the offer carries nothing else. A test sends one.
+   - The peer decodes each offer through a check the app injects (`rules/` until P2-03 moves the codec to `core/`), so `net` never depends on `rules/`. An offer it cannot decode is refused as `host_values` (field `ruleset`) as soon as it arrives.
+4. **The refused field is implicit.** `Refuse` sends only the host's value, because the joiner knows its own. It never echoes a password or a `peer_tag`.
+5. **New reason `role = 19`** for a `spectator` Hello. Spectators stay reserved (R-4).
+6. **Seats.**
+   - `Welcome` gives the joiner one `empty` seat at once, so no lobby peer is ever seatless.
+   - With no `empty` seat, a Hello gets `room_full`.
+   - CPU seats can't be claimed. The host opens one by setting it to `empty`. A seat a peer holds is that peer's to give up.
+   - `ClaimSeats{count}` asks for a different total. A claim that can't be met in full changes nothing, and `LobbyState` stays the truth. A smaller count gives back the highest pads.
+   - A peer's local pad indices are always 0 to count − 1, and the checks refuse any other table.
+7. **Save media** reuses ADR 0014's `TransferBegin`/`TransferChunk` with `kind = save_media` and is capped at 16 MiB (§2.4).
+   - A peer that joined publicly refuses `host_image` from `StartSession`, before any body arrives.
+   - A host uses `host_image` only if the room was never publicly listed.
+   - Until P2-35 merges, the transfer is a seam, and the peer is handed the bytes directly.
+8. **Kick and ban.**
+   - `Kicked{reason}` is sent, then the host closes the connection.
+   - The ban set holds the peer's `peer_tag` and its source address (IPv4 without port, IPv6 /64). It is checked at Hello and holds at most 256 entries, with the oldest dropped first.
+   - **An address ban also keeps out everyone else behind the same address** (a shared NAT or one household). A host who wants to remove one person should kick, not ban.
+9. **Room password: plaintext inside the Noise channel**, as §3.1 says. A direct-address joiner has no listing to read a salt from.
+   - The password is 1-64 bytes of UTF-8 after NFC. The app normalises it, and the decoder refuses invalid UTF-8.
+   - It is compared in constant time over a fixed 65-byte buffer, so neither its bytes nor its length show.
+   - It is wiped after use and never logged.
+   - A missing password and a wrong one both give `password`. A refusal closes the connection, so each guess costs a handshake token.
+10. **Timeouts and ids.**
+    - A connection that sends no valid Hello within 5 s is closed with `timeout`.
+    - Peer ids are `u16`, 1-65535. They are never reused within a room and are given only at `Welcome`. When they run out, a Hello gets `room_full`.
+    - There is no separate peer cap, because every peer holds a seat.
+    - At most 8 connections wait for Hello. When that is full, the oldest is closed.
+    - **Check order at Hello:** well-formed (else `malformed`), `protocol`, `banned`, `password`, `role`, then the compared fields in §3.1's order, then `room_full`. The first failure is the one reported.
+    - A second Hello, a message before Hello, or a lobby message in the wrong state is that peer's protocol fault (P2-33 amendment, item 4). Honest races are allowed: a `SetReady` or `ClaimSeats` that crosses `StartSession` is ignored, not treated as a fault.
+11. **A Refuse, Kicked or HostRefused arrives before the Close.** `ReliableLink::close` sends only the Close, which would overtake a message still queued. The sender therefore waits until the message is acknowledged, or 2 s at most, then closes. Messages on that connection are ignored in the meantime.
+12. **Field alphabets.** These fields are refused as `malformed` rather than compared, so the UI never shows bytes a peer chose:
+    - `app_version`: 1-96 of `[0-9A-Za-z.+_-]`;
+    - `platform`: 1-32 of `[a-z0-9_-]`;
+    - `title`: `mp1`-`mp10` only.
+13. **Handing over to lockstep.**
+    - After `Go`, the lobby gives the seat table, the peers' connections, the seed, the input delay, the ruleset bytes and the save media to `HostDriver`/`PeerDriver`.
+    - Events polled in the same batch as `Go` are kept and passed to the driver (`deliver`), so lockstep messages that arrive right behind `Go` are not lost.
+    - `LobbyState.ping_ms` is the host's smoothed RTT in milliseconds, or 0xFFFF before the first sample.
+14. **Open questions (built as shown, pending ruling).**
+    - (a) **A peer leaves between `StartSession` and `Go`.** As built, the host goes back to the lobby, clears every ready and sends `LobbyState`. A peer that is `starting` takes that `LobbyState` as the start being cancelled. A `Ready` that crosses the cancel is ignored. The alternative is a dedicated `StartCancelled` message.
+    - (b) **A connection that arrives once the start has begun** is refused with `host_ending`. `room_full`, or a new `in_session` reason, would describe it better.
+    - (c) **An offer the peer cannot decode** is refused at once with `HostRefused{ruleset}` (item 3), not only at `StartSession`.
