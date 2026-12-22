@@ -113,7 +113,7 @@ class ICompressor {
                                                            std::size_t raw_size) = 0;
 };
 
-// Stores bytes as they are. For tests, and until zstd is approved.
+// Stores bytes as they are. For tests; real transfers use ZstdCompressor (zstd_compressor.h).
 class IdentityCompressor final : public ICompressor {
  public:
   std::vector<std::byte> compress(std::span<const std::byte> raw) override { return {raw.begin(), raw.end()}; }

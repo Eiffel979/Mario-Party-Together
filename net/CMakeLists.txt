@@ -57,10 +57,13 @@ add_library(mpt_net_lockstep
   src/lockstep/messages.cpp
   src/lockstep/session.cpp
   src/lockstep/transfer.cpp
+  src/lockstep/zstd_compressor.cpp
 )
 add_library(mpt::net_lockstep ALIAS mpt_net_lockstep)
 target_include_directories(mpt_net_lockstep PUBLIC include)
-target_link_libraries(mpt_net_lockstep PUBLIC mpt::net_transport mpt::core)
+# zstd compresses recovery transfers (ADR 0014 rule 10; BSD-3-Clause, ADR 0012).
+find_package(zstd CONFIG REQUIRED)
+target_link_libraries(mpt_net_lockstep PUBLIC mpt::net_transport mpt::core PRIVATE zstd::libzstd)
 mpt_set_warnings(mpt_net_lockstep)
 
 if(MPT_BUILD_TESTS)
@@ -110,10 +113,12 @@ if(MPT_BUILD_TESTS)
     tests/test_lockstep.cpp
     tests/test_lockstep_sim.cpp
     tests/test_transfer.cpp
+    tests/test_zstd.cpp
   )
   # FakeRuntime is qa's test runtime (tests/support), used read-only.
   target_include_directories(mpt_net_lockstep_tests PRIVATE ${PROJECT_SOURCE_DIR}/tests/support)
-  target_link_libraries(mpt_net_lockstep_tests PRIVATE mpt::net_lockstep doctest::doctest)
+  # zstd.h directly too, to build frames the backend must refuse.
+  target_link_libraries(mpt_net_lockstep_tests PRIVATE mpt::net_lockstep zstd::libzstd doctest::doctest)
   mpt_set_warnings(mpt_net_lockstep_tests)
   add_test(NAME net_lockstep COMMAND mpt_net_lockstep_tests --test-case-exclude=net_sim_fake*)
   add_test(NAME net_sim_fake_lockstep COMMAND mpt_net_lockstep_tests --test-case=net_sim_fake*)
