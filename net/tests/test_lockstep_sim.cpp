@@ -45,17 +45,28 @@ Pads changingPads(std::uint64_t t, std::size_t seat) {
 
 // Steps the runtime with a different seat-2 pad than the host's InputFrame from frame `from` on,
 // as a peer whose game logic diverged would.
+// With `until`, only frames before it diverge; with `lie_after_load`, the hash stays different
+// after a state is loaded, as a peer whose cause is on its own side would.
 struct DivergingStepper final : IStepper {
-  DivergingStepper(test::FakeRuntime& r, std::uint64_t from) : runtime(r), from_frame(from) {}
+  DivergingStepper(test::FakeRuntime& r, std::uint64_t from, std::uint64_t until = UINT64_MAX, bool lie = false)
+      : runtime(r), from_frame(from), until_frame(until), lie_after_load(lie) {}
   bool step(const InputFrame& in) override {
     InputFrame changed = in;
-    if (in.frame >= from_frame) changed.pads[2].buttons ^= kButtonA;
+    if (in.frame >= from_frame && in.frame < until_frame) changed.pads[2].buttons ^= kButtonA;
     runtime.stepFrame(changed);
     return true;
   }
-  std::uint64_t stateHash() override { return runtime.stateHash(); }
+  std::uint64_t stateHash() override { return runtime.stateHash() ^ (loaded && lie_after_load ? 1u : 0u); }
+  std::optional<SaveState> saveState() override { return runtime.saveState(); }
+  bool loadState(const SaveState& s) override {
+    loaded = true;
+    return runtime.loadState(s).ok();
+  }
   test::FakeRuntime& runtime;
   std::uint64_t from_frame;
+  std::uint64_t until_frame;
+  bool lie_after_load;
+  bool loaded = false;
 };
 
 // Halts the title at frame `at`, as a runtime that faulted would.
@@ -93,6 +104,11 @@ struct PartyOptions {
   std::optional<std::pair<std::size_t, std::uint64_t>> diverge;  // peer index, first diverging frame
   std::optional<std::uint64_t> host_halts_at;
   bool peer1_holds_seat3 = false;  // peer 1 plays seats 1 and 3 (needs peer_count <= 2)
+  // ADR 0014 (P2-35): recovery on, every peer private unless listed in public_peers.
+  bool recovery = false;
+  std::vector<std::size_t> public_peers;
+  std::uint64_t diverge_until = UINT64_MAX;
+  bool lie_after_load = false;
 };
 
 struct Party {
@@ -104,6 +120,52 @@ struct Party {
   std::vector<ConnectionId> peer_conn;  // each peer's connection to the host
   std::map<PeerId, ConnectionId> host_conns;  // the host's connection to each peer
   SeatTable seats;
+  PartyOptions opts;
+  std::uint8_t input_delay = 2;
+  crypto::Key32 host_public{};
+  IdentityCompressor compressor;
+  StateIdentity identity;
+
+  JoinKind kindOf(std::size_t i) const {
+    return std::find(opts.public_peers.begin(), opts.public_peers.end(), i) != opts.public_peers.end()
+               ? JoinKind::public_room
+               : JoinKind::private_room;
+  }
+
+  std::unique_ptr<PeerDriver> makePeerDriver(std::size_t i, Process& p, ConnectionId conn) {
+    const std::size_t seat = i + 1;
+    return std::make_unique<PeerDriver>(p.endpoint, conn, seats, static_cast<PeerId>(i + 1), input_delay, p.stepper(),
+                                        [seat, two = opts.peer1_holds_seat3](std::uint64_t t) {
+                                          Pads pads = changingPads(t, seat);
+                                          if (seat == 1 && two) pads[3] = changingPads(t + 7, 3)[3];
+                                          return pads;
+                                        });
+  }
+
+  // Rule 9: peer i comes back as a new process on a new connection. Returns false if the host
+  // refused.
+  bool rejoin(std::size_t i, JoinKind kind, std::optional<std::uint64_t> diverge_from = std::nullopt) {
+    auto p = std::make_unique<Process>(net);
+    if (diverge_from) p->custom = std::make_unique<DivergingStepper>(p->runtime, *diverge_from);
+    const ConnectionId conn = p->endpoint.connect(host->socket.address(), host_public, net.now());
+    std::optional<ConnectionId> host_side;
+    for (int t = 0; t < 300 && !host_side; ++t) {
+      tick();
+      p->endpoint.poll(net.now());
+      for (const auto& c : host_driver->takeIncoming()) {
+        if (c.remote == p->socket.address()) host_side = c.id;
+      }
+    }
+    REQUIRE(host_side);
+    if (!host_driver->rejoin(static_cast<PeerId>(i + 1), *host_side, kind)) return false;
+    auto d = makePeerDriver(i, *p, conn);
+    d->enableRecovery(PeerRecovery{identity, &compressor, kind, true, 600});
+    peer_drivers[i] = std::move(d);
+    peers[i] = std::move(p);
+    peer_conn[i] = conn;
+    host_conns[static_cast<PeerId>(i + 1)] = *host_side;
+    return true;
+  }
 
   Party(std::uint64_t seed, const char* profile, std::uint8_t delay, PartyOptions options = {}) : net(seed) {
     const std::size_t peer_count = options.peer_count;
@@ -111,9 +173,12 @@ struct Party {
     net.setDefaultProfile(*profileByName(profile));
     host = std::make_unique<Process>(net);
     for (std::size_t i = 0; i < peer_count; ++i) peers.push_back(std::make_unique<Process>(net));
+    opts = options;
+    input_delay = delay;
     if (options.diverge) {
       Process& p = *peers.at(options.diverge->first);
-      p.custom = std::make_unique<DivergingStepper>(p.runtime, options.diverge->second);
+      p.custom = std::make_unique<DivergingStepper>(p.runtime, options.diverge->second, options.diverge_until,
+                                                    options.lie_after_load);
     }
     if (options.host_halts_at) host->custom = std::make_unique<HaltingStepper>(host->runtime, *options.host_halts_at);
     seats[0] = Seat{SeatKind::human, kHostPeer};
@@ -124,6 +189,7 @@ struct Party {
 
     // Connect every peer to the host over the real handshake.
     const auto keys = crypto::generateKeyPair();
+    host_public = keys.public_key;
     host->endpoint.listen(keys);
     peer_conn.resize(peer_count);
     for (std::size_t i = 0; i < peer_count; ++i) {
@@ -144,15 +210,20 @@ struct Party {
 
     host_driver = std::make_unique<HostDriver>(host->endpoint, seats, host_conns, delay, host->stepper(),
                                                [](std::uint64_t t) { return changingPads(t, 0); });
-    for (std::size_t i = 0; i < peer_count; ++i) {
-      const std::size_t seat = i + 1;
-      peer_drivers.push_back(std::make_unique<PeerDriver>(peers[i]->endpoint, peer_conn[i], seats,
-                                                          static_cast<PeerId>(i + 1), delay, peers[i]->stepper(),
-                                                          [seat, two = options.peer1_holds_seat3](std::uint64_t t) {
-                                                            Pads p = changingPads(t, seat);
-                                                            if (seat == 1 && two) p[3] = changingPads(t + 7, 3)[3];
-                                                            return p;
-                                                          }));
+    for (std::size_t i = 0; i < peer_count; ++i) peer_drivers.push_back(makePeerDriver(i, *peers[i], peer_conn[i]));
+
+    identity.build_id.fill(0x42);
+    identity.platform = 1;
+    identity.title = TitleId::mp4;
+    identity.state_format_version = host->runtime.saveState().format_version;
+    identity.state_raw_cap = 1 << 16;
+    if (options.recovery) {
+      HostRecovery hr{identity, &compressor, {}};
+      for (std::size_t i = 0; i < peer_count; ++i) hr.join_kinds[static_cast<PeerId>(i + 1)] = kindOf(i);
+      host_driver->enableRecovery(hr);
+      for (std::size_t i = 0; i < peer_count; ++i) {
+        peer_drivers[i]->enableRecovery(PeerRecovery{identity, &compressor, kindOf(i), false, 600});
+      }
     }
   }
 
@@ -494,4 +565,201 @@ TEST_CASE("net_sim_fake: losing a peer that holds two seats names both in Pause"
   CHECK(party.peer_drivers[1]->state() == SessionState::paused);
   CHECK(party.peer_drivers[1]->lostSeats() == 0b1010);
   CHECK(party.peer_drivers[1]->trail() == party.host_driver->trail());
+}
+
+// ---- ADR 0014: desync recovery and rejoin (P2-35) ----
+
+namespace {
+
+// Ticks until `done` holds or `limit` ticks pass.
+template <typename F>
+bool runUntil(Party& party, int limit, F done) {
+  for (int t = 0; t < limit; ++t) {
+    if (done()) return true;
+    party.tick();
+  }
+  return done();
+}
+
+// Every peer (but `except`) stepped what the host stepped, from `from` on.
+void checkInStepFrom(Party& party, std::uint64_t from, std::optional<std::size_t> except = std::nullopt) {
+  const auto& host = party.host_driver->trail();
+  for (std::size_t i = 0; i < party.peer_drivers.size(); ++i) {
+    if (except && *except == i) continue;
+    CAPTURE(i);
+    const auto& t = party.peer_drivers[i]->trail();
+    const std::size_t n = std::min(t.size(), host.size());
+    REQUIRE(n > from + 60);
+    CHECK(std::equal(t.begin() + static_cast<std::ptrdiff_t>(from), t.begin() + static_cast<std::ptrdiff_t>(n),
+                     host.begin() + static_cast<std::ptrdiff_t>(from)));
+  }
+}
+
+}  // namespace
+
+TEST_CASE("net_sim_fake o2 (ADR 0014 rule 8): with every peer private, a desync is recovered and play resumes") {
+  PartyOptions opts;
+  opts.recovery = true;
+  opts.diverge = std::pair<std::size_t, std::uint64_t>{1, 150};
+  opts.diverge_until = 155;  // a one-off: the load fixes it
+  Party party(31, "o2", delayFor(100, 80), opts);
+  REQUIRE(runUntil(party, 3000, [&] { return party.host_driver->lastResume().has_value(); }));
+  const std::uint64_t f = *party.host_driver->lastResume();
+  CHECK(f >= 180);  // the first checkpoint after 150 caught it
+  CHECK(party.host_driver->recoveries() == 1);
+  CHECK(party.host_driver->state() == SessionState::running);
+  REQUIRE(runUntil(party, 3000, [&] {
+    for (const auto& d : party.peer_drivers) {
+      if (d->trail().size() < f + 600) return false;
+    }
+    return true;
+  }));
+  CHECK(party.host_driver->state() == SessionState::running);
+  for (const auto& d : party.peer_drivers) {
+    CHECK(d->state() == SessionState::running);
+    CHECK_FALSE(d->awaitingResume());
+  }
+  checkInStepFrom(party, f);
+  // Before the divergence everybody agreed, too.
+  for (const auto& d : party.peer_drivers) {
+    CHECK(std::equal(d->trail().begin(), d->trail().begin() + 150, party.host_driver->trail().begin()));
+  }
+}
+
+TEST_CASE("net_sim_fake lan (rule 8): a peer whose hash still differs after the load is dropped") {
+  PartyOptions opts;
+  opts.recovery = true;
+  opts.diverge = std::pair<std::size_t, std::uint64_t>{1, 150};
+  opts.diverge_until = 155;
+  opts.lie_after_load = true;
+  Party party(33, "lan", 2, opts);
+  REQUIRE(runUntil(party, 3000, [&] { return party.host_driver->lostSeats() != 0; }));
+  CHECK(party.host_driver->lostSeats() == 0b0100);  // peer 2 plays seat 2
+  CHECK(party.host_driver->recoveries() == 1);
+  party.ticks(120);
+  CHECK(party.host_driver->state() == SessionState::paused);  // its seat is away: waits for a rejoin
+  CHECK_FALSE(party.host_driver->lastResume());
+  for (std::size_t i : {std::size_t{0}, std::size_t{2}}) CHECK(party.peer_drivers[i]->awaitingResume());
+}
+
+TEST_CASE("net_sim_fake lan (rule 8): a public peer means End{desync} instead of a recovery") {
+  PartyOptions opts;
+  opts.recovery = true;
+  opts.public_peers = {2};
+  opts.diverge = std::pair<std::size_t, std::uint64_t>{1, 150};
+  Party party(35, "lan", 2, opts);
+  REQUIRE(runUntil(party, 3000, [&] { return party.host_driver->state() == SessionState::ended; }));
+  CHECK(party.host_driver->endReason() == EndReason::desync);
+  CHECK(party.host_driver->recoveries() == 0);
+  party.ticks(120);
+  for (const auto& d : party.peer_drivers) CHECK(d->endReason() == EndReason::desync);
+}
+
+TEST_CASE("net_sim_fake lan (rule 8): after two recoveries the third desync ends the session") {
+  PartyOptions opts;
+  opts.recovery = true;
+  opts.diverge = std::pair<std::size_t, std::uint64_t>{1, 150};  // diverges again after every load
+  Party party(37, "lan", 2, opts);
+  REQUIRE(runUntil(party, 6000, [&] { return party.host_driver->state() == SessionState::ended; }));
+  CHECK(party.host_driver->recoveries() == HostDriver::kMaxRecoveries);
+  CHECK(party.host_driver->endReason() == EndReason::desync);
+}
+
+TEST_CASE("net_sim_fake lan (rule 9): a private peer rejoins with the host's state and play resumes") {
+  PartyOptions opts;
+  opts.recovery = true;
+  Party party(39, "lan", 2, opts);
+  party.runFrames(300);
+  party.peer_drivers[0]->leave();
+  REQUIRE(runUntil(party, 120, [&] { return party.host_driver->state() == SessionState::paused; }));
+  party.ticks(30);
+  const std::uint64_t pause_frame = party.host_driver->core().nextFrame();
+  REQUIRE(party.rejoin(0, JoinKind::private_room));
+  REQUIRE(runUntil(party, 600, [&] { return party.host_driver->lastResume().has_value(); }));
+  CHECK(*party.host_driver->lastResume() == pause_frame);
+  REQUIRE(runUntil(party, 3000, [&] {
+    for (const auto& d : party.peer_drivers) {
+      if (d->trail().size() < pause_frame + 600) return false;
+    }
+    return true;
+  }));
+  checkInStepFrom(party, pause_frame);
+  const auto& back = party.peer_drivers[0]->trail();
+  CHECK(std::all_of(back.begin(), back.begin() + static_cast<std::ptrdiff_t>(pause_frame),
+                    [](std::uint64_t h) { return h == 0; }));  // loaded, not stepped
+}
+
+TEST_CASE("net_sim_fake o2 (rule 9): a public peer rejoins by re-simulating from frame 0") {
+  PartyOptions opts;
+  opts.recovery = true;
+  opts.public_peers = {0};
+  Party party(41, "o2", delayFor(100, 80), opts);
+  party.runFrames(900);
+  party.peer_drivers[0]->leave();
+  REQUIRE(runUntil(party, 120, [&] { return party.host_driver->state() == SessionState::paused; }));
+  party.ticks(60);
+  const std::uint64_t pause_frame = party.host_driver->core().nextFrame();
+  REQUIRE(party.rejoin(0, JoinKind::public_room));
+  REQUIRE(runUntil(party, 1200, [&] { return party.host_driver->lastResume().has_value(); }));
+  CHECK(*party.host_driver->lastResume() == pause_frame);
+  const bool ran = runUntil(party, 3000, [&] {
+    for (const auto& d : party.peer_drivers) {
+      if (d->trail().size() < pause_frame + 600) return false;
+    }
+    return true;
+  });
+  REQUIRE(ran);
+  checkInStepFrom(party, 0);  // the returning peer stepped every frame itself
+}
+
+TEST_CASE("net_sim_fake lan (rule 9): a public peer that misses a checkpoint while re-simulating is dropped") {
+  PartyOptions opts;
+  opts.recovery = true;
+  opts.public_peers = {0};
+  Party party(43, "lan", 2, opts);
+  party.runFrames(400);
+  party.peer_drivers[0]->leave();
+  REQUIRE(runUntil(party, 120, [&] { return party.host_driver->state() == SessionState::paused; }));
+  party.ticks(30);
+  REQUIRE(party.rejoin(0, JoinKind::public_room, 100));  // its runtime diverges from frame 100
+  REQUIRE(runUntil(party, 600, [&] { return party.peer_drivers[0]->state() == SessionState::ended; }));
+  CHECK(party.peer_drivers[0]->endReason() == EndReason::resim_failed);
+  CHECK(party.peer_drivers[0]->trail().size() == 121);  // it stopped at checkpoint 120
+  party.ticks(60);
+  CHECK(party.host_driver->state() == SessionState::paused);
+  CHECK(party.host_driver->syncing() == 0);
+  CHECK_FALSE(party.host_driver->lastResume());
+}
+
+TEST_CASE("net_sim_fake lan (rule 6): a public peer refuses a state, and a rejoin needs a lost seat") {
+  PartyOptions opts;
+  opts.recovery = true;
+  opts.public_peers = {0};
+  Party party(45, "lan", 2, opts);
+  party.runFrames(300);
+  CHECK_FALSE(party.host_driver->rejoin(1, 99, JoinKind::private_room));  // running, and peer 1 is here
+  party.peer_drivers[0]->leave();
+  REQUIRE(runUntil(party, 120, [&] { return party.host_driver->state() == SessionState::paused; }));
+  CHECK_FALSE(party.host_driver->rejoin(2, 99, JoinKind::private_room));  // peer 2 is connected
+  CHECK_FALSE(party.host_driver->rejoin(7, 99, JoinKind::private_room));  // no seats
+  // The returning process joined publicly but the host sends a state: it refuses before the body.
+  auto p = std::make_unique<Process>(party.net);
+  const ConnectionId conn = p->endpoint.connect(party.host->socket.address(), party.host_public, party.net.now());
+  std::optional<ConnectionId> host_side;
+  for (int t = 0; t < 300 && !host_side; ++t) {
+    party.tick();
+    p->endpoint.poll(party.net.now());
+    for (const auto& c : party.host_driver->takeIncoming()) host_side = c.id;
+  }
+  REQUIRE(host_side);
+  REQUIRE(party.host_driver->rejoin(1, *host_side, JoinKind::private_room));
+  auto d = party.makePeerDriver(0, *p, conn);
+  d->enableRecovery(PeerRecovery{party.identity, &party.compressor, JoinKind::public_room, true, 600});
+  for (int t = 0; t < 120 && d->state() != SessionState::ended; ++t) {
+    party.tick();
+    d->tick(party.net.now());
+  }
+  CHECK(d->state() == SessionState::ended);
+  CHECK(d->endReason() == EndReason::host_values);
+  CHECK(d->trail().empty());
 }

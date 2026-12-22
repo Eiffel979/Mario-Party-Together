@@ -190,7 +190,7 @@ TEST_CASE("an incoming transfer takes its chunks in order and checks size and SH
   OutgoingTransfer out = makeTransfer(3, TransferKind::state, TransferPurpose::recovery, 10, identity(), raw, c, 3, 3);
   IncomingTransfer in(out.header);
   const auto chunk = [&](std::uint64_t at, std::size_t n) {
-    return *decodeTransferChunk(encodeTransferChunk(3, at, std::span(out.data).subspan(static_cast<std::size_t>(at), n)));
+    return TransferChunk{3, at, std::span<const std::byte>(out.data).subspan(static_cast<std::size_t>(at), n)};
   };
   CHECK_FALSE(in.add(chunk(kChunkSize, kChunkSize)));  // out of order
   CHECK(in.add(chunk(0, kChunkSize)));

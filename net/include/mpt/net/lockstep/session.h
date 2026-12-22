@@ -138,6 +138,8 @@ class HostDriver {
   // recovery is on, and `peer` holds seats and is not connected.
   bool rejoin(PeerId peer, ConnectionId connection, JoinKind kind);
   std::uint32_t recoveries() const { return recoveries_; }
+  // The frame of the last Resume.
+  std::optional<std::uint64_t> lastResume() const { return last_resume_; }
   // Peers still loading or re-simulating.
   std::size_t syncing() const { return syncing_.size(); }
   // Connections that arrived since the last call (a returning peer's, for rejoin()). The driver
@@ -202,6 +204,7 @@ class HostDriver {
   std::map<PeerId, Sync> syncing_;  // peers that have not sent Synced yet
   std::set<PeerId> synced_;          // peers that loaded or re-simulated during this pause
   std::vector<EvConnected> incoming_;
+  std::optional<std::uint64_t> last_resume_;
 };
 
 // A peer paces itself behind the host's stream (R15-14 catch-up, O9 waits). Its target is one

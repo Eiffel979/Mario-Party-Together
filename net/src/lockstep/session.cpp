@@ -199,6 +199,7 @@ void HostDriver::tryResume() {
   desync_.reset();
   sync_frame_.reset();
   synced_.clear();
+  last_resume_ = frame;
   broadcastReliable(static_cast<std::uint16_t>(RecoveryMsg::resume), encodeResume(frame));
 }
 
@@ -464,7 +465,7 @@ void PeerDriver::resimulate() {
     if (f == resim_frame_) {
       resim_log_.reset();
       resim_trail_.reset();
-      return synced(f, f);
+      return synced(0, f);  // no local frame was sampled live, so the pads before f are owed too
     }
     const InputFrame& in = (*resim_log_)[static_cast<std::size_t>(f)];
     if (!stepper_.step(in)) return endAndLeave(EndReason::halted);
