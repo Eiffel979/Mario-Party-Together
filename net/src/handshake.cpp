@@ -159,20 +159,23 @@ std::uint32_t HandshakeResponder::newConnId() const {
 }
 
 void HandshakeResponder::makeRoomFor(const NetAddress& from) {
-  // Evict the oldest, SYN-cache style, instead of refusing newcomers (R15-20). The per-source cap
-  // counts an IPv4 address or an IPv6 /64, whatever the port (qa A2).
-  const NetAddress source = from.source();
-  auto same_source = [&](const HalfOpen& h) { return h.from.source() == source; };
-  const auto from_count = static_cast<std::size_t>(std::count_if(half_open_.begin(), half_open_.end(), same_source));
-  if (from_count >= kMaxHalfOpenPerSource) {
-    auto oldest = std::find_if(half_open_.begin(), half_open_.end(), same_source);
+  // Evict the oldest, SYN-cache style, instead of refusing newcomers (R15-20). An evicted joiner
+  // has its hs_resp and never resends, so it fails only when its link times out (10 s) and the
+  // app retries: the caps are set so honest joiners never meet them (#159 B2).
+  auto count = [&](auto match) {
+    return static_cast<std::size_t>(std::count_if(half_open_.begin(), half_open_.end(), match));
+  };
+  auto evictFirst = [&](auto match) {
+    auto oldest = std::find_if(half_open_.begin(), half_open_.end(), match);
     oldest->session.keys.wipeKeys();
     half_open_.erase(oldest);
-  }
-  if (half_open_.size() >= kMaxHalfOpen) {
-    half_open_.front().session.keys.wipeKeys();
-    half_open_.erase(half_open_.begin());
-  }
+  };
+  auto same_address = [&](const HalfOpen& h) { return h.from == from; };
+  if (count(same_address) >= kMaxHalfOpenPerAddress) evictFirst(same_address);
+  const NetAddress source = from.source();
+  auto same_source = [&](const HalfOpen& h) { return h.from.source() == source; };
+  if (count(same_source) >= kMaxHalfOpenPerSource) evictFirst(same_source);
+  if (half_open_.size() >= kMaxHalfOpen) evictFirst([](const HalfOpen&) { return true; });
 }
 
 std::optional<HandshakeResponder::Reply> HandshakeResponder::onInit(const NetAddress& from,

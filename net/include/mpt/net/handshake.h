@@ -96,7 +96,10 @@ class HandshakeInitiator {
 // The host's side. One instance per room.
 class HandshakeResponder {
  public:
-  static constexpr std::size_t kMaxHalfOpenPerSource = 2;  // §1.2, keyed by source (qa A2)
+  // Half-open sessions (§1.2): 2 per address and port, as §1.2 has it, 8 per source (an IPv4
+  // address or IPv6 /64, so one router's joiners cannot fill the table), 16 in all (#159 B2).
+  static constexpr std::size_t kMaxHalfOpenPerAddress = 2;
+  static constexpr std::size_t kMaxHalfOpenPerSource = 8;
   static constexpr std::size_t kMaxHalfOpen = 16;
   static constexpr std::uint64_t kHalfOpenTimeoutUs = 5'000'000;
   // New Noise handshakes (3 X25519 and HKDF each) per source: 8 at once, then one per 250 ms.

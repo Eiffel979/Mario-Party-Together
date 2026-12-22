@@ -247,38 +247,83 @@ TEST_CASE("half-open sessions are capped and a full cap evicts the oldest") {
   }
 }
 
-TEST_CASE("the per-source half-open cap counts an address or /64, not an address and port (qa A2)") {
+TEST_CASE("half-open caps: 2 per address and port, 8 per address or /64, 16 in all (#159 B2)") {
   Fixture f;
+  std::uint64_t now = 0;
   auto open_from = [&](const NetAddress& from, std::uint32_t id) {
+    now += HandshakeResponder::kInitIntervalUs;  // within the source's Noise budget
     HandshakeInitiator j(f.host_keys.public_key, id);
-    auto c = f.responder.onInit(from, *parseDatagram(j.initDatagram()), 0);
-    auto r = f.responder.onInit(from, *parseDatagram(*j.onCookie(*parseDatagram(c->datagram))), 0);
+    auto c = f.responder.onInit(from, *parseDatagram(j.initDatagram()), now);
+    auto r = f.responder.onInit(from, *parseDatagram(*j.onCookie(*parseDatagram(c->datagram))), now);
     REQUIRE(r);
     REQUIRE(r->half_open_conn_id);
     return *r->half_open_conn_id;
   };
-  const auto a1 = open_from(v4(1, 5000), 1);
-  const auto a2 = open_from(v4(1, 5001), 2);
-  const auto a3 = open_from(v4(1, 5002), 3);  // a third port of the same address evicts a1
-  CHECK(f.responder.halfOpenCount() == 2);
-  CHECK_FALSE(f.responder.halfOpen(a1));
-  CHECK(f.responder.halfOpen(a2));
-  CHECK(f.responder.halfOpen(a3));
+  // One address and port: a third handshake evicts the first (§1.2).
+  const auto p1 = open_from(v4(1, 5000), 1);
+  const auto p2 = open_from(v4(1, 5000), 2);
+  const auto p3 = open_from(v4(1, 5000), 3);
+  CHECK_FALSE(f.responder.halfOpen(p1));
+  CHECK(f.responder.halfOpen(p2));
+  CHECK(f.responder.halfOpen(p3));
+  // Joiners behind one router, one port each: up to 8 of that address stay half-open together.
+  std::vector<std::uint32_t> nat;
+  for (std::uint16_t i = 0; i < 6; ++i) nat.push_back(open_from(v4(1, static_cast<std::uint16_t>(6000 + i)), 10u + i));
+  CHECK(f.responder.halfOpenCount() == 8);
+  for (auto id : nat) CHECK(f.responder.halfOpen(id));
+  const auto ninth = open_from(v4(1, 7000), 20);  // the ninth from that address evicts its oldest
+  CHECK(f.responder.halfOpenCount() == 8);
+  CHECK_FALSE(f.responder.halfOpen(p2));
+  CHECK(f.responder.halfOpen(ninth));
 
+  // The cap counts an IPv6 /64 as one source.
+  now += HandshakeResponder::kHalfOpenTimeoutUs;  // clear the table
+  f.responder.expire(now);
   NetAddress six;
   six.family = NetAddress::Family::ipv6;
   six.ip = {0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1};
   six.port = 6000;
-  auto host_in_same_64 = [&](std::uint8_t h) {
+  std::vector<std::uint32_t> v6;
+  for (std::uint8_t h = 1; h <= 9; ++h) {
     NetAddress a = six;
     a.ip[15] = h;
-    return a;
-  };
-  const auto b1 = open_from(host_in_same_64(1), 11);
-  open_from(host_in_same_64(2), 12);
-  open_from(host_in_same_64(3), 13);
-  CHECK_FALSE(f.responder.halfOpen(b1));
-  CHECK(f.responder.halfOpenCount() == 4);
+    v6.push_back(open_from(a, 30u + h));
+  }
+  CHECK(f.responder.halfOpenCount() == 8);
+  CHECK_FALSE(f.responder.halfOpen(v6[0]));
+  // Other sources fill the rest, up to 16 in all.
+  for (std::uint8_t k = 0; k < 10; ++k) open_from(v4(static_cast<std::uint8_t>(100 + k), 1), 50u + k);
+  CHECK(f.responder.halfOpenCount() == HandshakeResponder::kMaxHalfOpen);
+}
+
+TEST_CASE("a spoofer cannot spend a victim's Noise budget without its cookie (#159 B1)") {
+  Fixture f;
+  const NetAddress victim = v4(9, 5000);
+  // Hundreds of hs_inits in the victim's name, with no cookie or a made-up one: each gets a
+  // cookie reply no larger than itself, and none reaches Noise.
+  for (int i = 0; i < 300; ++i) {
+    HandshakeInitiator spoof(f.host_keys.public_key, 77);
+    auto init = spoof.initDatagram();
+    if (i % 2) {
+      init[wire::kOuterHeaderSize] = std::byte{1};  // "cookie present", 16 bytes of junk
+      init[wire::kOuterHeaderSize + 1] = static_cast<std::byte>(i);
+    }
+    HandshakeResponder::Drop why = HandshakeResponder::Drop::none;
+    const auto r = f.responder.onInit(victim, *parseDatagram(init), 0, &why);
+    REQUIRE(r);
+    CHECK(why == HandshakeResponder::Drop::none);
+    CHECK(r->datagram.size() <= init.size());
+    CHECK_FALSE(r->half_open_conn_id);
+  }
+  CHECK(f.responder.halfOpenCount() == 0);
+  // The victim's own handshakes still get their full burst.
+  for (std::uint32_t k = 0; k < HandshakeResponder::kInitBurst; ++k) {
+    HandshakeInitiator j(f.host_keys.public_key, 100 + k);
+    auto c = f.responder.onInit(victim, *parseDatagram(j.initDatagram()), 0);
+    auto r = f.responder.onInit(victim, *parseDatagram(*j.onCookie(*parseDatagram(c->datagram))), 0);
+    REQUIRE(r);
+    CHECK(r->half_open_conn_id);
+  }
 }
 
 TEST_CASE("new Noise handshakes are rate-limited per source, resends are not (qa A2)") {
