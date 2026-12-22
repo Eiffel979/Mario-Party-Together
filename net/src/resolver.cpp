@@ -94,6 +94,7 @@ std::vector<NetAddress> Resolver::systemLookup(const std::string& host, std::uin
         a.family = NetAddress::Family::ipv6;
         std::memcpy(a.ip.data(), &in6.sin6_addr, 16);
         a.port = ntohs(in6.sin6_port);
+        a.scope_id = in6.sin6_scope_id;  // a link-local result is only reachable through its interface
       } else {
         continue;
       }
