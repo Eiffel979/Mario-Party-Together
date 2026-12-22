@@ -344,7 +344,7 @@ Building the lockstep session states (§3.6) needed message numbers and a few ru
    - A peer keeps an ordered list of changes, because a peer behind the host can receive the next change before the previous one is in force there. `D(f)` is the delay of the last change whose `effective_frame` is at or before `f`. A change leaves the list once it is in force for every frame still to come.
    - A peer refuses a change with `host_values` (and `Leave`) when its delay is outside 2–15, when its `effective_frame` is not after the last pending change's (out of order), or when `effective_frame < next + max(D, new_delay)` with `next` the peer's next frame and `D` its current delay (too early: samples for those frames have gone out, and a growing delay needs `new_delay` frames of them). An honest host always passes, because its lead is `D + 30` and a delay grows by 13 at most.
 
-## Amendment for #153: transport hardening (drafted by netplay; pending architect)
+## Amendment for #153: transport hardening (drafted by netplay; accepted by architect, 2026-12-21)
 qa's review of P2-31 (#152) asked for these limits on the host's unauthenticated work. They tighten §1.2 and §2.4 and change no message, so `protocol_version` does not change.
 
 1. **Source keying.** Rate limits and the half-open cap count per *source*: an IPv4 address, or an IPv6 /64, whatever the port (and, for IPv6, the scope id). Per-source state is kept in memory for at most 4096 sources. A full table forgets sources whose budget has refilled first, then the least recently used.
