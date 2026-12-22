@@ -361,6 +361,7 @@ std::vector<std::byte> encodeStartSession(const StartSession& s) {
   std::vector<std::byte> out;
   ByteWriter w(out, kMaxLobbyMessage);
   if (s.seats.size() > kMaxSeatsOnWire) return {};
+  w.u16(s.start_id);
   w.u8(s.session_mode);
   writeArray(w, s.ruleset_hash);
   w.u64(s.seed);
@@ -378,6 +379,7 @@ std::optional<StartSession> decodeStartSession(std::span<const std::byte> body) 
       body,
       [](ByteReader& r) -> std::optional<StartSession> {
         StartSession s;
+        s.start_id = r.u16();
         s.session_mode = r.u8();
         s.ruleset_hash = readArray<32>(r);
         s.seed = r.u64();
@@ -389,7 +391,7 @@ std::optional<StartSession> decodeStartSession(std::span<const std::byte> body) 
         s.save_media_mode = r.u8();
         s.save_media_size = r.u64();
         s.save_media_sha256 = readArray<32>(r);
-        if (!r.ok()) return std::nullopt;
+        if (!r.ok() || s.start_id == 0) return std::nullopt;
         // Blank media has no size or digest; any value there is malformed, not a host value.
         if (s.save_media_mode == static_cast<std::uint8_t>(SaveMediaMode::blank) &&
             (s.save_media_size != 0 || !allZero(s.save_media_sha256))) {
@@ -450,34 +452,55 @@ std::optional<HostRefused> decodeHostRefused(std::span<const std::byte> body) {
 
 std::vector<std::byte> encodeReady(const Ready& r) {
   std::vector<std::byte> out;
-  ByteWriter w(out, 64);
+  ByteWriter w(out, 66);
+  w.u16(r.start_id);
   writeArray(w, r.ruleset_hash);
   writeArray(w, r.save_media_hash);
   return out;
 }
 
 std::optional<Ready> decodeReady(std::span<const std::byte> body) {
-  if (body.size() != 64) return std::nullopt;
+  if (body.size() != 66) return std::nullopt;
   ByteReader r(body);
   Ready v;
+  v.start_id = r.u16();
   v.ruleset_hash = readArray<32>(r);
   v.save_media_hash = readArray<32>(r);
+  if (v.start_id == 0) return std::nullopt;
   return v;
 }
 
-std::vector<std::byte> encodeGo(std::uint64_t start_frame) {
+std::vector<std::byte> encodeGo(const Go& g) {
   std::vector<std::byte> out;
-  ByteWriter w(out, 8);
-  w.u64(start_frame);
+  ByteWriter w(out, 10);
+  w.u16(g.start_id);
+  w.u64(g.start_frame);
   return out;
 }
 
-std::optional<std::uint64_t> decodeGo(std::span<const std::byte> body) {
-  if (body.size() != 8) return std::nullopt;
+std::optional<Go> decodeGo(std::span<const std::byte> body) {
+  if (body.size() != 10) return std::nullopt;
   ByteReader r(body);
-  const std::uint64_t f = r.u64();
-  if (f != 0) return std::nullopt;
-  return f;
+  Go g;
+  g.start_id = r.u16();
+  g.start_frame = r.u64();
+  if (g.start_id == 0 || g.start_frame != 0) return std::nullopt;
+  return g;
+}
+
+std::vector<std::byte> encodeStartCancelled(StartId id) {
+  std::vector<std::byte> out;
+  ByteWriter w(out, 2);
+  w.u16(id);
+  return out;
+}
+
+std::optional<StartId> decodeStartCancelled(std::span<const std::byte> body) {
+  if (body.size() != 2) return std::nullopt;
+  ByteReader r(body);
+  const StartId id = r.u16();
+  if (id == 0) return std::nullopt;
+  return id;
 }
 
 // ---- the host's checks ----

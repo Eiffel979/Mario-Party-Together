@@ -39,6 +39,7 @@ Hello helloFor(const HostIdentity& h) {
 
 StartSession validStart() {
   StartSession s;
+  s.start_id = 1;
   s.session_mode = 0;
   s.ruleset_hash.fill(0x44);
   s.seed = 99;
@@ -93,8 +94,13 @@ TEST_CASE("lobby messages round-trip and reject anything else") {
   CHECK_FALSE(decodeClaimSeats(encodeClaimSeats(5)));
   CHECK(decodeKicked(encodeKicked(KickReason::banned)) == KickReason::banned);
   CHECK_FALSE(decodeKicked(std::vector<std::byte>{std::byte{3}}));
-  CHECK(decodeGo(encodeGo(0)) == std::uint64_t{0});
-  CHECK_FALSE(decodeGo(encodeGo(1)));
+  CHECK(decodeGo(encodeGo(Go{7, 0}))->start_id == 7);
+  CHECK_FALSE(decodeGo(encodeGo(Go{7, 1})));
+  CHECK_FALSE(decodeGo(encodeGo(Go{0, 0})));
+  CHECK(decodeStartCancelled(encodeStartCancelled(65535)) == StartId{65535});
+  CHECK_FALSE(decodeStartCancelled(encodeStartCancelled(0)));
+  CHECK(decodeReady(encodeReady(Ready{2, {}, {}}))->start_id == 2);
+  CHECK_FALSE(decodeReady(encodeReady(Ready{0, {}, {}})));
   CHECK_FALSE(decodeSetReady(std::vector<std::byte>(33, std::byte{2})));
   CHECK_FALSE(decodeHostRefused(encodeHostRefused(HostRefused{RefuseReason::dump, StartField::seats})));
   CHECK_FALSE(decodeRulesetOffer({}));
@@ -107,11 +113,16 @@ TEST_CASE("lobby messages round-trip and reject anything else") {
   CHECK_FALSE(decodeRefuse(encodeRefuse(Refuse{RefuseReason::dump, std::string(129, 'a')})));
   CHECK_FALSE(decodeRefuse(encodeRefuse(Refuse{RefuseReason::dump, "a\nb"})));
   CHECK_FALSE(decodeRefuse(encodeRefuse(Refuse{static_cast<RefuseReason>(0), {}})));
-  CHECK_FALSE(decodeRefuse(encodeRefuse(Refuse{static_cast<RefuseReason>(20), {}})));
+  CHECK(decodeRefuse(encodeRefuse(Refuse{RefuseReason::in_session, {}})));
+  CHECK_FALSE(decodeRefuse(encodeRefuse(Refuse{RefuseReason::in_session, "x"})));
+  CHECK_FALSE(decodeRefuse(encodeRefuse(Refuse{static_cast<RefuseReason>(21), {}})));
 
   // StartSession: blank media carries no size or digest; seat entries are bounded and well formed.
   StartSession s = validStart();
   CHECK(decodeStartSession(encodeStartSession(s)));
+  s.start_id = 0;
+  CHECK_FALSE(decodeStartSession(encodeStartSession(s)));
+  s = validStart();
   s.save_media_size = 1;
   CHECK_FALSE(decodeStartSession(encodeStartSession(s)));
   s = validStart();

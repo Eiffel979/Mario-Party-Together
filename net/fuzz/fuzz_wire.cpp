@@ -554,7 +554,8 @@ void fuzzLobby(std::span<const std::byte> in) {
   (void)roundTrip<lb::KickReason>(in, lb::decodeKicked, lb::encodeKicked);
   (void)roundTrip<lb::HostRefused>(in, lb::decodeHostRefused, lb::encodeHostRefused);
   (void)roundTrip<lb::Ready>(in, lb::decodeReady, lb::encodeReady);
-  (void)roundTrip<std::uint64_t>(in, lb::decodeGo, lb::encodeGo);
+  if (const auto g = roundTrip<lb::Go>(in, lb::decodeGo, lb::encodeGo)) require(g->start_frame == 0 && g->start_id != 0);
+  (void)roundTrip<lb::StartId>(in, lb::decodeStartCancelled, lb::encodeStartCancelled);
 }
 
 }  // namespace

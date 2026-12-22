@@ -441,7 +441,7 @@ TEST_CASE("a second Hello or a lobby message out of turn is that peer's fault") 
   Joiner& b = room.join(2);
   room.run(2 * kSecond);
   REQUIRE(b.lobby->phase() == LobbyPhase::lobby);
-  REQUIRE(b.node.endpoint.sendReliable(b.conn, static_cast<std::uint16_t>(MsgType::ready), encodeReady(Ready{}), true));
+  REQUIRE(b.node.endpoint.sendReliable(b.conn, static_cast<std::uint16_t>(MsgType::ready), encodeReady(Ready{1, {}, {}}), true));
   room.run(2 * kSecond);
   CHECK(room.host->peers().empty());
 }
@@ -477,4 +477,283 @@ TEST_CASE("a ready or seat claim that crosses StartSession is ignored, not a fau
   room.run(2 * kSecond);
   CHECK(room.host->phase() == LobbyPhase::started);
   CHECK(a.lobby->phase() == LobbyPhase::started);
+}
+
+// ---- start ids (amendment item 14a), in_session and the closing bound ----
+
+namespace {
+
+// An endpoint driven by hand, to put messages in exactly the order a test needs.
+struct Raw {
+  explicit Raw(NetworkSim& net) : node(net) {}
+  Node node;
+  ConnectionId conn = 0;
+  bool connected = false;
+  std::vector<DeliveredMessage> got;
+  void poll(std::uint64_t now) {
+    for (auto& e : node.endpoint.poll(now)) {
+      if (const auto* c = std::get_if<EvConnected>(&e)) {
+        connected = true;
+        if (conn == 0) conn = c->id;
+      }
+      if (auto* m = std::get_if<EvMessage>(&e)) got.push_back(std::move(m->message));
+    }
+  }
+  bool send(MsgType t, const std::vector<std::byte>& body) {
+    return node.endpoint.sendReliable(conn, static_cast<std::uint16_t>(t), body, true);
+  }
+  std::vector<DeliveredMessage> of(MsgType t) const {
+    std::vector<DeliveredMessage> out;
+    for (const auto& m : got) {
+      if (m.type == static_cast<std::uint16_t>(t)) out.push_back(m);
+    }
+    return out;
+  }
+};
+
+void step(Room& room, std::vector<Raw*> raws, std::uint64_t duration_us) {
+  const std::uint64_t end = room.net.now() + duration_us;
+  while (room.net.now() < end) {
+    room.net.advanceBy(kTickUs);
+    room.host->tick(room.net.now());
+    for (auto& j : room.joiners) j->lobby->tick(room.net.now());
+    for (Raw* r : raws) r->poll(room.net.now());
+  }
+}
+
+Raw& rawJoin(Room& room, std::vector<std::unique_ptr<Raw>>& keep, Hello hello) {
+  keep.push_back(std::make_unique<Raw>(room.net));
+  Raw& r = *keep.back();
+  r.conn = r.node.endpoint.connect(room.host_node.socket.address(), room.keys.public_key, room.net.now());
+  for (int t = 0; t < 200 && !r.connected; ++t) step(room, {&r}, kTickUs);
+  REQUIRE(r.connected);
+  REQUIRE(r.send(MsgType::hello, encodeHello(hello)));
+  return r;
+}
+
+}  // namespace
+
+TEST_CASE("a stale Ready from a cancelled start never counts for the next one (14a)") {
+  Room room({});
+  std::vector<std::unique_ptr<Raw>> keep;
+  Raw& p = rawJoin(room, keep, helloFor(identity(), 1));
+  step(room, {&p}, 1 * kSecond);
+  REQUIRE(p.of(MsgType::welcome).size() == 1);
+  const Sha256 offer = room.host->offerHash();
+  REQUIRE(p.send(MsgType::set_ready, encodeSetReady(SetReady{true, offer})));
+  step(room, {&p}, 500 * kMillisecond);
+  REQUIRE(room.host->isReady(1));
+
+  // Start 1, cancelled at once. The peer's SetReady that crossed start 1 lands after the cancel
+  // and counts, so the host can start again before start 1's Ready arrives.
+  REQUIRE(room.host->start());
+  REQUIRE(room.host->cancelStart());
+  REQUIRE(p.send(MsgType::set_ready, encodeSetReady(SetReady{true, offer})));
+  step(room, {&p}, 500 * kMillisecond);
+  REQUIRE(room.host->isReady(1));
+  REQUIRE(room.host->start());  // start 2
+
+  // Start 1's Ready arrives now: ignored. The peer is not loaded, no Go, no fault.
+  REQUIRE(p.send(MsgType::ready, encodeReady(Ready{1, offer, {}})));
+  step(room, {&p}, 500 * kMillisecond);
+  CHECK(room.host->phase() == LobbyPhase::starting);
+  CHECK(room.host->peers().size() == 1);
+  CHECK(p.of(MsgType::go).empty());
+
+  // The real Ready for start 2: Go for start 2.
+  REQUIRE(p.send(MsgType::ready, encodeReady(Ready{2, offer, {}})));
+  step(room, {&p}, 500 * kMillisecond);
+  CHECK(room.host->phase() == LobbyPhase::started);
+  const auto gos = p.of(MsgType::go);
+  REQUIRE(gos.size() == 1);
+  CHECK(decodeGo(gos[0].body)->start_id == 2);
+  const auto starts = p.of(MsgType::start_session);
+  REQUIRE(starts.size() == 2);
+  CHECK(decodeStartSession(starts[0].body)->start_id == 1);
+  CHECK(decodeStartSession(starts[1].body)->start_id == 2);
+  const auto cancels = p.of(MsgType::start_cancelled);
+  REQUIRE(cancels.size() == 1);
+  CHECK(decodeStartCancelled(cancels[0].body) == StartId{1});
+}
+
+TEST_CASE("a Ready for a start id never issued is a protocol fault") {
+  Room room({});
+  std::vector<std::unique_ptr<Raw>> keep;
+  Raw& p = rawJoin(room, keep, helloFor(identity(), 1));
+  step(room, {&p}, 1 * kSecond);
+  REQUIRE(p.send(MsgType::set_ready, encodeSetReady(SetReady{true, room.host->offerHash()})));
+  step(room, {&p}, 500 * kMillisecond);
+  REQUIRE(room.host->start());
+  REQUIRE(p.send(MsgType::ready, encodeReady(Ready{2, room.host->offerHash(), {}})));
+  step(room, {&p}, 1 * kSecond);
+  CHECK(room.host->peers().empty());
+  CHECK(room.host->phase() == LobbyPhase::lobby);
+}
+
+TEST_CASE("a peer ignores a Go or StartCancelled for an older start and faults on an unknown one") {
+  REQUIRE(mpt::net::crypto::initialize());
+  NetworkSim net(9);
+  net.setDefaultProfile(*profileByName("o2"));
+  const auto keys = mpt::net::crypto::generateKeyPair();
+  const auto offer = ruleset('q');
+  const Sha256 offer_hash = mpt::Sha256::of(offer);
+
+  auto session = [&](StartId id) {
+    StartSession s;
+    s.start_id = id;
+    s.ruleset_hash = offer_hash;
+    s.seed = 1;
+    s.seats = {{SeatWire::human, 0, 0}, {SeatWire::human, 1, 0}};
+    s.input_delay = 2;
+    s.checkpoint_interval = kCheckpointInterval;
+    return encodeStartSession(s);
+  };
+  struct Rig {
+    Rig(NetworkSim& n, const mpt::net::crypto::KeyPair& k) : host(n), peer_node(n) {
+      host.node.endpoint.listen(k);
+      const ConnectionId c = peer_node.endpoint.connect(host.node.socket.address(), k.public_key, n.now());
+      lobby = std::make_unique<PeerLobby>(peer_node.endpoint, c, helloFor(identity(), 1), PeerLimits{}, nullptr);
+    }
+    void run(NetworkSim& n, std::uint64_t us) {
+      const std::uint64_t end = n.now() + us;
+      while (n.now() < end) {
+        n.advanceBy(kTickUs);
+        host.poll(n.now());
+        lobby->tick(n.now());
+      }
+    }
+    Raw host;
+    Node peer_node;
+    std::unique_ptr<PeerLobby> lobby;
+  };
+
+  SUBCASE("stale ids are ignored") {
+    Rig rig(net, keys);
+    rig.run(net, 1 * kSecond);
+    REQUIRE(rig.host.of(MsgType::hello).size() == 1);
+    REQUIRE(rig.host.send(MsgType::welcome, encodeWelcome(1)));
+    REQUIRE(rig.host.send(MsgType::ruleset_offer, offer));
+    REQUIRE(rig.host.send(MsgType::start_session, session(1)));
+    REQUIRE(rig.host.send(MsgType::start_cancelled, encodeStartCancelled(1)));
+    REQUIRE(rig.host.send(MsgType::go, encodeGo(Go{1, 0})));             // for start 1: ignored
+    REQUIRE(rig.host.send(MsgType::start_cancelled, encodeStartCancelled(1)));  // again: ignored
+    REQUIRE(rig.host.send(MsgType::start_session, session(2)));
+    rig.run(net, 1 * kSecond);
+    CHECK(rig.lobby->phase() == LobbyPhase::starting);
+    const auto readies = rig.host.of(MsgType::ready);
+    REQUIRE(readies.size() == 2);
+    CHECK(decodeReady(readies[0].body)->start_id == 1);
+    CHECK(decodeReady(readies[1].body)->start_id == 2);
+    REQUIRE(rig.host.send(MsgType::go, encodeGo(Go{2, 0})));
+    rig.run(net, 1 * kSecond);
+    CHECK(rig.lobby->phase() == LobbyPhase::started);
+  }
+  SUBCASE("an id never issued closes the connection") {
+    Rig rig(net, keys);
+    rig.run(net, 1 * kSecond);
+    REQUIRE(rig.host.send(MsgType::welcome, encodeWelcome(1)));
+    REQUIRE(rig.host.send(MsgType::ruleset_offer, offer));
+    REQUIRE(rig.host.send(MsgType::start_session, session(1)));
+    REQUIRE(rig.host.send(MsgType::start_cancelled, encodeStartCancelled(4)));
+    rig.run(net, 1 * kSecond);
+    CHECK(rig.lobby->phase() == LobbyPhase::closed);
+    CHECK(rig.lobby->closeReason() == CloseReason::malformed);
+  }
+  SUBCASE("a StartSession that does not raise the id is malformed") {
+    Rig rig(net, keys);
+    rig.run(net, 1 * kSecond);
+    REQUIRE(rig.host.send(MsgType::welcome, encodeWelcome(1)));
+    REQUIRE(rig.host.send(MsgType::ruleset_offer, offer));
+    REQUIRE(rig.host.send(MsgType::start_session, session(2)));
+    REQUIRE(rig.host.send(MsgType::start_cancelled, encodeStartCancelled(2)));
+    REQUIRE(rig.host.send(MsgType::start_session, session(1)));
+    rig.run(net, 1 * kSecond);
+    CHECK(rig.lobby->closeReason() == CloseReason::malformed);
+  }
+}
+
+TEST_CASE("a cancel drops the start's media wait, and the peer readies again") {
+  Room room({});
+  PeerLimits priv;
+  priv.joined = JoinKind::private_room;
+  Joiner& a = room.join(1, priv);
+  room.run(2 * kSecond);
+  std::vector<std::byte> image(256, std::byte{5});
+  REQUIRE(room.host->setSaveMedia(image));
+  REQUIRE(a.lobby->setReady(true));
+  room.run(1 * kSecond);
+  REQUIRE(room.host->start());
+  room.run(1 * kSecond);
+  REQUIRE(a.lobby->waitingForMedia());
+  REQUIRE(room.host->cancelStart());
+  room.run(1 * kSecond);
+  CHECK(a.lobby->phase() == LobbyPhase::lobby);
+  CHECK_FALSE(a.lobby->waitingForMedia());
+  CHECK_FALSE(a.lobby->provideSaveMedia(image));  // the transfer for that start is gone
+  CHECK_FALSE(room.host->isReady(*a.lobby->self()));
+  REQUIRE(a.lobby->setReady(true));
+  room.run(1 * kSecond);
+  REQUIRE(room.host->start());
+  room.run(1 * kSecond);
+  REQUIRE(a.lobby->provideSaveMedia(image));
+  room.run(1 * kSecond);
+  CHECK(a.lobby->phase() == LobbyPhase::started);
+}
+
+TEST_CASE("a joiner arriving while the room starts is refused with in_session") {
+  Room room({});
+  PeerLimits priv;
+  priv.joined = JoinKind::private_room;
+  Joiner& a = room.join(1, priv);
+  room.run(2 * kSecond);
+  REQUIRE(room.host->setSaveMedia(std::vector<std::byte>(64, std::byte{1})));
+  REQUIRE(a.lobby->setReady(true));
+  room.run(1 * kSecond);
+  REQUIRE(room.host->start());  // waits on a's media, so it stays starting
+  Joiner& b = room.join(2);
+  room.run(2 * kSecond);
+  REQUIRE(b.lobby->refused());
+  CHECK(b.lobby->refused()->reason == RefuseReason::in_session);
+  CHECK(b.lobby->refused()->host_value.empty());
+}
+
+TEST_CASE("connections waiting to close after a Refuse are bounded") {
+  Room room({});
+  std::vector<std::unique_ptr<Raw>> keep;
+  Hello bad = helloFor(identity(), 1);
+  bad.dump_sha256.fill(0xEE);
+  std::size_t most = 0;
+  for (int batch = 0; batch < 3; ++batch) {
+    // Eight at a time (the Hello wait holds 8), all connected before any sends Hello.
+    std::vector<Raw*> group;
+    for (int i = 0; i < 8; ++i) {
+      keep.push_back(std::make_unique<Raw>(room.net));
+      Raw& r = *keep.back();
+      r.conn = r.node.endpoint.connect(room.host_node.socket.address(), room.keys.public_key, room.net.now());
+      group.push_back(&r);
+    }
+    for (int t = 0; t < 200; ++t) {
+      if (std::all_of(group.begin(), group.end(), [](Raw* r) { return r->connected; })) break;
+      step(room, group, kTickUs);
+    }
+    for (Raw* r : group) {
+      REQUIRE(r->connected);
+      REQUIRE(r->send(MsgType::hello, encodeHello(bad)));
+      r->poll(room.net.now());  // the Hello goes out; from here this joiner never reads or acks
+    }
+    for (int t = 0; t < 10; ++t) {
+      room.net.advanceBy(kTickUs);
+      room.host->tick(room.net.now());
+      most = std::max(most, room.host->closingCount());
+    }
+  }
+  CHECK(most == HostLobby::kMaxClosing);
+  // More refusals than the bound (o2 may lose a Hello these joiners never resend).
+  CHECK(room.host->refusals().size() > HostLobby::kMaxClosing);
+  // Each closes by its deadline at the latest.
+  for (int t = 0; t < 200; ++t) {
+    room.net.advanceBy(kTickUs);
+    room.host->tick(room.net.now());
+  }
+  CHECK(room.host->closingCount() == 0);
 }

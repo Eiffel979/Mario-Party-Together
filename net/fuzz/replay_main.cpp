@@ -123,6 +123,7 @@ std::vector<Bytes> seeds() {
   state.peers = {{1, true, 40}, {2, false, 0xFFFF}};
   out.push_back(toU8(lb::encodeLobbyState(state)));
   lb::StartSession start;
+  start.start_id = 1;
   start.seed = 0x1234;
   start.seats = state.seats;
   start.input_delay = 3;
@@ -136,8 +137,9 @@ std::vector<Bytes> seeds() {
   out.push_back(toU8(lb::encodeClaimSeats(2)));
   out.push_back(toU8(lb::encodeKicked(lb::KickReason::banned)));
   out.push_back(toU8(lb::encodeHostRefused(lb::HostRefused{lb::RefuseReason::host_values, lb::StartField::seats})));
-  out.push_back(toU8(lb::encodeReady(lb::Ready{})));
-  out.push_back(toU8(lb::encodeGo(0)));
+  out.push_back(toU8(lb::encodeReady(lb::Ready{3, {}, {}})));
+  out.push_back(toU8(lb::encodeGo(lb::Go{3, 0})));
+  out.push_back(toU8(lb::encodeStartCancelled(3)));
   out.push_back({});
 
   // Raw bodies whose first byte picks the handshake fuzz modes (fuzz_wire.cpp): bit 1 a valid

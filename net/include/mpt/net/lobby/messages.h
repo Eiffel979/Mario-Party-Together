@@ -9,13 +9,17 @@
 //   0x0102 Welcome       host -> joiner  {peer_id u16}: 1-65535, never reused in a room
 //   0x0103 Refuse        host -> joiner  {reason u8, host_value str8}, then close
 //   0x0104 LobbyState    host -> peer    seats, readiness, pings, the offer's hash and save mode
-//   0x0105 StartSession  host -> peer    the session's values (§3.2.3, amended: the ruleset by hash)
-//   0x0106 Ready         peer -> host    {ruleset_hash [32], save_media_hash [32]} (§3.2.5)
-//   0x0107 Go            host -> peer    {start_frame u64}, always 0 (§3.2.7)
+//   0x0105 StartSession  host -> peer    {start_id u16, ...}: the session's values (§3.2.3, amended)
+//   0x0106 Ready         peer -> host    {start_id u16, ruleset_hash [32], save_media_hash [32]}
+//   0x0107 Go            host -> peer    {start_id u16, start_frame u64}; start_frame is always 0
 //   0x0108 HostRefused   peer -> host    {reason u8, field u8}: a host value it will not take
 //   0x0109 RulesetOffer  host -> peer    the canonical ruleset bytes (ADR 0016), nothing else
 //   0x010A SetReady      peer -> host    {ready u8, ruleset_hash [32]}: lobby readiness for an offer
 //   0x010B ClaimSeats    peer -> host    {count u8}: 1-4 seats wanted in all
+//   0x010C StartCancelled host -> peer   {start_id u16}: that start is off, back to the lobby
+//
+// Every start attempt has a start_id, 1 upwards in a room and never reused, so a Ready, Go or
+// StartCancelled from an earlier attempt can never count for a later one.
 //   0x0501 Kicked        host -> peer    {reason u8}: kicked = 1, banned = 2; then close
 //
 // A str8 is a u8 length then that many bytes of printable ASCII (0x20-0x7E).
@@ -46,6 +50,7 @@ enum class MsgType : std::uint16_t {
   ruleset_offer = 0x0109,
   set_ready = 0x010A,
   claim_seats = 0x010B,
+  start_cancelled = 0x010C,
   kicked = 0x0501,
 };
 
@@ -110,8 +115,9 @@ enum class RefuseReason : std::uint8_t {
   timeout = 17,
   host_values = 18,  // the peer's side: it refused one of the host's values (§3.2.4)
   role = 19,         // a spectator: reserved, refused in Phase 2 (R-4)
+  in_session = 20,   // the room has started (or is starting) its session: no joins until it ends
 };
-inline constexpr std::uint8_t kMaxRefuseReason = 19;
+inline constexpr std::uint8_t kMaxRefuseReason = 20;
 // Whether a reason compares a value (so Refuse carries the host's), or compares nothing.
 bool refuseCarriesValue(RefuseReason r);
 
@@ -180,7 +186,10 @@ std::optional<KickReason> decodeKicked(std::span<const std::byte> body);
 // The host's values (§3.2.3, as amended). The decoder checks structure only (sizes, the encoder's
 // form); checkStartSession then checks each value against what this peer accepts, so a refusal can
 // name the field.
+using StartId = std::uint16_t;  // 1 upwards per room; 0 is never sent
+
 struct StartSession {
+  StartId start_id = 0;
   std::uint8_t session_mode = 0;
   Sha256 ruleset_hash{};  // must name the latest RulesetOffer
   std::uint64_t seed = 0;
@@ -226,14 +235,22 @@ std::vector<std::byte> encodeHostRefused(const HostRefused& r);
 std::optional<HostRefused> decodeHostRefused(std::span<const std::byte> body);
 
 struct Ready {
+  StartId start_id = 0;
   Sha256 ruleset_hash{};
   Sha256 save_media_hash{};  // SHA-256 of the image; all zero for blank media
 };
 std::vector<std::byte> encodeReady(const Ready& r);
 std::optional<Ready> decodeReady(std::span<const std::byte> body);
 
-std::vector<std::byte> encodeGo(std::uint64_t start_frame);
-std::optional<std::uint64_t> decodeGo(std::span<const std::byte> body);  // only 0 is accepted
+struct Go {
+  StartId start_id = 0;
+  std::uint64_t start_frame = 0;  // only 0 is accepted
+};
+std::vector<std::byte> encodeGo(const Go& g);
+std::optional<Go> decodeGo(std::span<const std::byte> body);
+
+std::vector<std::byte> encodeStartCancelled(StartId id);
+std::optional<StartId> decodeStartCancelled(std::span<const std::byte> body);  // 1-65535
 
 // A seat table is valid when it has at most kMaxPlayers seats and each human peer's pads are
 // exactly 0 to (its seat count - 1).

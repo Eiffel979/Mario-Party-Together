@@ -137,6 +137,13 @@ void HostLobby::refuseAndClose(ConnectionId conn, Refuse r) {
 void HostLobby::closeAfterSend(ConnectionId conn) {
   // From here the connection is no one's: its messages are ignored until it closes.
   std::erase_if(awaiting_, [&](const Awaiting& a) { return a.conn == conn; });
+  if (closing_.size() >= kMaxClosing) {
+    // Full: the one closest to its deadline closes now, unacknowledged.
+    const auto oldest = std::min_element(closing_.begin(), closing_.end(),
+                                         [](const auto& a, const auto& b) { return a.second < b.second; });
+    endpoint_.close(oldest->first, CloseReason::normal);
+    closing_.erase(oldest);
+  }
   closing_.emplace(conn, now_us_ + kCloseLingerUs);
 }
 
@@ -174,14 +181,27 @@ void HostLobby::dropMember(PeerId peer) {
 }
 
 void HostLobby::abortStart() {
-  // A peer left between StartSession and Go: back to the lobby, and everyone readies again.
+  // Back to the lobby, and everyone readies again. StartCancelled names the attempt, so nothing
+  // sent for it (a Ready, a Go) can count for a later one.
+  const StartId id = start_->start_id;
   phase_ = LobbyPhase::lobby;
-  start_cancelled_ = true;
   start_.reset();
-  for (auto& [id, m] : members_) {
+  std::vector<ConnectionId> conns;
+  for (auto& [peer, m] : members_) {
     m.loaded.reset();
     m.ready = false;
+    conns.push_back(m.conn);
   }
+  const auto body = encodeStartCancelled(id);
+  for (ConnectionId c : conns) (void)send(c, MsgType::start_cancelled, body);
+  // The media transfer for that attempt stops with it (P2-35 seam: nothing in flight yet).
+}
+
+bool HostLobby::cancelStart() {
+  if (phase_ != LobbyPhase::starting) return false;
+  abortStart();
+  if (!members_.empty()) broadcastState();
+  return true;
 }
 
 void HostLobby::tick(std::uint64_t now_us) {
@@ -218,7 +238,7 @@ void HostLobby::handle(const EndpointEvent& e, std::uint64_t now_us) {
   if (const auto* c = std::get_if<EvConnected>(&e)) {
     if (!c->incoming) return;
     if (phase_ != LobbyPhase::lobby) {
-      refuseAndClose(c->id, Refuse{RefuseReason::host_ending, {}});
+      refuseAndClose(c->id, Refuse{RefuseReason::in_session, {}});
       return;
     }
     if (awaiting_.size() >= kMaxAwaitingHello) {  // the oldest waiting connection goes
@@ -301,9 +321,10 @@ void HostLobby::onMemberMessage(PeerId peer, const DeliveredMessage& m) {
     }
     case MsgType::ready: {
       const auto r = decodeReady(m.body);
-      if (!r) return protocolFault();
-      if (phase_ == LobbyPhase::lobby && start_cancelled_) return;  // crossed the cancel: a race
-      if (phase_ != LobbyPhase::starting || members_.at(peer).loaded) return protocolFault();
+      if (!r || r->start_id > last_start_id_) return protocolFault();  // an id never issued
+      // For an earlier attempt (it crossed a cancel): ignored.
+      if (phase_ != LobbyPhase::starting || r->start_id != start_->start_id) return;
+      if (members_.at(peer).loaded) return protocolFault();  // a second Ready for this attempt
       return onReady(peer, *r);
     }
     case MsgType::host_refused: {
@@ -364,7 +385,7 @@ void HostLobby::onReady(PeerId peer, const Ready& r) {
   s.input_delay = start_->input_delay;
   s.ruleset = offer_;
   s.save_media = media_;
-  const auto go = encodeGo(0);
+  const auto go = encodeGo(Go{start_->start_id, 0});
   for (const auto& [id, member] : s.peers) (void)send(member, MsgType::go, go);
   started_ = std::move(s);
   by_conn_.clear();  // lockstep owns the connections from here
@@ -430,8 +451,9 @@ bool HostLobby::kick(PeerId peer, bool ban) {
 bool HostLobby::start() {
   if (phase_ != LobbyPhase::lobby || members_.empty()) return false;
   if (!std::all_of(members_.begin(), members_.end(), [](const auto& kv) { return kv.second.ready; })) return false;
-  if (!validSeats(seats_)) return false;
+  if (!validSeats(seats_) || last_start_id_ == 0xFFFF) return false;
   StartSession s;
+  s.start_id = static_cast<StartId>(++last_start_id_);
   s.session_mode = static_cast<std::uint8_t>(SessionMode::lockstep);
   s.ruleset_hash = offer_hash_;
   s.seed = config_.seed;
@@ -445,7 +467,6 @@ bool HostLobby::start() {
   }
   const auto body = encodeStartSession(s);
   start_ = s;
-  start_cancelled_ = false;
   phase_ = LobbyPhase::starting;
   std::vector<ConnectionId> conns;
   for (const auto& [id, m] : members_) conns.push_back(m.conn);
@@ -588,20 +609,14 @@ void PeerLobby::onMessage(const DeliveredMessage& m) {
     case MsgType::lobby_state: {
       auto s = decodeLobbyState(m.body);
       if (!s) return malformed();
-      if (phase_ == LobbyPhase::starting) {
-        // A peer left between StartSession and Go: the host is back in the lobby (pending ruling,
-        // question 10). The start is off and readiness starts over.
-        start_.reset();
-        media_.reset();
-        media_wanted_ = false;
-        phase_ = LobbyPhase::lobby;
-      }
       state_ = std::move(*s);
       return;
     }
     case MsgType::start_session: {
       auto s = decodeStartSession(m.body);
-      if (!s || phase_ != LobbyPhase::lobby) return malformed();
+      // Each attempt has a new, higher id, and comes after the previous one's StartCancelled.
+      if (!s || phase_ != LobbyPhase::lobby || s->start_id <= last_start_id_) return malformed();
+      last_start_id_ = s->start_id;
       if (const auto bad = checkStartSession(*s, limits_, offer_hash_, *self_)) return refuseHost(*bad);
       start_ = std::move(*s);
       phase_ = LobbyPhase::starting;
@@ -609,10 +624,23 @@ void PeerLobby::onMessage(const DeliveredMessage& m) {
       if (!media_wanted_) sendReady();
       return;
     }
+    case MsgType::start_cancelled: {
+      const auto id = decodeStartCancelled(m.body);
+      if (!id || *id > last_start_id_) return malformed();  // an id never issued
+      if (phase_ != LobbyPhase::starting || *id != start_->start_id) return;  // an earlier attempt
+      // Back to the lobby: the start, its media (and any transfer of it) are dropped.
+      start_.reset();
+      media_.reset();
+      media_wanted_ = false;
+      phase_ = LobbyPhase::lobby;
+      return;
+    }
     case MsgType::go: {
       const auto g = decodeGo(m.body);
+      if (!g || g->start_id > last_start_id_) return malformed();
+      if (phase_ != LobbyPhase::starting || g->start_id != start_->start_id) return;  // an earlier attempt
       // Go only after this peer sent Ready, which needs its media.
-      if (!g || phase_ != LobbyPhase::starting || (media_wanted_ && !media_)) return malformed();
+      if (media_wanted_ && !media_) return malformed();
       StartedSession s;
       s.seats = *toSeatTable(start_->seats);
       s.peers[lockstep::kHostPeer] = host_;
@@ -632,6 +660,7 @@ void PeerLobby::onMessage(const DeliveredMessage& m) {
 
 void PeerLobby::sendReady() {
   Ready r;
+  r.start_id = start_->start_id;
   r.ruleset_hash = offer_hash_.value_or(Sha256{});
   r.save_media_hash = media_ ? hashOf(*media_) : Sha256{};
   (void)send(MsgType::ready, encodeReady(r));

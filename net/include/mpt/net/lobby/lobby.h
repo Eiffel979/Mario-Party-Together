@@ -57,6 +57,8 @@ class HostLobby {
   // A Refuse or Kicked is acknowledged before the connection closes, for at most this long: a
   // Close sent at once would overtake it (ReliableLink::close sends only the Close).
   static constexpr std::uint64_t kCloseLingerUs = 2'000'000;
+  // At most this many connections linger so; past it the nearest deadline closes at once.
+  static constexpr std::size_t kMaxClosing = 16;
   // After Go the lobby still polls when ticked (so Go and Close go out) and keeps what arrives for
   // the driver, up to this many events. The driver should take over at once.
   static constexpr std::size_t kMaxLeftover = 4096;
@@ -81,7 +83,8 @@ class HostLobby {
   bool setSeat(std::size_t index, SeatWire kind);  // empty or cpu, for a seat no peer holds
   bool setInputDelay(std::uint8_t delay);           // 2-15
   bool kick(PeerId peer, bool ban);
-  bool start();  // every peer lobby-ready: sends StartSession
+  bool start();  // every peer lobby-ready: sends StartSession with the next start id
+  bool cancelStart();  // starting: sends StartCancelled, back to the lobby
   void close();  // the host leaves the lobby: the room closes
 
   LobbyPhase phase() const { return phase_; }
@@ -89,6 +92,7 @@ class HostLobby {
   std::vector<PeerId> peers() const;
   bool isReady(PeerId peer) const;
   std::size_t awaitingHello() const { return awaiting_.size(); }
+  std::size_t closingCount() const { return closing_.size(); }
   const Sha256& offerHash() const { return offer_hash_; }
   // Refusals sent, for tests and the host's log.
   const std::vector<Refuse>& refusals() const { return refusals_; }
@@ -152,7 +156,7 @@ class HostLobby {
   std::vector<Refuse> refusals_;
   std::vector<StartField> peer_refusals_;
   std::optional<StartSession> start_;
-  bool start_cancelled_ = false;  // a Ready may still cross the cancel
+  std::uint32_t last_start_id_ = 0;  // the latest StartSession's id; 0 before the first
   std::optional<StartedSession> started_;
   std::uint64_t now_us_ = 0;
   std::uint64_t last_refresh_us_ = 0;
@@ -216,6 +220,7 @@ class PeerLobby {
   std::vector<std::byte> offer_;
   std::optional<Sha256> offer_hash_;
   std::optional<StartSession> start_;
+  StartId last_start_id_ = 0;  // the highest StartSession id seen
   bool media_wanted_ = false;
   std::optional<std::vector<std::byte>> media_;
   std::optional<StartedSession> started_;
