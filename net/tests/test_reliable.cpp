@@ -190,6 +190,25 @@ TEST_CASE("RTT comes from ping and pong and sets the retransmission timeout") {
   CHECK(a.link.rttSamples().size() == 1);
 }
 
+TEST_CASE("Ping tokens count from the link's creation, not the machine's clock (qa A8)") {
+  const std::uint64_t uptime = 9'000'000'000;  // the link is made 2.5 hours after boot
+  Side a(uptime), b(uptime);
+  auto ping = a.link.flush(uptime + 30 * kMs, a.next_seq);
+  REQUIRE(ping.size() == 1);
+  wire::MessageStreamReader reader(ping[0]);
+  wire::MessageView m;
+  REQUIRE(reader.next(m) == wire::MessageStreamReader::Next::message);
+  REQUIRE(m.type == static_cast<std::uint16_t>(TransportMsg::ping));
+  wire::ByteReader r(m.body);
+  CHECK(r.u64() == 30 * kMs);
+  // The RTT still comes out right.
+  b.link.onPacket(a.next_seq++, ping[0], uptime + 50 * kMs);
+  auto pong = b.link.flush(uptime + 50 * kMs, b.next_seq);
+  a.link.onPacket(b.next_seq++, pong[0], uptime + 70 * kMs);
+  REQUIRE(a.link.smoothedRttUs());
+  CHECK(*a.link.smoothedRttUs() == 40 * kMs);
+}
+
 TEST_CASE("closing sends one Close and the peer sees the reason") {
   Side a(0), b(0);
   pump(a, b, 0);

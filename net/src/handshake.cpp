@@ -69,10 +69,11 @@ CookieJar::CookieJar(std::optional<crypto::Key32> key) {
 CookieJar::~CookieJar() { crypto::wipe(key_.data(), key_.size()); }
 
 Cookie CookieJar::forBucket(const NetAddress& from, std::uint64_t bucket) const {
-  std::array<std::uint8_t, 19 + 8> msg{};
+  constexpr std::size_t kAddr = NetAddress::kBytesSize;
+  std::array<std::uint8_t, kAddr + 8> msg{};
   const auto addr = from.bytes();
   std::copy(addr.begin(), addr.end(), msg.begin());
-  for (int i = 0; i < 8; ++i) msg[19 + static_cast<std::size_t>(i)] = static_cast<std::uint8_t>(bucket >> (8 * i));
+  for (std::size_t i = 0; i < 8; ++i) msg[kAddr + i] = static_cast<std::uint8_t>(bucket >> (8 * i));
   return crypto::keyedHash16(key_, msg);
 }
 
@@ -158,31 +159,43 @@ std::uint32_t HandshakeResponder::newConnId() const {
 }
 
 void HandshakeResponder::makeRoomFor(const NetAddress& from) {
-  // Evict the oldest, SYN-cache style, instead of refusing newcomers (R15-20).
-  const auto from_count = static_cast<std::size_t>(
-      std::count_if(half_open_.begin(), half_open_.end(), [&](const HalfOpen& h) { return h.from == from; }));
-  if (from_count >= kMaxHalfOpenPerAddress) {
-    auto oldest = std::find_if(half_open_.begin(), half_open_.end(), [&](const HalfOpen& h) { return h.from == from; });
+  // Evict the oldest, SYN-cache style, instead of refusing newcomers (R15-20). An evicted joiner
+  // has its hs_resp and never resends, so it fails only when its link times out (10 s) and the
+  // app retries: the caps are set so honest joiners never meet them (#159 B2).
+  auto count = [&](auto match) {
+    return static_cast<std::size_t>(std::count_if(half_open_.begin(), half_open_.end(), match));
+  };
+  auto evictFirst = [&](auto match) {
+    auto oldest = std::find_if(half_open_.begin(), half_open_.end(), match);
     oldest->session.keys.wipeKeys();
     half_open_.erase(oldest);
-  }
-  if (half_open_.size() >= kMaxHalfOpen) {
-    half_open_.front().session.keys.wipeKeys();
-    half_open_.erase(half_open_.begin());
-  }
+  };
+  auto same_address = [&](const HalfOpen& h) { return h.from == from; };
+  if (count(same_address) >= kMaxHalfOpenPerAddress) evictFirst(same_address);
+  const NetAddress source = from.source();
+  auto same_source = [&](const HalfOpen& h) { return h.from.source() == source; };
+  if (count(same_source) >= kMaxHalfOpenPerSource) evictFirst(same_source);
+  if (half_open_.size() >= kMaxHalfOpen) evictFirst([](const HalfOpen&) { return true; });
 }
 
 std::optional<HandshakeResponder::Reply> HandshakeResponder::onInit(const NetAddress& from,
                                                                      const wire::ParsedDatagram& p,
-                                                                     std::uint64_t now_us) {
-  if (p.header.type != PacketType::hs_init || p.body.size() != wire::kHsInitBody || p.header.conn_id != 0) {
+                                                                     std::uint64_t now_us, Drop* drop) {
+  Drop ignored = Drop::none;
+  Drop& why = drop ? *drop : ignored;
+  why = Drop::none;
+  auto dropped = [&](Drop d) -> std::optional<Reply> {
+    why = d;
     return std::nullopt;
+  };
+  if (p.header.type != PacketType::hs_init || p.body.size() != wire::kHsInitBody || p.header.conn_id != 0) {
+    return dropped(Drop::malformed);
   }
   ByteReader r(p.body);
   const std::uint8_t flags = r.u8();
   const auto cookie_bytes = r.bytes(16);
   const auto message1 = r.bytes(kHsNoiseMessageSize);
-  if (!r.ok() || (flags & ~kInitFlagCookie) != 0) return std::nullopt;
+  if (!r.ok() || (flags & ~kInitFlagCookie) != 0) return dropped(Drop::malformed);
 
   Cookie cookie{};
   std::memcpy(cookie.data(), cookie_bytes.data(), cookie.size());
@@ -193,12 +206,12 @@ std::optional<HandshakeResponder::Reply> HandshakeResponder::onInit(const NetAdd
     const auto fb = std::as_bytes(std::span(fresh));
     body.insert(body.end(), fb.begin(), fb.end());
     body.insert(body.end(), message1.begin(), message1.begin() + 32);
-    return Reply{handshakeDatagram(PacketType::hs_cookie, 0, body), std::nullopt};
+    return Reply{handshakeDatagram(PacketType::hs_cookie, 0, body), std::nullopt, (flags & kInitFlagCookie) != 0};
   }
   if (p.header.wire_version != wire::kWireVersion) {
     // Only after a valid cookie, and never larger than the request (ADR 0015 §2.1).
     const std::byte version{wire::kWireVersion};
-    return Reply{handshakeDatagram(PacketType::version_refused, 0, std::span(&version, 1)), std::nullopt};
+    return Reply{handshakeDatagram(PacketType::version_refused, 0, std::span(&version, 1)), std::nullopt, false};
   }
 
   expire(now_us);
@@ -206,18 +219,20 @@ std::optional<HandshakeResponder::Reply> HandshakeResponder::onInit(const NetAdd
   std::memcpy(ephemeral.data(), message1.data(), ephemeral.size());
   for (const HalfOpen& h : half_open_) {
     if (h.from == from && crypto::equalConstantTime(h.initiator_ephemeral, ephemeral)) {
-      return Reply{h.response, std::nullopt};  // a resend or a replay: answer the same, keep the session
+      return Reply{h.response, std::nullopt, false};  // a resend or a replay: answer the same, keep the session
     }
   }
+  // Only new handshakes cost Noise work, so only they spend the source's tokens (qa A2).
+  if (!init_limit_.take(from, now_us)) return dropped(Drop::rate_limited);
   crypto::NoiseNK noise = crypto::NoiseNK::responder(static_keys_, prologue());
   std::vector<std::byte> payload;
-  if (!noise.readMessage(message1, payload)) return std::nullopt;
+  if (!noise.readMessage(message1, payload)) return dropped(Drop::auth_failed);
   const auto initiator_id = readU32(payload);
-  if (!initiator_id || *initiator_id == 0) return std::nullopt;
+  if (!initiator_id || *initiator_id == 0) return dropped(Drop::auth_failed);
 
   const std::uint32_t local_id = newConnId();
   std::vector<std::byte> message2;
-  if (!noise.writeMessage(u32Bytes(local_id), message2)) return std::nullopt;
+  if (!noise.writeMessage(u32Bytes(local_id), message2)) return dropped(Drop::auth_failed);
 
   makeRoomFor(from);
   HalfOpen h;
@@ -229,7 +244,7 @@ std::optional<HandshakeResponder::Reply> HandshakeResponder::onInit(const NetAdd
   h.session.keys = noise.split();
   h.response = handshakeDatagram(PacketType::hs_resp, *initiator_id, message2);
   half_open_.push_back(std::move(h));
-  return Reply{half_open_.back().response, local_id};
+  return Reply{half_open_.back().response, local_id, false};
 }
 
 HandshakeResponder::~HandshakeResponder() {
@@ -271,6 +286,9 @@ SecureChannel::~SecureChannel() { keys_.wipeKeys(); }
 
 std::vector<std::byte> SecureChannel::seal(std::span<const std::byte> plaintext) {
   if (plaintext.size() < wire::kDataPrefixSize || plaintext.size() > wire::kMaxBody) return {};
+  // The Noise nonce n = 2^64 - 1 is reserved; stop before it (qa A9). A connection reaching this
+  // has sent 2^64 - 2 packets, so in practice never.
+  if (next_seq_ == UINT64_MAX) return {};
   std::vector<std::byte> d;
   d.reserve(wire::kOuterHeaderSize + plaintext.size() + wire::kTagSize);
   OuterHeader h;

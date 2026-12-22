@@ -75,6 +75,7 @@ NetAddress fromSockaddr(const sockaddr_storage& ss) {
     } else {
       a.family = NetAddress::Family::ipv6;
       std::memcpy(a.ip.data(), bytes, 16);
+      a.scope_id = in6.sin6_scope_id;  // a link-local peer is answered on its interface (qa A9)
     }
   }
   return a;
@@ -101,6 +102,7 @@ bool toSockaddr(const NetAddress& to, bool v6_socket, sockaddr_storage& ss, sock
     std::memcpy(bytes + 12, to.ip.data(), 4);
   } else {
     std::memcpy(bytes, to.ip.data(), 16);
+    in6.sin6_scope_id = to.scope_id;
   }
   len = sizeof in6;
   return true;

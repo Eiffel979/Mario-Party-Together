@@ -7,7 +7,7 @@
 // takes the network layer's monotonic time in microseconds (§3.8).
 //
 // Transport messages (range 0x0001-0x00FF, §2.3), all unreliable:
-//   0x0001 Ping  {token u64}   answered by a Pong in the next flush
+//   0x0001 Ping  {token u64}   microseconds since the link was made; answered by a Pong
 //   0x0002 Pong  {token u64}   the Ping's token, echoed
 //   0x0003 Close {reason u8}   the sender has closed the connection
 // An empty data payload (the ack prefix alone) is an ack or a keep-alive.
@@ -159,6 +159,7 @@ class ReliableLink {
   std::vector<std::uint64_t> acked_tags_;
   std::uint64_t last_send_us_ = 0;
   bool sent_any_ = false;
+  std::uint64_t created_us_ = 0;  // Ping tokens count from here (qa A8)
   std::uint64_t last_ping_us_ = 0;
   bool pinged_ = false;
   std::vector<std::uint64_t> pongs_due_;
