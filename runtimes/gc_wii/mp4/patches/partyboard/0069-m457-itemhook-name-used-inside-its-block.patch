@@ -1,0 +1,29 @@
+Apply order 0069 against mariopartyrd/partyboard 98ac07fd1e8f7ab938bbb6fe75789fad99419010 (CC0-1.0; ADR 0009 section 5).
+m457: the itemhook name is used inside the block that holds it, on MPT_PC
+Applied in order by runtimes/gc_wii/mp4/CMakeLists.txt with `git apply`.
+
+Issue #111 (ASan sweep, SR-6). M457PlayerExec (main.c, states 10 and 13) picks the hook object's name
+in an inner block: for Bowser it points var_r18 into sp1D8, an array local to that block, and the
+block closes before Hu3DModelObjPosGet reads the name (ASan: stack-use-after-scope in
+MakeObjectName, 3 reports). On PC the call moves inside the block. Same call and arguments, so no
+state changes; only the array's lifetime now covers the read.
+
+diff --git a/src/REL/m457Dll/main.c b/src/REL/m457Dll/main.c
+index 67552fd..f78f5bf 100644
+--- a/src/REL/m457Dll/main.c
++++ b/src/REL/m457Dll/main.c
+@@ -624,8 +624,14 @@ static void M457PlayerExec(omObjData *object)
+                 else {
+                     var_r18 = (temp_r21 % 2 == 0) ? sp1D8[0] : sp1D8[1];
+                 }
++#ifdef MPT_PC
++                /* var_r18 can point into sp1D8, which ends with this block: use it here (patch 0069). */
++                Hu3DModelObjPosGet(object->model[MODEL_ID_PLAYER_PLAYER], var_r18, &sp104);
++#endif
+             }
++#ifndef MPT_PC
+             Hu3DModelObjPosGet(object->model[MODEL_ID_PLAYER_PLAYER], var_r18, &sp104);
++#endif
+             Hu3DModelPosSet(gameObj->model[temp_r21 + 7], sp104.x + (playerData->group == 0 ? 1 : -1) * 50, sp104.y, 75.0f + sp104.z);
+             Hu3DMotionTimeSet(gameObj->model[temp_r21 + 7], 2.0f);
+             Hu3DModelAttrReset(gameObj->model[temp_r21 + 7], 1);
