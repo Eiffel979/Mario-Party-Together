@@ -400,11 +400,35 @@ void testSynthetic() {
   std::printf("mp4_module_symbols: synthetic COFF and ELF images checked\n");
 }
 
+// zeroOverlap (#111, ADR 0002 rule 4): the hash's copy of a symbol loses exactly the masked bytes that
+// fall in it, whether the mask is inside, straddles either end, covers it or misses it.
+void testZeroOverlap() {
+  constexpr std::uintptr_t kAt = 0x1000;
+  auto masked = [](std::uintptr_t mask, std::size_t size) {
+    std::vector<std::byte> b(16);
+    for (std::size_t i = 0; i < b.size(); ++i) b[i] = std::byte(i + 1);
+    mpt::mp4::zeroOverlap(kAt, b, mask, size);
+    std::string zeros;
+    for (std::byte x : b) zeros += x == std::byte{0} ? '0' : '.';
+    return zeros;
+  };
+  CHECK(masked(kAt, 8) == "00000000........");       // the first word (s_caller.sp's place)
+  CHECK(masked(kAt + 4, 4) == "....0000........");   // inside
+  CHECK(masked(kAt - 4, 8) == "0000............");   // straddles the start
+  CHECK(masked(kAt + 12, 8) == "............0000");  // straddles the end
+  CHECK(masked(kAt - 8, 32) == "0000000000000000");  // covers it
+  CHECK(masked(kAt + 16, 8) == "................");  // just past it
+  CHECK(masked(kAt - 8, 8) == "................");   // just before it
+  CHECK(masked(kAt, 0) == "................");       // no mask
+  std::printf("mp4_module_symbols: zeroOverlap checked\n");
+}
+
 }  // namespace
 
 int main() {
   testOwnImage();
   testSynthetic();
+  testZeroOverlap();
   std::printf("mp4_module_symbols: %d failure(s)\n", g_failures);
   return g_failures == 0 ? 0 : 1;
 }

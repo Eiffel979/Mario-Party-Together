@@ -24,6 +24,9 @@ typedef struct MptCoThread {
 #define MPT_CO_CANARY 0x4D5054434F43414Eull /* "MPTCOCAN" */
 #define MPT_CO_OVERHEAD (sizeof(MptCoThread) + MPT_CO_CANARY_WORDS * 8)
 
+/* The calling context (the game thread that runs HuPrcCall). Its sp is live while a process runs,
+ * and a step can end then (a process blocked in an SDK call), so it stays in the saved game data; the
+ * state hash skips it (mpt_co_caller_sp_field). */
 static MptCoThread s_caller = {0, 0, MPT_CO_MAGIC, 0};
 static MptCoThread* s_current = &s_caller;
 
@@ -79,6 +82,11 @@ static void trampoline(void* arg) {
 }
 
 cothread_t co_active(void) { return s_current; }
+
+void mpt_co_caller_sp_field(const void** addr, size_t* size) {
+  *addr = &s_caller.sp;
+  *size = sizeof s_caller.sp;
+}
 
 int mpt_co_stack_record(const void* p, size_t size, unsigned long long out[3]) {
   const MptCoThread* t = (const MptCoThread*)p;

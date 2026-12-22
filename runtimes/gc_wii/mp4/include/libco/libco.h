@@ -27,10 +27,18 @@ void co_switch(cothread_t thread);
 void co_delete(cothread_t thread);
 
 /* For the state hash (P1-16): if [p, p + size) holds a live coroutine made by mpt_co_create_on,
- * writes its position-independent record (entry, usable bytes, saved stack pointer as an offset
- * from p; 0 while running) and returns 1; otherwise returns 0. The stack's contents are never
+ * writes its record (entry, usable bytes, saved stack pointer as an offset from p; 0 while running)
+ * and returns 1; otherwise returns 0. The hash takes the entry and the usable bytes only: the stack
+ * pointer offset follows from how much stack the host code of the suspended frames uses, which
+ * changes with any edit to that code (ADR 0002 rule 4, #111). The stack's contents are never
  * hashed: host frames on it carry per-process values (stack cookies, host heap pointers). */
 int mpt_co_stack_record(const void* p, size_t size, unsigned long long out[3]);
+
+/* For the state hash: where the calling context's saved stack pointer sits. It is part of the game
+ * data range, so save states carry it (a step can end with a process current and the caller
+ * suspended), but the hash leaves these bytes out: the address depends on the frame sizes of the
+ * code that calls co_switch, not on game state (ADR 0002 rule 4, #111). */
+void mpt_co_caller_sp_field(const void** addr, size_t* size);
 
 #ifdef __cplusplus
 }

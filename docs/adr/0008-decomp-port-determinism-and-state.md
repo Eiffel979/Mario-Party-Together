@@ -301,7 +301,7 @@ That conflicts with the user's decision D5 and exit criterion E3c: identical Win
    - **Choosing the image base.** *(Replaced on 2026-11-07: the base is now `0x5B97_9E3C_0000`. See "Module words: a safe rule must not depend on layout", point 1.)* History: this point chose `0x500000000000` on the assumption that a pair of game `s32` fields would rarely form a module address. The layout probe disproved that for `(small value, 0x5000)` pairs.
    - **Fixing failures.** Any area where Windows and Linux still differ after this (garbage padding, MS versus Itanium bitfield layout, `wchar_t`) gets a typed manifest entry. A byte-wise exception is never acceptable.
 2. **The raw-memory hash becomes the deep hash (§9).**
-   - It stays exactly as P1-16 built it, valid for the same build on the same platform.
+   - It stays exactly as P1-16 built it, valid for the same build on the same platform. *(Changed for stack records: see the 2026-12-21 amendment.)*
    - It is exposed as a debug entry of the module ABI, not as `state_hash`.
    - It is also the **coverage oracle for E4**: on every perturbation, if the deep hash changes but `state_hash` does not, the manifest misses an area, and the test fails. That keeps the bug-finding value of P1-16's work.
 3. **Staging:**
@@ -386,7 +386,7 @@ So the proposal alone does not fix this hit. On Windows the word would hash raw,
    - **C++ symbols follow the same rule in code.** A C++ function start becomes the one C++ value (the `cxx` class, since MSVC and Itanium mangle differently). A word inside a C++ function hashes raw. In data and read-only data the `cxx` rule is unchanged.
    - The rule needs no symbol sizes, so ELF and COFF follow it the same way.
    - **Why it only narrows: game state never legitimately holds a mid-function code address.**
-     - Coroutine records hash the **entry** function (`mpt_co_stack_record`), and the saved stack pointer as an offset.
+     - Coroutine records hash the **entry** function (`mpt_co_stack_record`), and the saved stack pointer as an offset. *(The offset is no longer hashed: see the 2026-12-21 amendment.)*
      - Saved continuations (return addresses and callee-saved registers) live on coroutine stacks, whose contents are never hashed.
      - Heap headers hold a constant caller address, not a return address (`mp4.md` §11).
      - Callbacks, process entries and overlay hooks are function pointers, so they point at function starts.
@@ -854,3 +854,17 @@ Issue #110 asks the user to hand-test MP4 minigame controls in Mini-game mode, b
 - **runtime-gc-wii:** MP4's `test_unlock_all_runtime` in `runtimes/gc_wii/mp4/host/src/register.cpp`; the comment in `game_abi.h`; a note in `docs/titles/mp4.md`.
 - **qa-reviewer:** tests that the option records nothing and writes no save, through a fake title with an unlock factory and through a session the launcher starts.
 - **Evidence:** a session under the option is never E1 evidence, because it has no replay.
+
+## Host stack pointers left out of the hashes (architect, 2026-12-21)
+### Context
+The #111 sweep found that `state_hash` covered two saved stack pointers: libco's `s_caller.sp`, and the offset in each coroutine stack record. Both follow from the frame sizes of compiled code, not from game state. An edit to `process.c` that changed no gameplay therefore moved every reference hash, against ADR 0002 rule 4 and §1 of this ADR (saved contexts are never part of the hash).
+
+### Decision
+1. `state_hash` leaves out `s_caller.sp`. `loadSymbols` refuses a module where the field is not inside exactly one game data symbol.
+2. Coroutine stack records hash their entry function and usable size only. The deep hash shares that code, so it loses the offset too.
+3. Save states keep both values. A step can end with a process current and the caller suspended in an SDK call, and loading needs `s_caller.sp` to resume it. The state format stays at 4.
+
+### Consequences
+- Every reference hash was re-recorded once (`docs/titles/mp4.md` §29). Neither party changes course.
+- Two peers whose same process sleeps at a different call depth now differ in the hash only once that reaches other hashed state. A sleeping process's locals already worked that way.
+- The deep hash still covers `s_caller.sp`, so an E4 perturbation sample that lands on those 8 bytes would fail falsely. runtime-gc-wii leaves them out of the sampler as a follow-up.
