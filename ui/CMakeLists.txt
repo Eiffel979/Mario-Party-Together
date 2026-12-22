@@ -17,6 +17,7 @@ add_library(mpt_ui_model
   model/src/launcher_flow.cpp
   model/src/library.cpp
   model/src/nav_repeat.cpp
+  model/src/ruleset_editor.cpp
   model/src/ruleset_store.cpp
   model/src/ruleset_text.cpp
   model/src/seating.cpp
@@ -68,6 +69,7 @@ if(MPT_BUILD_TESTS)
     tests/test_launcher_flow.cpp
     tests/test_library.cpp
     tests/test_nav_repeat.cpp
+    tests/test_ruleset_editor.cpp
     tests/test_ruleset_store.cpp
     tests/test_seating.cpp
     tests/test_text_entry.cpp
