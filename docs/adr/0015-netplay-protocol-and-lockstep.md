@@ -358,3 +358,34 @@ qa's review of P2-31 (#152) asked for these limits on the host's unauthenticated
 5. **A known `conn_id` is always read, from any address.** Data for a known `conn_id` is decrypted wherever it comes from, so a NAT rebinding always reaches its connection, even to an address a spoofer is flooding. A connection follows a new address only on an authenticated packet newer than any before it. A joiner that names a link-local IPv6 host without a scope (scope 0) accepts that host's handshake replies on any scope and then talks to the scope they came from (#153 A4).
 6. **Drop counters (§2.4).** Every endpoint counts dropped datagrams by reason: `malformed`, `unknown_conn`, `auth_failed`, `replayed`, `bad_cookie`, `rate_limited`. Each connection also counts its own `auth_failed` and `replayed`. The counters are local diagnostics and are never sent.
 7. **Ping token (§2.3, 0x0001).** The token is the sender's microseconds since the link was made, not its raw monotonic clock, so it does not reveal the machine's uptime. Only the sender reads it, so peers are unaffected.
+
+## Amendment for P2-35: desync recovery and rejoin messages (drafted by netplay; pending architect)
+ADR 0014 rules 6-10 decide when a state, an input log or a trail may cross; this amendment gives them messages in the reserved 0x0300 range. All are reliable and critical. Nothing has shipped, so `protocol_version` does not change.
+
+1. **Messages.**
+
+   | Type | Name | Direction | Body |
+   |---|---|---|---|
+   | 0x0301 | `TransferBegin` | host → peer | the header of one bulk object (item 2), 100 bytes |
+   | 0x0302 | `TransferChunk` | host → peer | `transfer_id u32`, `offset u64`, 1 to 16 KiB of the compressed object |
+   | 0x0303 | `Synced` | peer → host | `frame u64`, `hash u64`: loaded or re-simulated to `frame` |
+   | 0x0304 | `Resume` | host → peer | `frame u64`: running again from `frame` |
+
+2. **`TransferBegin`** carries rule 10's header: `transfer_id u32` (not 0), `kind u8` (`state = 1`, `input_log = 2`, `trail = 3`), `purpose u8` (`recovery = 1`, `rejoin = 2`), `title u8` and `format_version u32` (0 unless `kind` is `state`), `frame u64`, `build_id` (32 bytes), `platform u8`, `raw_size u64`, `compressed_size u64`, and the SHA-256 of the raw bytes. Any other value or size is malformed, and every accepted body re-encodes to the same bytes.
+3. **A peer checks the header before taking any of the body** and refuses with `host_values` and `Leave`:
+   - when `build_id`, `platform`, `title` or `format_version` differ from its own;
+   - when a state is offered to a public peer (rule 6), or an input log or trail is offered for anything but a public rejoin;
+   - when `frame` is outside what it can accept: for a recovery, between its next frame and `next + D + 64 + 120`;
+   - when a size is over its cap: a state's raw size over the build's documented size, or compressed over 32 MiB until P2-11 measures it; an input log over 128 MiB raw or 32 MiB compressed; a trail over 1 MiB raw, or other than 16 bytes per checkpoint frame before `frame`.
+4. **Chunks** of one object arrive in order, one object at a time. A chunk for another transfer, out of order or past `compressed_size` is malformed. The receiver decompresses into a buffer of exactly `raw_size` and refuses on a size mismatch, an overflow or a wrong SHA-256 (rule 10).
+5. **The objects.**
+   - A state is the runtime's `SaveState` at the sync frame.
+   - The input log is the confirmed inputs of frames `[0, frame)` as consecutive records of `u16 length` and an `InputBlock` (§3.3) of up to 64 frames for every seat.
+   - The trail is `{frame u64, hash u64}` for every checkpoint frame before `frame`, in order. This is 16 bytes per checkpoint rather than ADR 0006's 24, because only the frame and the hash are needed.
+6. **Recovery (rule 8).** On a desync, when every connected peer is private and the session has had fewer than two recoveries, the host saves at its pause frame and sends every peer the state with `purpose = recovery`. Each peer loads it and answers `Synced` with its hash. A peer whose hash differs from the host's is dropped like a lost peer. Otherwise the host sends `End{desync}`.
+7. **Rejoin (rule 9).** A lost peer that returns on a new connection gets, by how it joins this time, the state at the pause frame (private) or the input log and the trail (public). A public peer re-simulates unpaced from frame 0, checking every checkpoint against the trail. It leaves at the first mismatch (`resim_failed`), and otherwise answers `Synced`.
+8. **Resume.** The host sends `Resume{frame}` once no peer is still loading or re-simulating and every human seat's peer is connected. Peers that loaded or re-simulated continue from `frame`. The others must be paused at that pause frame and step on from it. A `Resume` at any other frame, or while an object is still arriving, is malformed. After a load, a peer sends the pads that its skipped local frames would have sampled for frames from `frame` on, so the host's confirmation does not wait on them.
+9. **The host keeps the checkpoint set current.** A lost peer leaves it at once (#156 A6). A rejoined peer is added back when its `Synced` matches. Comparisons start again at the first checkpoint frame from `frame` on.
+10. **Bulk pacing.** The host queues chunks only while the link holds less than 256 KiB, so a transfer never fills the reliable queue. A chunk that cannot be queued loses that peer (A5).
+11. **Compression.** zstd at level 3 (ADR 0014 rule 10) behind an `ICompressor` interface; tests use an identity backend. zstd is added to `vcpkg.json` with its ADR 0012 row once the user approves the download.
+
