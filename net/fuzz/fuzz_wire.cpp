@@ -19,6 +19,7 @@
 #include <functional>
 #include <optional>
 #include <utility>
+#include <string>
 #include <variant>
 #include <source_location>
 #include <span>
@@ -26,6 +27,7 @@
 
 #include "mpt/net/endpoint.h"
 #include "mpt/net/handshake.h"
+#include "mpt/net/lobby/messages.h"
 #include "mpt/net/lockstep/core.h"
 #include "mpt/net/lockstep/messages.h"
 #include "mpt/net/reliable.h"
@@ -499,6 +501,60 @@ void fuzzEstablished(std::span<const std::byte> in) {
     if (const auto* c = std::get_if<EvConnected>(&e)) require(c->id == half_id);  // only that one can confirm
   }
   require(host.connectionCount() == 1 || host.connectionCount() == 2);
+template <typename T, typename Decode, typename Encode>
+std::optional<T> roundTrip(std::span<const std::byte> in, Decode decode, Encode encode) {
+  auto v = decode(in);
+  if (v) {
+    const auto again = encode(*v);
+    require(again.size() == in.size() && std::equal(again.begin(), again.end(), in.begin()));
+  }
+  return v;
+}
+
+// The lobby messages (P2-34): each decoder takes only what its encoder writes, and the checks run
+// on whatever it takes, with bounded work.
+void fuzzLobby(std::span<const std::byte> in) {
+  namespace lb = mpt::net::lobby;
+  if (const auto h = roundTrip<lb::Hello>(in, lb::decodeHello, lb::encodeHello)) {
+    require(h->app_version.size() <= lb::kMaxAppVersion && h->platform.size() <= lb::kMaxPlatform);
+    lb::HostIdentity host;
+    host.app_version = "1.0.0";
+    host.platform = "windows-x64";
+    host.core_contract_version = 1;
+    lb::RoomRules room;
+    room.password = std::string("secret");
+    if (const auto r = lb::checkHello(*h, host, room)) {
+      const auto body = lb::encodeRefuse(*r);
+      require(!body.empty() && lb::decodeRefuse(body).has_value());
+      if (r->reason == lb::RefuseReason::password) require(r->host_value.empty());  // never echoed
+    }
+  }
+  (void)roundTrip<lb::Refuse>(in, lb::decodeRefuse, lb::encodeRefuse);
+  (void)roundTrip<lb::PeerId>(in, lb::decodeWelcome, lb::encodeWelcome);
+  if (const auto s = roundTrip<lb::LobbyState>(in, lb::decodeLobbyState, lb::encodeLobbyState)) {
+    require(s->seats.size() <= lb::kMaxSeatsOnWire && s->peers.size() <= lb::kMaxSeatsOnWire);
+  }
+  if (const auto s = roundTrip<lb::StartSession>(in, lb::decodeStartSession, lb::encodeStartSession)) {
+    require(s->seats.size() <= lb::kMaxSeatsOnWire);
+    for (const auto joined : {lb::JoinKind::public_room, lb::JoinKind::private_room}) {
+      lb::PeerLimits limits;
+      limits.joined = joined;
+      const auto bad = lb::checkStartSession(*s, limits, s->ruleset_hash, 1);
+      if (!bad) {
+        require(lb::validSeats(s->seats) && s->seats.size() <= mpt::kMaxPlayers);
+        require(s->input_delay >= 2 && s->input_delay <= 15);
+        require(s->save_media_size <= lb::kMaxSaveMediaBytes);
+        if (joined == lb::JoinKind::public_room) require(s->save_media_mode == 0);
+      }
+    }
+  }
+  if (const auto r = lb::decodeRulesetOffer(in)) require(r->size() <= lb::kMaxCanonicalRulesetBytes);
+  (void)roundTrip<lb::SetReady>(in, lb::decodeSetReady, lb::encodeSetReady);
+  (void)roundTrip<std::uint8_t>(in, lb::decodeClaimSeats, lb::encodeClaimSeats);
+  (void)roundTrip<lb::KickReason>(in, lb::decodeKicked, lb::encodeKicked);
+  (void)roundTrip<lb::HostRefused>(in, lb::decodeHostRefused, lb::encodeHostRefused);
+  (void)roundTrip<lb::Ready>(in, lb::decodeReady, lb::encodeReady);
+  (void)roundTrip<std::uint64_t>(in, lb::decodeGo, lb::encodeGo);
 }
 
 }  // namespace
@@ -518,5 +574,6 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
   fuzzEndpoint(in);
   // A world with a completed handshake costs about eight X25519: a quarter of the inputs.
   if ((u64At(in, 0) & 0xC0) == 0xC0) fuzzEstablished(in);
+  fuzzLobby(in);
   return 0;
 }

@@ -19,6 +19,7 @@
 #include <crtdbg.h>
 #endif
 
+#include "mpt/net/lobby/messages.h"
 #include "mpt/net/lockstep/messages.h"
 #include "mpt/net/sim/sim_rng.h"
 #include "mpt/net/wire/messages.h"
@@ -101,6 +102,42 @@ std::vector<Bytes> seeds() {
   std::vector<std::byte> block;
   mpt::net::lockstep::encodeBlock(40, mpt::net::lockstep::kAllSeats, frames, block);
   out.push_back(toU8(block));
+
+  // Each lobby message (P2-34) at a valid encoding.
+  namespace lb = mpt::net::lobby;
+  lb::Hello hello;
+  hello.app_version = "1.0.0";
+  hello.core_contract_version = 1;
+  hello.platform = "windows-x64";
+  hello.dump_sha256[0] = 0xAB;
+  hello.peer_tag[3] = 7;
+  out.push_back(toU8(lb::encodeHello(hello)));
+  hello.unpinned = true;
+  hello.room_password = std::string("pa\xC3\xA9ss");
+  out.push_back(toU8(lb::encodeHello(hello)));
+  out.push_back(toU8(lb::encodeRefuse(lb::Refuse{lb::RefuseReason::dump, std::string(64, 'a')})));
+  out.push_back(toU8(lb::encodeWelcome(300)));
+  lb::LobbyState state;
+  state.input_delay = 3;
+  state.seats = {{lb::SeatWire::human, 0, 0}, {lb::SeatWire::human, 1, 0}, {lb::SeatWire::cpu, 0, 0}, {}};
+  state.peers = {{1, true, 40}, {2, false, 0xFFFF}};
+  out.push_back(toU8(lb::encodeLobbyState(state)));
+  lb::StartSession start;
+  start.seed = 0x1234;
+  start.seats = state.seats;
+  start.input_delay = 3;
+  start.checkpoint_interval = lb::kCheckpointInterval;
+  out.push_back(toU8(lb::encodeStartSession(start)));
+  start.save_media_mode = 1;
+  start.save_media_size = 8192;
+  start.save_media_sha256[5] = 9;
+  out.push_back(toU8(lb::encodeStartSession(start)));
+  out.push_back(toU8(lb::encodeSetReady(lb::SetReady{true, {}})));
+  out.push_back(toU8(lb::encodeClaimSeats(2)));
+  out.push_back(toU8(lb::encodeKicked(lb::KickReason::banned)));
+  out.push_back(toU8(lb::encodeHostRefused(lb::HostRefused{lb::RefuseReason::host_values, lb::StartField::seats})));
+  out.push_back(toU8(lb::encodeReady(lb::Ready{})));
+  out.push_back(toU8(lb::encodeGo(0)));
   out.push_back({});
 
   // Raw bodies whose first byte picks the handshake fuzz modes (fuzz_wire.cpp): bit 1 a valid
