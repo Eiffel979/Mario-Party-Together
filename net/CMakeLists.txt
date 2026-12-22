@@ -126,6 +126,7 @@ if(MPT_BUILD_TESTS)
     tests/main.cpp
     tests/test_lockstep.cpp
     tests/test_lockstep_sim.cpp
+    tests/test_recovery_model.cpp
     tests/test_transfer.cpp
     tests/test_zstd.cpp
   )
@@ -134,8 +135,10 @@ if(MPT_BUILD_TESTS)
   # zstd.h directly too, to build frames the backend must refuse.
   target_link_libraries(mpt_net_lockstep_tests PRIVATE mpt::net_lockstep zstd::libzstd doctest::doctest)
   mpt_set_warnings(mpt_net_lockstep_tests)
-  add_test(NAME net_lockstep COMMAND mpt_net_lockstep_tests --test-case-exclude=net_sim_fake*)
+  add_test(NAME net_lockstep COMMAND mpt_net_lockstep_tests --test-case-exclude=net_sim_fake*,recovery_model*)
   add_test(NAME net_sim_fake_lockstep COMMAND mpt_net_lockstep_tests --test-case=net_sim_fake*)
+  # qa's randomized recovery model (#167): fixed seeds, about a minute in Debug.
+  add_test(NAME net_sim_fake_recovery_model COMMAND mpt_net_lockstep_tests --test-case=recovery_model*)
 
   # The wire fuzz target replayed over seeded mutations: runs everywhere as a plain test. qa
   # runs the libFuzzer build in CI (P2-73).
