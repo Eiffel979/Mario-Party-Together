@@ -106,7 +106,9 @@ std::vector<Bytes> seeds() {
   // Raw bodies whose first byte picks the handshake fuzz modes (fuzz_wire.cpp): bit 1 a valid
   // cookie, so Noise message 1 is read; bit 2 the right ephemeral echo; bits 4-5 the joiner's
   // endpoint too.
-  for (std::uint8_t mode : {std::uint8_t{0x02}, std::uint8_t{0x06}, std::uint8_t{0x36}}) {
+  // Bits 6-7: the world with an established connection and a half-open session (#159 A5/A6).
+  for (std::uint8_t mode : {std::uint8_t{0x02}, std::uint8_t{0x06}, std::uint8_t{0x36}, std::uint8_t{0xC0},
+                            std::uint8_t{0xC6}}) {
     Bytes raw(160, 0x5A);
     raw[0] = mode;
     out.push_back(raw);

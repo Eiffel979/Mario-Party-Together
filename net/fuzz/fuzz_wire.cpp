@@ -16,6 +16,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <deque>
+#include <functional>
+#include <optional>
+#include <utility>
+#include <variant>
 #include <source_location>
 #include <span>
 #include <vector>
@@ -372,6 +376,131 @@ void fuzzEndpoint(std::span<const std::byte> in) {
   }
 }
 
+// A socket for a small world of endpoints: it records what is sent, by destination, and checks
+// anti-amplification per datagram: whatever the host sends while it reads one datagram (before
+// its connections flush) is no larger than that datagram (ADR 0015 §1.2, qa A5 on #159).
+class WorldSocket final : public mpt::net::IDatagramSocket {
+ public:
+  explicit WorldSocket(mpt::net::NetAddress self) : self_(self) {}
+  bool send(const mpt::net::NetAddress& to, std::span<const std::byte> payload) override {
+    if (reading_) {
+      replied_ += payload.size();
+      require(replied_ <= reading_size_);
+    }
+    out.push_back({to, {payload.begin(), payload.end()}});
+    return true;
+  }
+  std::optional<mpt::net::ReceivedDatagram> receive() override {
+    if (inbox.empty()) {
+      reading_ = false;
+      return std::nullopt;
+    }
+    auto d = std::move(inbox.front());
+    inbox.pop_front();
+    reading_ = check_;
+    reading_size_ = d.payload.size();
+    replied_ = 0;
+    return d;
+  }
+  void checkAmplification(bool on) { check_ = on; }
+  const mpt::net::NetAddress& self() const { return self_; }
+  std::deque<mpt::net::ReceivedDatagram> inbox;
+  std::vector<std::pair<mpt::net::NetAddress, std::vector<std::byte>>> out;
+
+ private:
+  mpt::net::NetAddress self_;
+  bool check_ = false;
+  bool reading_ = false;
+  std::size_t reading_size_ = 0;
+  std::size_t replied_ = 0;
+};
+
+// Moves everything `from` sent to `to` (and to no one else) into `to`'s inbox. `keep` sees each
+// datagram first; returning false holds it back instead.
+void deliver(WorldSocket& from, WorldSocket& to,
+             const std::function<bool(const std::vector<std::byte>&)>& keep = {}) {
+  std::vector<std::pair<mpt::net::NetAddress, std::vector<std::byte>>> rest;
+  for (auto& [dest, bytes] : from.out) {
+    if (!(dest == to.self())) {
+      rest.push_back({dest, std::move(bytes)});
+      continue;
+    }
+    if (keep && !keep(bytes)) continue;
+    to.inbox.push_back(mpt::net::ReceivedDatagram{from.self(), std::move(bytes)});
+  }
+  from.out = std::move(rest);
+}
+
+std::optional<PacketType> typeOf(const std::vector<std::byte>& d) {
+  const auto p = parseDatagram(d);
+  return p ? std::optional<PacketType>(p->header.type) : std::nullopt;
+}
+
+// The host with one established connection and one half-open session, then the input as traffic
+// on them: data for both conn_ids, a joiner's real data packet and the half-open one's first
+// packet with input bytes folded in, the half-open joiner's accepted cookie resent (the resend
+// check) and with the input as its Noise message (an accepted cookie that fails Noise).
+void fuzzEstablished(std::span<const std::byte> in) {
+  using namespace mpt::net;
+  WorldSocket hs(NetAddress::sim(1)), js(NetAddress::sim(2)), ks(NetAddress::sim(3));
+  Endpoint host(hs), joiner(js), half(ks);
+  host.listen(hostKeys());
+  const std::uint64_t now = 1'000'000;
+  const ConnectionId jid = joiner.connect(hs.self(), hostKeys().public_key, now);
+  (void)half.connect(hs.self(), hostKeys().public_key, now);
+  std::vector<std::byte> half_init;   // the half-open joiner's hs_init with its cookie
+  std::vector<std::byte> half_first;  // its first data packet, held back from the host
+  std::vector<std::byte> joiner_data;
+  for (int round = 0; round < 6; ++round) {
+    (void)joiner.poll(now);
+    (void)half.poll(now);
+    deliver(js, hs);
+    deliver(ks, hs, [&](const std::vector<std::byte>& d) {
+      const auto t = typeOf(d);
+      if (t == PacketType::hs_init) half_init = d;
+      if (t == PacketType::data) {
+        half_first = d;
+        return false;
+      }
+      return true;
+    });
+    (void)host.poll(now);
+    deliver(hs, js);
+    deliver(hs, ks);
+  }
+  require(host.connectionCount() == 1 && joiner.connectionCount() == 1 && half.connectionCount() == 1);
+  require(!half_first.empty() && !half_init.empty());
+  // A real data packet from the joiner, sealed but not yet delivered.
+  require(joiner.sendReliable(jid, 0x0101, in.first(std::min<std::size_t>(in.size(), 64))));
+  (void)joiner.poll(now);
+  for (auto& [dest, bytes] : js.out) {
+    if (typeOf(bytes) == PacketType::data) joiner_data = bytes;
+  }
+  js.out.clear();
+  require(!joiner_data.empty());
+
+  const auto est_id = static_cast<std::uint32_t>(parseDatagram(joiner_data)->header.conn_id);
+  const auto half_id = static_cast<std::uint32_t>(parseDatagram(half_first)->header.conn_id);
+  auto fold = [&](std::vector<std::byte> d, std::size_t from) {
+    for (std::size_t i = 0; i < in.size() && from + i < d.size(); ++i) d[from + i] ^= in[i];
+    return d;
+  };
+  std::vector<std::pair<NetAddress, std::vector<std::byte>>> traffic;
+  for (auto& d : datagramsFrom(in, est_id)) traffic.push_back({js.self(), std::move(d)});
+  for (auto& d : datagramsFrom(in, half_id)) traffic.push_back({ks.self(), std::move(d)});
+  traffic.push_back({ks.self(), half_init});  // a resend: answered the same, nothing new
+  traffic.push_back({ks.self(), fold(half_init, kOuterHeaderSize + kHsInitNoiseOffset)});
+  traffic.push_back({js.self(), fold(joiner_data, kOuterHeaderSize)});
+  traffic.push_back({ks.self(), fold(half_first, kOuterHeaderSize)});
+  traffic.push_back({NetAddress::sim(4), joiner_data});  // the real packet from a new address
+  hs.checkAmplification(true);
+  for (auto& [from, d] : traffic) hs.inbox.push_back(ReceivedDatagram{from, std::move(d)});
+  for (const auto& e : host.poll(now)) {
+    if (const auto* c = std::get_if<EvConnected>(&e)) require(c->id == half_id);  // only that one can confirm
+  }
+  require(host.connectionCount() == 1 || host.connectionCount() == 2);
+}
+
 }  // namespace
 
 extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size) {
@@ -387,5 +516,7 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
   fuzzReliableSeq(in);
   fuzzHandshake(in);
   fuzzEndpoint(in);
+  // A world with a completed handshake costs about eight X25519: a quarter of the inputs.
+  if ((u64At(in, 0) & 0xC0) == 0xC0) fuzzEstablished(in);
   return 0;
 }
