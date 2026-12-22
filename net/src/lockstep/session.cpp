@@ -716,8 +716,11 @@ void PeerDriver::tick(std::uint64_t now_us) {
     return;
   }
 
-  for (auto& b : sender_.build(ReliableLink::maxUnreliableBody())) {
-    endpoint_.sendUnreliable(host_, type(MsgType::inputs), b.body, true, b.tag);
+  // A spectator holds no seat and sends no inputs: the host refuses a block for no seats.
+  if (core_.seatMask() != 0) {
+    for (auto& b : sender_.build(ReliableLink::maxUnreliableBody())) {
+      endpoint_.sendUnreliable(host_, type(MsgType::inputs), b.body, true, b.tag);
+    }
   }
   for (const auto& e : endpoint_.poll(now_us)) handle(e);
 }

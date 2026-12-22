@@ -120,6 +120,7 @@ struct PartyOptions {
   std::optional<std::pair<std::size_t, std::uint64_t>> diverge;  // peer index, first diverging frame
   std::optional<std::uint64_t> host_halts_at;
   bool peer1_holds_seat3 = false;  // peer 1 plays seats 1 and 3 (needs peer_count <= 2)
+  std::optional<std::size_t> spectator;  // this peer holds no seat (its seat is a CPU)
   // ADR 0014 (P2-35): recovery on, every peer private unless listed in public_peers.
   bool recovery = false;
   std::vector<std::size_t> public_peers;
@@ -204,6 +205,7 @@ struct Party {
       seats[i + 1] = i < peer_count ? Seat{SeatKind::human, static_cast<PeerId>(i + 1)} : Seat{SeatKind::cpu, kHostPeer};
     }
     if (options.peer1_holds_seat3) seats[3] = Seat{SeatKind::human, PeerId{1}};
+    if (options.spectator) seats[*options.spectator + 1] = Seat{SeatKind::cpu, kHostPeer};
 
     // Connect every peer to the host over the real handshake.
     const auto keys = crypto::generateKeyPair();
@@ -798,4 +800,17 @@ TEST_CASE("net_sim_fake lan (rule 6): a public peer refuses a state, and a rejoi
   CHECK(d->state() == SessionState::ended);
   CHECK(d->endReason() == EndReason::host_values);
   CHECK(d->trail().empty());
+}
+
+TEST_CASE("net_sim_fake o2: a peer with no seat watches the whole session in step") {
+  PartyOptions opts;
+  opts.spectator = 2;
+  Party party(49, "o2", delayFor(100, 80), opts);
+  party.runFrames(900);
+  CHECK(party.host_driver->state() == SessionState::running);
+  CHECK(party.host_driver->lostSeats() == 0);
+  REQUIRE(party.peer_drivers[2]->trail().size() >= 900);
+  CHECK(party.peer_drivers[2]->state() == SessionState::running);
+  CHECK(std::equal(party.peer_drivers[2]->trail().begin(), party.peer_drivers[2]->trail().begin() + 900,
+                   party.host_driver->trail().begin()));
 }
