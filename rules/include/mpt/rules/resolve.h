@@ -25,7 +25,7 @@ struct ResolveOutcome {
 // Resolves `ruleset` for a session on the host:
 // - titles not in `installed` are dropped with a warning, and so is content that names them;
 // - every option the remaining title cannot honour (its capability row, its ranges, or a field
-//   ResolvedRuleset v0 does not have) is an error, never ignored;
+//   ResolvedRuleset v1 does not have) is an error, never ignored;
 // - more than one remaining title is an error until cross-title parties exist (Phase 5);
 // - a random board is drawn with DeterministicRng from `seed`, which also becomes rules.seed.
 // The result is a pure function of the arguments.

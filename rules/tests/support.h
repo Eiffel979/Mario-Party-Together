@@ -18,8 +18,8 @@
 
 namespace mpt::rules::test {
 
-// A made-up title: three boards (one not for parties), eight minigames, every option supported
-// except the ones `unsupported` names.
+// A made-up title: four boards (one not for parties), eight minigames, three title options (one of
+// each type), every option supported except the ones `unsupported` names.
 inline std::string synthetic_title_json(std::string_view title = "mp5", std::string_view unit = "turns",
                                         const std::vector<std::string>& unsupported = {}) {
   std::string caps;
@@ -49,6 +49,12 @@ inline std::string synthetic_title_json(std::string_view title = "mp5", std::str
       {"id":")" + t + R"(.minigame.foxtrot","type":"special","party_eligible":true,"tags":[],"excludable":false},
       {"id":")" + t + R"(.minigame.golf","type":"special","party_eligible":false,"tags":["solo"]},
       {"id":")" + t + R"(.minigame.hotel","type":"battle","party_eligible":true,"tags":[]}
+    ],
+    "options":[
+      {"key":")" + t + R"(.option.turbo","type":"bool","hook":"synthetic hook"},
+      {"key":")" + t + R"(.option.offset","type":"int","min":-999999999999999999,"max":999999999999999999,"hook":"synthetic hook"},
+      {"key":")" + t + R"(.option.dice","type":"int","min":-3,"max":3,"hook":"synthetic hook"},
+      {"key":")" + t + R"(.option.camera","type":"string","values":["near","far.v2"],"hook":"synthetic hook"}
     ]})";
 }
 

@@ -33,6 +33,7 @@
 #include "mpt/net/reliable.h"
 #include "mpt/net/wire/messages.h"
 #include "mpt/net/wire/packet.h"
+#include "mpt/net/wire/stun.h"
 
 // Set by mpt_net_fuzz_replay to the index of the mutation being run (UINT64_MAX for seeds and
 // corpus files), so a failed check names the case that broke it.
@@ -41,6 +42,7 @@ std::uint64_t g_mpt_fuzz_case = UINT64_MAX;
 namespace {
 
 using namespace mpt::net::wire;
+namespace stun = mpt::net::wire::stun;
 
 std::span<const std::uint8_t> g_input;  // the input being run, printed when a check fails
 
@@ -549,5 +551,13 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
   // A world with a completed handshake costs about eight X25519: a quarter of the inputs.
   if ((u64At(in, 0) & 0xC0) == 0xC0) fuzzEstablished(in);
   fuzzTransfer(in);
+  // A STUN Binding response (P2-37): a mapped address is IPv4 or IPv6, an error code 300-699.
+  if (const auto r = stun::parseBindingResponse(in)) {
+    if (r->mapped) {
+      require(r->mapped->family == mpt::net::NetAddress::Family::ipv4 ||
+              r->mapped->family == mpt::net::NetAddress::Family::ipv6);
+    }
+    require(r->error_code == 0 || (r->error_code >= 300 && r->error_code <= 699));
+  }
   return 0;
 }

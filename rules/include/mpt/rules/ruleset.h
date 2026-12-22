@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "mpt/core/input.h"
+#include "mpt/core/ruleset.h"
 #include "mpt/core/title_id.h"
 #include "mpt/rules/diagnostic.h"
 
@@ -48,12 +49,20 @@ struct BonusStarRules {
   std::optional<std::vector<std::string>> awards{};  // nullopt = all of the title's awards
 };
 
-using PerSeat = std::array<std::int32_t, kMaxPlayers>;
+using mpt::PerSeat;  // core's, so a handicap moves into ResolvedRuleset unchanged
 
 struct CpuRules {
   bool per_seat = false;  // false: one level for every seat (all four entries equal)
   std::array<CpuLevel, kMaxPlayers> difficulty{};
 };
+
+// ADR 0016 ruling D-2: the bound on a title-option integer (at most 18 digits).
+inline constexpr std::int64_t kMaxTitleOptionInt = 999'999'999'999'999'999;
+inline constexpr std::size_t kMaxTitleOptionKeyChars = 128;
+inline constexpr std::size_t kMaxTitleOptionStringChars = 64;
+
+// Whether `value` has a form ADR 0016 ruling D-2 allows (the key is checked separately).
+bool title_option_value_ok(const decltype(TitleOption::value)& value);
 
 struct Ruleset {
   std::string name{};
@@ -75,6 +84,7 @@ struct Ruleset {
   std::optional<PerSeat> handicap_starting_stars{};
   std::optional<PerSeat> handicap_starting_coins{};
   std::optional<CpuRules> cpu{};
+  std::vector<TitleOption> title_options{};  // sorted by key, unique (a JSON object's keys)
 };
 
 struct ParseOutcome {

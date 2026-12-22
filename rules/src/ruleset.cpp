@@ -6,8 +6,10 @@
 
 #include <cstdlib>
 #include <stdexcept>
+#include <variant>
 
 #include "embedded.h"
+#include "mpt/core/content_id.h"
 
 namespace mpt::rules {
 namespace {
@@ -147,6 +149,21 @@ Ruleset ruleset_from(const json& j) {
     }
     r.cpu = c;
   }
+  if (j.contains("title_options")) {
+    // A JSON object's items come in key order, so the vector is sorted and unique.
+    for (const auto& [key, value] : j["title_options"].items()) {
+      TitleOption o;
+      o.key = key;
+      if (value.is_boolean()) {
+        o.value = value.get<bool>();
+      } else if (value.is_string()) {
+        o.value = value.get<std::string>();
+      } else {
+        o.value = value.get<std::int64_t>();
+      }
+      r.title_options.push_back(std::move(o));
+    }
+  }
   return r;
 }
 
@@ -165,6 +182,80 @@ json filter_json(const MinigameFilter& f) {
   if (!f.tags.empty()) j["tags"] = f.tags;
   if (!f.ids.empty()) j["ids"] = f.ids;
   return j;
+}
+
+// The exact D-2 bound for a title-option integer. The schema states it too, and its validator
+// compares integers as int64, but it reads an unsigned value as int64 too, so one above the int64
+// range wraps (18446744073709551615 becomes -1) and passes.
+bool title_option_json_ok(const json& v) {
+  if (v.is_boolean() || v.is_string()) return true;
+  if (!v.is_number_integer()) return false;
+  if (v.is_number_unsigned()) return v.get<std::uint64_t>() <= static_cast<std::uint64_t>(kMaxTitleOptionInt);
+  const std::int64_t i = v.get<std::int64_t>();
+  return i >= -kMaxTitleOptionInt && i <= kMaxTitleOptionInt;
+}
+
+// The schema's patterns again, on the full string. The validator matches them with
+// std::regex_search, and some standard libraries (MSVC's) let ^ and $ match at a line break, so a
+// string with one valid line passes it. These checks do not depend on the regex engine.
+bool snake_ok(std::string_view s) {
+  if (s.empty() || s.size() > 64 || s.front() < 'a' || s.front() > 'z' || s.back() == '_') return false;
+  for (std::size_t i = 0; i < s.size(); ++i) {
+    const char c = s[i];
+    if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_')) return false;
+    if (c == '_' && i > 0 && s[i - 1] == '_') return false;
+  }
+  return true;
+}
+
+bool id_ok(std::string_view s, std::string_view kind, std::size_t max_chars) {
+  if (s.size() > max_chars) return false;
+  const std::optional<ContentId> id = ContentId::parse(s);
+  return id && id->kind() == kind;
+}
+
+void check_patterns(const json& doc, Diagnostics& out) {
+  auto bad = [&](const std::string& path) {
+    out.push_back({Severity::error, "schema", path, "does not match the pattern the schema gives for it"});
+  };
+  // Each array of pattern-constrained strings, by its path and the check for one entry.
+  auto each = [&](const json& parent, const char* key, const std::string& path, auto ok) {
+    if (!parent.is_object() || !parent.contains(key)) return;
+    const json& a = parent[key];
+    for (std::size_t i = 0; i < a.size(); ++i)
+      if (!ok(a[i].get_ref<const std::string&>())) bad(path + "/" + std::to_string(i));
+  };
+  auto ids_of = [](std::string_view kind) {
+    return [kind](const std::string& s) { return id_ok(s, kind, 96); };
+  };
+  auto snake = [](const std::string& s) { return snake_ok(s); };
+  if (doc.contains("boards")) each(doc["boards"], "pool", "/boards/pool", ids_of("board"));
+  if (doc.contains("minigames")) {
+    for (const char* side : {"include", "exclude"}) {
+      if (!doc["minigames"].contains(side)) continue;
+      const json& f = doc["minigames"][side];
+      const std::string path = std::string("/minigames/") + side;
+      each(f, "tags", path + "/tags", snake);
+      each(f, "ids", path + "/ids", ids_of("minigame"));
+    }
+  }
+  if (doc.contains("bonus_stars")) each(doc["bonus_stars"], "awards", "/bonus_stars/awards", snake);
+  if (doc.contains("items")) each(doc["items"], "exclude", "/items/exclude", ids_of("item"));
+  if (doc.contains("spaces")) each(doc["spaces"], "exclude", "/spaces/exclude", ids_of("space"));
+  if (doc.contains("title_options")) {
+    for (const auto& [key, value] : doc["title_options"].items()) {
+      const std::string path = "/title_options/" + key;
+      if (!id_ok(key, "option", kMaxTitleOptionKeyChars)) bad(path);
+      if (!title_option_json_ok(value) ||
+          (value.is_string() && !title_option_value_ok(value.get_ref<const std::string&>())))
+        out.push_back({Severity::error, "schema", path,
+                       "must be true, false, an integer of at most 18 digits or a [a-z0-9_.] string"});
+    }
+  }
+}
+
+json title_option_json(const decltype(TitleOption::value)& value) {
+  return std::visit([](const auto& v) { return json(v); }, value);
 }
 
 }  // namespace
@@ -214,6 +305,16 @@ std::string_view ruleset_schema_v1() {
   return text;
 }
 
+bool title_option_value_ok(const decltype(TitleOption::value)& value) {
+  if (const std::int64_t* i = std::get_if<std::int64_t>(&value)) return *i >= -kMaxTitleOptionInt && *i <= kMaxTitleOptionInt;
+  if (const std::string* s = std::get_if<std::string>(&value)) {
+    if (s->empty() || s->size() > kMaxTitleOptionStringChars) return false;
+    for (const char c : *s)
+      if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '.')) return false;
+  }
+  return true;
+}
+
 ParseOutcome parse_ruleset(std::string_view json_text) {
   ParseOutcome out;
   // Ruleset files come from peers and from disk: refuse sizes, depths and string lengths no valid
@@ -254,6 +355,7 @@ ParseOutcome parse_ruleset(std::string_view json_text) {
       if (doc.contains(key) && has_control_character(doc[key].get<std::string>()))
         out.diagnostics.push_back({Severity::error, "text", std::string("/") + key, "must not contain control characters"});
     }
+    check_patterns(doc, out.diagnostics);
     if (has_errors(out.diagnostics)) return out;
     out.ruleset = ruleset_from(doc);
   } catch (const std::exception& e) {
@@ -314,6 +416,11 @@ std::string to_json(const Ruleset& r) {
       d = std::string(to_string(r.cpu->difficulty[0]));
     }
     j["cpu"] = {{"difficulty", d}};
+  }
+  if (!r.title_options.empty()) {
+    json o = json::object();
+    for (const TitleOption& option : r.title_options) o[option.key] = title_option_json(option.value);
+    j["title_options"] = o;
   }
   return j.dump();
 }

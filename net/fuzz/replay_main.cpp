@@ -25,6 +25,7 @@
 #include "mpt/net/sim/sim_rng.h"
 #include "mpt/net/wire/messages.h"
 #include "mpt/net/wire/packet.h"
+#include "mpt/net/wire/stun.h"
 
 extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size);
 extern std::uint64_t g_mpt_fuzz_case;  // fuzz_wire.cpp
@@ -119,6 +120,24 @@ std::vector<Bytes> seeds() {
   begin.compressed_size = frame.size();
   out.push_back(toU8(ls::encodeTransferBegin(begin)));
   out.push_back(toU8(ls::encodeTransferChunk(5, 0, frame)));
+  // A STUN Binding success: XOR-MAPPED-ADDRESS, an optional attribute, MESSAGE-INTEGRITY and
+  // FINGERPRINT (P2-37).
+  {
+    Bytes stun = {0x01, 0x01, 0x00, 0x00, 0x21, 0x12, 0xA4, 0x42, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12,
+                  0x00, 0x20, 0x00, 0x08, 0x00, 0x01, 0xA1, 0x47, 0xE1, 0x12, 0xA6, 0x43,
+                  0x80, 0x22, 0x00, 0x03, 'm', 'p', 't', 0x00,
+                  0x00, 0x08, 0x00, 0x14};
+    stun.resize(stun.size() + 20, 0x5A);
+    const std::size_t len = stun.size() + 8 - 20;
+    stun[2] = static_cast<std::uint8_t>(len >> 8);
+    stun[3] = static_cast<std::uint8_t>(len & 0xFF);
+    std::vector<std::byte> head(stun.size());
+    for (std::size_t i = 0; i < stun.size(); ++i) head[i] = std::byte{stun[i]};
+    const std::uint32_t fp = mpt::net::wire::stun::crc32(head) ^ 0x5354554Eu;
+    for (int b : {0x80, 0x28, 0x00, 0x04}) stun.push_back(static_cast<std::uint8_t>(b));
+    for (int shift = 24; shift >= 0; shift -= 8) stun.push_back(static_cast<std::uint8_t>(fp >> shift));
+    out.push_back(stun);
+  }
   out.push_back({});
 
   // Raw bodies whose first byte picks the handshake fuzz modes (fuzz_wire.cpp): bit 1 a valid

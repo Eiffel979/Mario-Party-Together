@@ -28,7 +28,8 @@ constexpr std::string_view kFull = R"({"format":"mpt.ruleset","version":1,"name"
   "items":{"exclude":["mp5.item.cursed_mushroom"]},
   "spaces":{"exclude":["mp5.space.chance"]},
   "handicaps":{"starting_stars":[0,1,2,3]},
-  "cpu":{"difficulty":["easy","normal","hard","very_hard"]}})";
+  "cpu":{"difficulty":["easy","normal","hard","very_hard"]},
+  "title_options":{"mp5.option.turbo":true,"mp5.option.dice":-2,"mp5.option.camera":"far.v2"}})";
 
 }  // namespace
 
@@ -57,6 +58,10 @@ TEST_CASE("every option parses and survives to_json") {
   CHECK((*r.handicap_starting_stars)[3] == 3);
   CHECK(r.cpu->per_seat);
   CHECK(r.cpu->difficulty[3] == CpuLevel::very_hard);
+  REQUIRE(r.title_options.size() == 3);  // in key order, whatever the file's order
+  CHECK(r.title_options[0] == TitleOption{"mp5.option.camera", std::string("far.v2")});
+  CHECK(r.title_options[1] == TitleOption{"mp5.option.dice", std::int64_t{-2}});
+  CHECK(r.title_options[2] == TitleOption{"mp5.option.turbo", true});
 
   const std::string once = to_json(r);
   Ruleset again = parse_ok(once);
@@ -105,6 +110,120 @@ TEST_CASE("schema errors are reported with a path, never ignored") {
     INFO(dump(out.diagnostics));
     CHECK(path_seen);
   }
+}
+
+TEST_CASE("title options follow the ADR 0016 grammar") {
+  // Accepted: each value form at its limits, and the longest key.
+  const std::string long_key = "mp5.option." + std::string(117, 'a');  // 128 characters
+  for (const std::string& ok : {
+           std::string(R"({"mp5.option.a":true,"mp10.option.b_2":false})"),
+           std::string(R"({"mp5.option.n":999999999999999999,"mp5.option.m":-999999999999999999,"mp5.option.z":0})"),
+           std::string(R"({"mp5.option.s":"a","mp5.option.t":")") + std::string(64, 'z') + R"(","mp5.option.u":"v1.2_x"})",
+           R"({")" + long_key + R"(":true})",
+       }) {
+    INFO(ok);
+    ParseOutcome out = parse_ruleset(ruleset_json(",\"title_options\":" + ok));
+    INFO(dump(out.diagnostics));
+    CHECK(out.ruleset);
+  }
+  // Refused, by the schema or by the exact integer check.
+  for (const std::string& bad : {
+           std::string("{}"),
+           std::string(R"({"mp5.option.n":1000000000000000000})"),
+           std::string(R"({"mp5.option.n":-1000000000000000000})"),
+           std::string(R"({"mp5.option.n":18446744073709551615})"),
+           std::string(R"({"mp5.option.n":1.5})"),
+           std::string(R"({"mp5.option.n":1e3})"),
+           std::string(R"({"mp5.option.n":null})"),
+           std::string(R"({"mp5.option.n":[1]})"),
+           std::string(R"({"mp5.option.n":{"a":1}})"),
+           std::string(R"({"mp5.option.s":""})"),
+           std::string(R"({"mp5.option.s":"Upper"})"),
+           std::string(R"({"mp5.option.s":"a b"})"),
+           std::string(R"({"mp5.option.s":"a-b"})"),
+           std::string(R"({"mp5.option.s":")") + std::string(65, 'z') + R"("})",
+           std::string(R"({"mp5.minigame.alpha":true})"),
+           std::string(R"({"mp11.option.a":true})"),
+           std::string(R"({"smp.option.a":true})"),
+           std::string(R"({"mp5.option.Turbo":true})"),
+           std::string(R"({"mp5.option.a__b":true})"),
+           std::string(R"({"mp5.option.a_":true})"),
+           std::string(R"({"mp5.option._a":true})"),
+           std::string(R"({"mp5.option.1a":true})"),
+           std::string(R"({"mp5.option":true})"),
+           R"({")" + long_key + R"(a":true})",
+           std::string(R"("mp5.option.a")"),
+       }) {
+    INFO(bad);
+    ParseOutcome out = parse_ruleset(ruleset_json(",\"title_options\":" + bad));
+    INFO(dump(out.diagnostics));
+    CHECK_FALSE(out.ruleset);
+    CHECK(has_code(out.diagnostics, "schema"));
+  }
+}
+
+namespace {
+
+// Refused with a "schema" error whose path starts with `path`, whatever the regex engine.
+void refused_at(const std::string& json, std::string_view path) {
+  INFO(json);
+  ParseOutcome out = parse_ruleset(json);
+  INFO(dump(out.diagnostics));
+  CHECK_FALSE(out.ruleset);
+  bool seen = false;
+  for (const Diagnostic& d : out.diagnostics) seen = seen || (d.code == "schema" && d.path.rfind(path, 0) == 0);
+  CHECK(seen);
+}
+
+// A valid string with a line break around it: trailing, valid line then junk, junk then valid line.
+std::vector<std::string> broken_lines(const std::string& valid) {
+  return {valid + R"(\n)", valid + R"(\nEVIL)", R"(EVIL\n)" + valid, valid + R"(\r\nx)", R"(x\r\n)" + valid};
+}
+
+}  // namespace
+
+TEST_CASE("pattern strings are matched on the whole string (qa B1, A3)") {
+  // Title-option strings, including one past the 64 limit.
+  for (const std::string& v : {std::string(R"(near\n)"), std::string(R"(near\nEVIL)"), std::string(R"(EVIL\nnear)"),
+                               std::string(R"(near\n)") + std::string(1000, 'X')})
+    refused_at(ruleset_json(R"(,"title_options":{"mp5.option.camera":")" + v + R"("})"), "/title_options");
+  // Title-option keys.
+  for (const std::string& k : {std::string(R"(mp5.option.turbo\n)"), std::string(R"(mp5.option.turbo\nX)"),
+                               std::string(R"(X\nmp5.option.turbo)")})
+    refused_at(ruleset_json(R"(,"title_options":{")" + k + R"(":true})"), "/title_options");
+  // Every other pattern in the schema.
+  struct Case {
+    std::string valid, before, after, path;
+  };
+  const Case cases[] = {
+      {"mp5.board.north", R"(,"boards":{"pool":[")", R"("],"selection":"fixed"})", "/boards/pool"},
+      {"mp5.minigame.alpha", R"(,"minigames":{"exclude":{"ids":[")", R"("]}})", "/minigames/exclude/ids"},
+      {"mp5.minigame.alpha", R"(,"minigames":{"include":{"ids":[")", R"("]}})", "/minigames/include/ids"},
+      {"quick", R"(,"minigames":{"include":{"tags":[")", R"("]}})", "/minigames/include/tags"},
+      {"quick", R"(,"minigames":{"exclude":{"tags":[")", R"("]}})", "/minigames/exclude/tags"},
+      {"lucky", R"(,"bonus_stars":{"enabled":true,"awards":[")", R"("]})", "/bonus_stars/awards"},
+      {"mp5.item.x", R"(,"items":{"exclude":[")", R"("]})", "/items/exclude"},
+      {"mp5.space.x", R"(,"spaces":{"exclude":[")", R"("]})", "/spaces/exclude"},
+      {"mp5.option.turbo", R"(,"title_options":{")", R"(":true})", "/title_options"},
+      {"near", R"(,"title_options":{"mp5.option.camera":")", R"("})", "/title_options"},
+  };
+  for (const Case& c : cases) {
+    INFO(c.path);
+    CHECK(parse_ruleset(ruleset_json(c.before + c.valid + c.after)).ruleset);  // the valid string passes
+    for (const std::string& v : broken_lines(c.valid)) refused_at(ruleset_json(c.before + v + c.after), c.path);
+  }
+}
+
+TEST_CASE("an unsigned title-option integer above the int64 range is refused (qa A2)") {
+  // The validator reads it as int64, where it wraps to -1.
+  refused_at(ruleset_json(R"(,"title_options":{"mp5.option.dice":18446744073709551615})"), "/title_options/mp5.option.dice");
+  refused_at(ruleset_json(R"(,"title_options":{"mp5.option.dice":9223372036854775808})"), "/title_options");
+}
+
+TEST_CASE("with duplicate JSON keys the last one wins") {
+  Ruleset r = parse_ok(ruleset_json(R"(,"title_options":{"mp5.option.turbo":true,"mp5.option.turbo":false})"));
+  REQUIRE(r.title_options.size() == 1);
+  CHECK(r.title_options[0] == TitleOption{"mp5.option.turbo", false});
 }
 
 TEST_CASE("text and syntax errors") {

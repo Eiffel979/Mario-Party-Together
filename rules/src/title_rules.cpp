@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <set>
 #include <stdexcept>
+#include <utility>
 
 #include "embedded.h"
 
@@ -67,7 +68,7 @@ ContentId id_of(const json& j, TitleId title, std::string_view kind, std::string
 
 TitleRules parse(const json& j) {
   only_keys(j, {"format", "version", "title", "frame_rate", "unconfirmed", "length", "defaults", "limits", "bonus_star_awards",
-                "pool_required_types", "capabilities", "boards", "minigames"},
+                "pool_required_types", "capabilities", "boards", "minigames", "options"},
             "title rules");
   if (need(j, "format", "title rules") != "mpt.title_rules") throw Bad("format must be mpt.title_rules");
   if (need(j, "version", "title rules") != 1) throw Bad("version must be 1");
@@ -174,6 +175,51 @@ TitleRules parse(const json& j) {
     if (!seen.insert(rule.id.str()).second) throw Bad("minigame " + rule.id.str() + " is listed twice");
     t.minigames.push_back(std::move(rule));
   }
+  if (j.contains("options")) {
+    for (const json& o : j["options"]) {
+      only_keys(o, {"key", "type", "min", "max", "values", "hook"}, "option");
+      TitleOptionRule rule;
+      rule.key = id_of(need(o, "key", "option"), t.title, "option", "option key").str();
+      if (rule.key.size() > kMaxTitleOptionKeyChars) throw Bad(rule.key + " is longer than 128 characters");
+      const std::string where = "option " + rule.key;
+      rule.hook = string_of(need(o, "hook", where), where + ".hook");
+      if (rule.hook.empty()) throw Bad(where + " needs a non-empty hook");
+      const std::string type = string_of(need(o, "type", where), where + ".type");
+      if (type == "bool") {
+        rule.kind = TitleOptionRule::Kind::boolean;
+        only_keys(o, {"key", "type", "hook"}, where);
+      } else if (type == "int") {
+        rule.kind = TitleOptionRule::Kind::integer;
+        only_keys(o, {"key", "type", "min", "max", "hook"}, where);
+        for (auto [key, out] : {std::pair{"min", &rule.min}, std::pair{"max", &rule.max}}) {
+          const json& v = need(o, key, where);
+          if (!v.is_number_integer() || (v.is_number_unsigned() && v.get<std::uint64_t>() > std::uint64_t(kMaxTitleOptionInt)))
+            throw Bad(where + "." + key + " must be an integer of at most 18 digits");
+          *out = v.get<std::int64_t>();
+          if (*out < -kMaxTitleOptionInt || *out > kMaxTitleOptionInt)
+            throw Bad(where + "." + key + " must be an integer of at most 18 digits");
+        }
+        if (rule.min > rule.max) throw Bad(where + " has min above max");
+      } else if (type == "string") {
+        rule.kind = TitleOptionRule::Kind::string;
+        only_keys(o, {"key", "type", "values", "hook"}, where);
+        for (const json& v : need(o, "values", where)) {
+          std::string value = string_of(v, where + ".values");
+          if (!title_option_value_ok(value)) throw Bad(where + " has a value that is not [a-z0-9_.]{1,64}");
+          if (std::find(rule.values.begin(), rule.values.end(), value) != rule.values.end())
+            throw Bad(where + " lists '" + value + "' twice");
+          rule.values.push_back(std::move(value));
+        }
+        if (rule.values.empty()) throw Bad(where + " needs at least one value");
+      } else {
+        throw Bad(where + ".type must be bool, int or string");
+      }
+      if (!seen.insert(rule.key).second) throw Bad("option " + rule.key + " is listed twice");
+      t.options.push_back(std::move(rule));
+    }
+    std::sort(t.options.begin(), t.options.end(),
+              [](const TitleOptionRule& a, const TitleOptionRule& b) { return a.key < b.key; });
+  }
   return t;
 }
 
@@ -194,6 +240,12 @@ const BoardRule* TitleRules::board(std::string_view id) const {
 const MinigameRule* TitleRules::minigame(std::string_view id) const {
   for (const MinigameRule& m : minigames)
     if (m.id.str() == id) return &m;
+  return nullptr;
+}
+
+const TitleOptionRule* TitleRules::option(std::string_view key) const {
+  for (const TitleOptionRule& o : options)
+    if (o.key == key) return &o;
   return nullptr;
 }
 
