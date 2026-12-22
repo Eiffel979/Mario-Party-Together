@@ -57,6 +57,9 @@ std::variant<std::unique_ptr<Session>, Result> Session::start(const TitleRegistr
                                                               const SessionConfig& config) {
   const TitleId title = config.dump.title;
   if (!registry.contains(title)) return Result::failure("title " + title_name(title) + " is not registered");
+  if (config.rules && config.rules->title != title) {
+    return Result::failure("the ruleset is for " + title_name(config.rules->title) + ", the session is " + title_name(title));
+  }
 
   // Reserve the title before creating anything: a second runtime instance may already
   // corrupt process-global state when it is constructed.
@@ -75,7 +78,7 @@ std::variant<std::unique_ptr<Session>, Result> Session::start(const TitleRegistr
   std::unique_ptr<ITitleAdapter> adapter = registry.createAdapter(title, *runtime);
   if (!adapter) return Result::failure("the adapter factory for " + title_name(title) + " returned null");
   if (config.rules) {
-    if (Result applied = adapter->applyRuleset(*config.rules); !applied) {
+    if (Result applied = adapter->applyRuleset(config.rules->rules); !applied) {
       return Result::failure("ruleset rejected: " + applied.error());
     }
   }

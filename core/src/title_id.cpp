@@ -14,8 +14,6 @@ std::string_view to_string(TitleId id) {
     case TitleId::mp8: return "mp8";
     case TitleId::mp9: return "mp9";
     case TitleId::mp10: return "mp10";
-    case TitleId::smp: return "smp";
-    case TitleId::mpss: return "mpss";
   }
   return "unknown";
 }

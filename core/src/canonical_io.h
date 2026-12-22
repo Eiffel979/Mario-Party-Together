@@ -1,6 +1,5 @@
 // The value forms of the canonical ruleset encoding (ADR 0016, ruling D-2), shared by the encoder,
-// the decoder and their tests. Handwritten and dependent on the standard library only, so it moves
-// into core with the codec (P2-03).
+// the decoder and their tests. Handwritten and dependent on the standard library only.
 //
 //   bool      true | false
 //   integer   optional '-', then 1-18 digits, no leading zero, no "-0"
@@ -42,7 +41,12 @@ inline bool int_in_range(std::int64_t v) {
   return v >= -kMax && v <= kMax;
 }
 
-inline void write_int(std::string& out, std::int64_t v) { out += std::to_string(v); }
+// Writes nothing and returns false for a value Reader::integer() would refuse.
+inline bool write_int(std::string& out, std::int64_t v) {
+  if (!int_in_range(v)) return false;
+  out += std::to_string(v);
+  return true;
+}
 
 inline void write_string(std::string& out, std::string_view s) {
   out += '"';
@@ -50,13 +54,15 @@ inline void write_string(std::string& out, std::string_view s) {
   out += '"';
 }
 
-inline void write_seats(std::string& out, const Seats& seats) {
+// False if a value is out of range; `out` is then incomplete.
+inline bool write_seats(std::string& out, const Seats& seats) {
   out += '[';
   for (std::size_t i = 0; i < seats.size(); ++i) {
     if (i > 0) out += ',';
-    write_int(out, seats[i]);
+    if (!write_int(out, seats[i])) return false;
   }
   out += ']';
+  return true;
 }
 
 class Reader {

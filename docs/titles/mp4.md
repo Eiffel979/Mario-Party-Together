@@ -1821,15 +1821,15 @@ E3, E4, E6 and E9 rerun after PR #135 on `main` `83a679a`: RelWithDebInfo clang-
 | MusyX sequencer and voice state | §17 |
 | Parts, canonicalization rules and cost | §20, "State hash" |
 
-Current reference hashes (after PR #135; §25.4, "Hashes re-recorded"):
+Current reference hashes (after `p2-scaller`; §29, "Hashes re-recorded"):
 
 | Run | Hash |
 |---|---|
-| M1 seed 1, frame 10,000 | `afc6fb39e43a0332` |
-| M1 seed 2, frame 10,000 | `15a8c9200e503f16` |
-| M4-01 replay (seed 1, 233,820 frames, 3,897 checkpoints), last hash | `695a1cd52febdda6` |
-| Gate lane seed 1, final at frame 233,770 | `4b49a572ff08d286` |
-| Gate lane seed 2, final at frame 272,240 | `f72ce878cd2170de` |
+| M1 seed 1, frame 10,000 | `f0e79c70212abc5a` |
+| M1 seed 2, frame 10,000 | `1e743dd44679e11f` |
+| M4-01 replay (seed 1, 233,820 frames, 3,897 checkpoints), last hash | `c8ab2d7b0b11e6f2` |
+| Gate lane seed 1, final at frame 233,770 | `1019aa305b99d54e` |
+| Gate lane seed 2, final at frame 272,240 | `2fcbdfb7b0116a98` |
 
 Spike S1 (the GX backend, P1-12) is done: `docs/spikes/s1-gx-backend.md`, folded into ADR 0007 §6. The E2 input coverage table is §18, the E1 sign-off checklist is §22, and the E7 reference machine is the Phase 1 plan's D7 table.
 
@@ -1921,3 +1921,28 @@ What this means for ADR 0014:
 - **The configure warning.** `runtimes/gc_wii/cmake/MptClangPin.cmake`, called from `mp4/host/CMakeLists.txt` for the compiler the recipe will use, prints a warning when that clang is another version, or the same version from another revision. The rule is the recipe's: when both name a revision, the shorter must be a prefix of the longer. Configure output when it matches: "`runtimes/gc_wii/mp4 recipe: <clang-cl> is the pinned LLVM 22.1.3`". It only warns. The recipe refuses at build time.
 - **Tests.** `mpt_mp4_recipe_tests`, synthetic `--version` output: the revision with a full and a short hash, without one, and with a URL but no hash; the pin's four fields; and the pin check passing for the fake runner's 22.1.3 output and refusing a 22.1.4 one, with "LLVM 22.1.3" in the message. The CMake check was tried locally with fake compilers: a newer version and another revision warn, a short matching revision passes, an empty path does nothing.
 - **The module's build ID moves once,** from `mp4-538787ac719a27e8` (`7b71fe7`) to `mp4-d8bf5b447feb9c6b` (both for a configure with the null GX backend). `build_id.cmake` hashes every `CMakeLists.txt` under `runtimes/gc_wii` (a `GLOB_RECURSE` on `CMakeLists.txt`), and the warning is called from `mp4/host/CMakeLists.txt`. Cached modules rebuild once. No game code, flag or state hash changes. `MptClangPin.cmake` itself is not hashed, so its values can only change together with the recipe, whose `kPinVersion` and `kPinRevision` must stay equal to them.
+
+## 29. Host stack pointers left out of the state hash (2026-12-17, `p2-scaller`)
+
+Found by #111's sweep: patches 0060 and 0063 change only `process.c`, yet the M4-01 replay (R1) failed at its first checkpoint, frame 60. `--hash-items` at frame 60 (null, origin/main `08c7852` against the sweep branch) differed in one of 5,956 items, `sym core:s_caller`, plus the `symbols` and `state_hash` totals that include it.
+
+- **Cause.** `s_caller` (`src/libco.c`) is the coroutine record of the context that runs `HuPrcCall`. It lies in the game core's data range, so the symbol pass hashed its saved stack pointer. That is an arena address set by the frame sizes of the code that calls `co_switch`, not game state. Any change to that code, or another compiler, moved every reference hash from frame 60, and R1 could not tell a real divergence from a frame size change. Process stack records (`mpt_co_stack_record`) hashed the same kind of value: the saved stack pointer's offset from the record. Both break ADR 0002 rule 4 (`stateHash()` must not cover host addresses).
+- **The fix: the hash only.**
+  - `hashGameSymbols` zeroes `s_caller.sp` in its copy of the symbol (`zeroOverlap`, `src/module_symbols.h`; `mpt_co_caller_sp_field` in `libco.h` names the field). `loadSymbols` refuses a module where that field isn't inside exactly one game data symbol, so a rename or a move can't silently undo the mask.
+  - A process stack record now hashes its entry and usable size, not the stack pointer offset.
+- **Save states don't change.** The state still carries `s_caller` and every process record with its stack pointer, and the format stays 4. A step can end while a process is current and the caller is suspended in an SDK call (any SDK call is a preemption point, and a process can block in one). `s_caller.sp` is then what resumes the caller after a load. This fits ADR 0014. A state is refused unless its build fingerprint matches, so the stored addresses are always the same build's. Rule 2's scrub needs each stack's saved stack pointer anyway. The state still carries host stack pointers, but they are arena addresses (the arena sits at a fixed base), not per-process values. The only change is that the hash no longer covers them. P2-11's format bump is separate.
+- **Tests.**
+  - `mpt_mp4_module_symbols_tests`: `zeroOverlap` on synthetic bytes, with the mask inside, straddling either end, covering, just before, just past, and empty.
+  - Two null builds that differ only in `process.c` give the same M1 seed 1 trail at all 100 checkpoints to frame 10,000: this branch, and this branch with #111's patches 0058, 0060 and 0063. Patch 0058 changes nothing outside ASan builds.
+  - Both builds verify the re-recorded R1, each in its own process: 233,820 of 233,820 frames, 3,897 of 3,897 checkpoints, last hash `c8ab2d7b0b11e6f2`, Director `finished`, PASS.
+- **Hashes re-recorded** (old to new; null, separate processes, `--supervise`). Cause for all: `s_caller.sp` and the process records' stack pointer offsets left the hash.
+
+  | Hash | Before | Now |
+  |---|---|---|
+  | M1 seed 1, frame 10,000 | `afc6fb39e43a0332` | `f0e79c70212abc5a` |
+  | M1 seed 2, frame 10,000 | `15a8c9200e503f16` | `1e743dd44679e11f` |
+  | M4-01 replay (seed 1, every 60), last hash | `695a1cd52febdda6` | `c8ab2d7b0b11e6f2` |
+  | Gate lane seed 1 (`--party --every 10`), final | `final frame 233770 hash 4b49a572ff08d286` | `final frame 233770 hash 1019aa305b99d54e` |
+  | Gate lane seed 2 (`--party --every 10`), final | `final frame 272240 hash f72ce878cd2170de` | `final frame 272240 hash 2fcbdfb7b0116a98` |
+
+  The course doesn't change. The seed 1 party still finishes at frame 233,769 and the seed 2 party at 272,239. The new R1 has the old one's 233,820 frames, 39,039 input runs, 3,897 checkpoints and 5,246,785 bytes. Each round trip at the end of a party reports `hash unchanged`, and the state stays 148,974,577 bytes.

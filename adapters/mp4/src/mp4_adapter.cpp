@@ -27,7 +27,8 @@ PartyPhase phase_of(const MptMp4Party& party) {
 
 Result Mp4Adapter::applyRuleset(const ResolvedRuleset& rules) {
   if (rules.board || rules.turn_count || rules.starting_coins || rules.star_cost || rules.starting_stars ||
-      rules.bonus_stars || rules.minigame_time_limit_frames || !rules.minigame_pool.empty()) {
+      rules.bonus_stars || rules.minigame_time_limit_frames || !rules.minigame_pool.empty() || rules.starting_coins_per_seat ||
+      rules.starting_stars_per_seat || !rules.title_options.empty()) {
     return Result::failure("Mario Party 4 supports only an empty ruleset in Phase 1");
   }
   return Result::success();

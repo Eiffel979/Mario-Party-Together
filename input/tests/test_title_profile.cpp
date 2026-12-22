@@ -89,7 +89,7 @@ struct Collect {
 
 TEST_CASE("title profile path is <dir>/<title>/default.json") {
   CHECK(title_profile_path(fs::path("base"), TitleId::mp4) == fs::path("base") / "mp4" / "default.json");
-  CHECK(title_profile_path(fs::path("base"), TitleId::smp) == fs::path("base") / "smp" / "default.json");
+  CHECK(title_profile_path(fs::path("base"), TitleId::mp10) == fs::path("base") / "mp10" / "default.json");
 }
 
 TEST_CASE("an installed profile is found and loaded on every port") {

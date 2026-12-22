@@ -1,6 +1,7 @@
 # Core contracts and shared types. No SDL dependency so runtimes, adapters and
 # tests can link it without pulling in the windowing layer.
 add_library(mpt_core
+  src/canonical_ruleset.cpp
   src/content_id.cpp
   src/party_director.cpp
   src/replay.cpp

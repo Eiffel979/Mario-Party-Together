@@ -142,8 +142,18 @@ std::optional<SaveMedia> media_from_image_bytes(std::span<const std::byte> image
   return media;
 }
 
+// The header's ruleset: canonical bytes for the header's title.
+std::variant<TitledRuleset, Result> decode_header_ruleset(const ReplayHeader& h) {
+  auto decoded = decode_canonical_ruleset(h.ruleset);
+  if (const TitledRuleset* rules = std::get_if<TitledRuleset>(&decoded); rules && rules->title != h.title) {
+    return Result::failure("the ruleset is for " + std::string(to_string(rules->title)) + ", the replay is " +
+                           std::string(to_string(h.title)));
+  }
+  return decoded;
+}
+
 // What the writer and make_replay_header require of a header before anything is
-// recorded: a non-zero interval, and an embedded image that fits the u32 length field
+// recorded: a non-zero interval, a canonical ruleset if any, and an embedded image that fits the u32 length field
 // and matches the header's digest.
 Result check_header(const ReplayHeader& h) {
   if (h.checkpoint_interval == 0) return Result::failure("replay: checkpoint interval 0");
@@ -154,6 +164,10 @@ Result check_header(const ReplayHeader& h) {
     if (h.blank_save_media() || save_media_digest(h.embedded_save_media) != h.save_media_sha256) {
       return Result::failure("replay: the embedded save image does not match save_media_sha256");
     }
+  }
+  if (!h.ruleset.empty()) {
+    const auto rules = decode_header_ruleset(h);
+    if (const Result* bad = std::get_if<Result>(&rules)) return Result::failure("replay: " + bad->error());
   }
   return Result::success();
 }
@@ -221,7 +235,7 @@ std::vector<std::byte> encode_replay(const Replay& replay) {
   const ReplayHeader& h = replay.header;
   ByteWriter w;
   for (char c : kReplayMagic) w.u8(static_cast<std::uint8_t>(c));
-  w.u32(kReplayFormatVersion);
+  w.u32(h.ruleset.empty() ? kReplayFormatV0 : kReplayFormatV1);
   w.u32(h.core_contract_version);
   w.u8(static_cast<std::uint8_t>(h.title));
   w.digest(h.dump_sha256);
@@ -234,7 +248,11 @@ std::vector<std::byte> encode_replay(const Replay& replay) {
   } else {
     w.u32(0);
   }
-  w.u32(0);  // ruleset: none in format v0
+  w.u32(static_cast<std::uint32_t>(h.ruleset.size()));
+  if (!h.ruleset.empty()) {
+    w.bytes(std::as_bytes(std::span(h.ruleset.data(), h.ruleset.size())));
+    w.digest(canonical_ruleset_digest(h.ruleset));
+  }
   w.u64(replay.frame_count);
   w.u32(h.checkpoint_interval);
   for (const ReplayInputRun& run : replay.runs) {
@@ -261,7 +279,7 @@ std::variant<Replay, Result> decode_replay(std::span<const std::byte> bytes) {
 
   std::uint32_t format_version = 0;
   if (!r.u32(format_version)) return truncated(r, "format_version");
-  if (format_version != kReplayFormatVersion) {
+  if (format_version != kReplayFormatV0 && format_version != kReplayFormatV1) {
     return fail_at(r, "unsupported format_version " + std::to_string(format_version));
   }
   if (!r.u32(h.core_contract_version)) return truncated(r, "core_contract_version");
@@ -290,7 +308,23 @@ std::variant<Replay, Result> decode_replay(std::span<const std::byte> bytes) {
 
   std::uint32_t ruleset_size = 0;
   if (!r.u32(ruleset_size)) return truncated(r, "ruleset length");
-  if (ruleset_size != 0) return fail_at(r, "a ruleset is not supported in format v0");
+  if (format_version == kReplayFormatV0) {
+    if (ruleset_size != 0) return fail_at(r, "a ruleset is not supported in format v0");
+  } else {
+    if (ruleset_size > kMaxCanonicalRulesetBytes) return fail_at(r, "the ruleset is too large");
+    std::span<const std::byte> ruleset;
+    if (!r.bytes(ruleset_size, ruleset)) return truncated(r, "the ruleset");
+    Sha256Digest ruleset_digest{};
+    if (!r.digest(ruleset_digest)) return truncated(r, "ruleset_sha256");
+    if (ruleset.empty()) {
+      if (ruleset_digest != Sha256Digest{}) return fail_at(r, "a ruleset digest without a ruleset");
+    } else {
+      h.ruleset.assign(reinterpret_cast<const char*>(ruleset.data()), ruleset.size());
+      if (canonical_ruleset_digest(h.ruleset) != ruleset_digest) return fail_at(r, "the ruleset does not match its digest");
+      const auto rules = decode_header_ruleset(h);
+      if (const Result* bad = std::get_if<Result>(&rules)) return fail_at(r, bad->error());
+    }
+  }
 
   if (!r.u64(replay.frame_count)) return truncated(r, "frame_count");
   if (!r.u32(h.checkpoint_interval)) return truncated(r, "checkpoint_interval");
@@ -337,6 +371,10 @@ Result validate_replay(std::span<const std::byte> bytes, const ReplayValidationR
     return Result::failure("replay: embedded save media is not allowed here (it is user data)");
   }
   if (rules.require_canonical) {
+    // The writer uses v1 only for a ruleset. decode_replay checked that the version field is there.
+    if (bytes[4] != std::byte{0} && replay.header.ruleset.empty()) {
+      return Result::failure("replay: format v1 without a ruleset (not canonical)");
+    }
     for (std::size_t i = 1; i < replay.runs.size(); ++i) {
       if (replay.runs[i].pads == replay.runs[i - 1].pads &&
           replay.runs[i - 1].length != std::numeric_limits<std::uint32_t>::max()) {
@@ -436,7 +474,6 @@ std::variant<ReplayHeader, Result> make_replay_header(const SessionConfig& confi
                                                       std::uint32_t checkpoint_interval) {
   const std::optional<Sha256Digest> dump = parse_sha256_hex(config.dump.sha256);
   if (!dump) return Result::failure("replay: the dump's sha256 is not 64 hex digits");
-  if (config.rules) return Result::failure("replay: format v0 cannot record a ruleset");
 
   ReplayHeader h;
   h.core_contract_version = kCoreContractVersion;
@@ -445,6 +482,11 @@ std::variant<ReplayHeader, Result> make_replay_header(const SessionConfig& confi
   h.seed = config.runtime.seed;
   h.save_media_sha256 = save_media_digest(config.runtime.save_media);
   if (embed_save_media && config.runtime.save_media) h.embedded_save_media = config.runtime.save_media;
+  if (config.rules) {
+    auto encoded = encode_canonical_ruleset(*config.rules);
+    if (const Result* bad = std::get_if<Result>(&encoded)) return Result::failure("replay: ruleset: " + bad->error());
+    h.ruleset = std::move(std::get<std::string>(encoded));
+  }
   h.checkpoint_interval = checkpoint_interval;
   if (Result ok = check_header(h); !ok) return ok;
   return h;
@@ -464,6 +506,11 @@ std::variant<SessionConfig, Result> session_config_for(const ReplayHeader& heade
   SessionConfig config;
   config.dump = dump;
   config.runtime.seed = header.seed;
+  if (!header.ruleset.empty()) {
+    auto rules = decode_header_ruleset(header);
+    if (const Result* bad = std::get_if<Result>(&rules)) return Result::failure("replay: " + bad->error());
+    config.rules = std::move(std::get<TitledRuleset>(rules));
+  }
   if (header.blank_save_media()) {
     config.runtime.save_media = std::nullopt;
   } else if (header.embedded_save_media) {

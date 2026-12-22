@@ -147,9 +147,20 @@ TEST_CASE("Session::start reports why it cannot start") {
   }
   SUBCASE("rejected ruleset") {
     SessionConfig config = fake_config();
-    config.rules = ResolvedRuleset{};
-    config.rules->turn_count = 10;
-    CHECK(start_error(registry, config).find("ruleset rejected") != std::string::npos);
+    const auto rejected = [&](auto set) {
+      config.rules = TitledRuleset{TitleId::mp4, {}};
+      set(config.rules->rules);
+      return start_error(registry, config).find("ruleset rejected") != std::string::npos;
+    };
+    CHECK(rejected([](ResolvedRuleset& r) { r.turn_count = 10; }));
+    CHECK(rejected([](ResolvedRuleset& r) { r.starting_coins_per_seat = PerSeat{1, 2, 3, 4}; }));
+    CHECK(rejected([](ResolvedRuleset& r) { r.starting_stars_per_seat = PerSeat{1, 0, 0, 0}; }));
+    CHECK(rejected([](ResolvedRuleset& r) { r.title_options = {{"mp4.option.x", true}}; }));
+  }
+  SUBCASE("a ruleset for another title") {
+    SessionConfig config = fake_config();
+    config.rules = TitledRuleset{TitleId::mp5, {}};
+    CHECK(start_error(registry, config).find("the ruleset is for mp5, the session is mp4") != std::string::npos);
   }
 
   // Every failure above released the title again.
@@ -159,8 +170,8 @@ TEST_CASE("Session::start reports why it cannot start") {
 TEST_CASE("Session::start accepts an empty ruleset") {
   const TitleRegistry registry = fake_registry();
   SessionConfig config = fake_config();
-  config.rules = ResolvedRuleset{};
-  config.rules->seed = 42;
+  config.rules = TitledRuleset{TitleId::mp4, {}};
+  config.rules->rules.seed = 42;
   CHECK(start_ok(registry, config) != nullptr);
 }
 

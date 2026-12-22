@@ -11,9 +11,13 @@ namespace mpt::net {
 Connection::Connection(const Established& session, const NetAddress& remote, std::uint64_t now_us)
     : channel_(session), link_(now_us), remote_(remote) {}
 
-bool Connection::onDatagram(const wire::ParsedDatagram& datagram, const NetAddress& from, std::uint64_t now_us) {
+SecureChannel::OpenResult Connection::onDatagram(const wire::ParsedDatagram& datagram, const NetAddress& from,
+                                                 std::uint64_t now_us) {
   scratch_.clear();
-  if (channel_.open(datagram, scratch_) != SecureChannel::OpenResult::ok) return false;
+  const auto result = channel_.open(datagram, scratch_);
+  if (result == SecureChannel::OpenResult::auth_failed) ++drops_.auth_failed;
+  if (result == SecureChannel::OpenResult::replayed) ++drops_.replayed;
+  if (result != SecureChannel::OpenResult::ok) return result;
   // Follow the peer to a new address (a NAT rebinding), but only on a packet newer than any
   // before it, so a delayed or duplicated one cannot pull the connection back.
   if (datagram.header.seq > highest_seq_) {
@@ -21,12 +25,16 @@ bool Connection::onDatagram(const wire::ParsedDatagram& datagram, const NetAddre
     remote_ = from;
   }
   link_.onPacket(datagram.header.seq, scratch_, now_us);
-  return true;
+  return result;
 }
 
 std::vector<std::vector<std::byte>> Connection::flush(std::uint64_t now_us) {
   std::vector<std::vector<std::byte>> out;
-  for (auto& payload : link_.flush(now_us, channel_.nextSendSeq())) out.push_back(channel_.seal(payload));
+  for (auto& payload : link_.flush(now_us, channel_.nextSendSeq())) {
+    auto sealed = channel_.seal(payload);
+    if (sealed.empty()) break;  // sequence numbers used up: send nothing rather than an empty datagram (qa A9)
+    out.push_back(std::move(sealed));
+  }
   return out;
 }
 
@@ -114,9 +122,24 @@ void Endpoint::addConnection(const Established& e, const NetAddress& remote, boo
   events_.push_back(EvConnected{e.local_conn_id, incoming, remote});
 }
 
+namespace {
+
+// A reply from the host we are handshaking with. A joiner that named a link-local host without
+// a scope (0) takes the reply from whichever interface it came in on (qa A4).
+bool fromHost(const NetAddress& host, const NetAddress& from) {
+  if (host == from) return true;
+  if (host.scope_id != 0 || host.family != NetAddress::Family::ipv6) return false;
+  NetAddress any = from;
+  any.scope_id = 0;
+  return host == any;
+}
+
+}  // namespace
+
 void Endpoint::onDatagram(const ReceivedDatagram& d, std::uint64_t now_us) {
   switch (wire::classifyDatagram(d.payload)) {
     case wire::DatagramKind::junk:
+      ++drops_.malformed;  // costs nothing to tell apart, so it does not count as a failure
       return;
     case wire::DatagramKind::stun:
       events_.push_back(EvStun{d.from, d.payload});
@@ -125,18 +148,32 @@ void Endpoint::onDatagram(const ReceivedDatagram& d, std::uint64_t now_us) {
       break;
   }
   const auto p = wire::parseDatagram(d.payload);
-  if (!p) return;
+  if (!p) {
+    ++drops_.malformed;
+    return;
+  }
 
   switch (p->header.type) {
     case wire::PacketType::hs_init: {
       if (!responder_ || !accepting_) return;
-      auto reply = responder_->onInit(d.from, *p, now_us);
-      if (reply) socket_.send(d.from, reply->datagram);
+      // #159 B1: never limited here. Without a valid cookie the answer is one keyed hash and
+      // smaller than the request; with one, the responder's per-source limit bounds Noise work.
+      HandshakeResponder::Drop why = HandshakeResponder::Drop::none;
+      auto reply = responder_->onInit(d.from, *p, now_us, &why);
+      switch (why) {
+        case HandshakeResponder::Drop::none: break;
+        case HandshakeResponder::Drop::malformed: ++drops_.malformed; break;
+        case HandshakeResponder::Drop::auth_failed: ++drops_.auth_failed; break;
+        case HandshakeResponder::Drop::rate_limited: ++drops_.rate_limited; break;
+      }
+      if (!reply) return;
+      if (reply->bad_cookie) ++drops_.bad_cookie;
+      socket_.send(d.from, reply->datagram);
       return;
     }
     case wire::PacketType::hs_cookie: {
       for (auto& [id, pending] : pending_) {
-        if (!(pending.host == d.from)) continue;
+        if (!fromHost(pending.host, d.from)) continue;
         if (auto retry = pending.initiator->onCookie(*p)) {
           pending.to_send = *retry;
           socket_.send(pending.host, pending.to_send);
@@ -144,16 +181,21 @@ void Endpoint::onDatagram(const ReceivedDatagram& d, std::uint64_t now_us) {
           return;
         }
       }
+      ++drops_.unknown_conn;  // no handshake of ours is waiting for this cookie
       return;
     }
     case wire::PacketType::hs_resp: {
       auto it = pending_.find(p->header.conn_id);
-      if (it == pending_.end()) return;
+      if (it == pending_.end()) {
+        ++drops_.unknown_conn;
+        return;
+      }
       auto session = it->second.initiator->onResponse(*p);
       if (!session) return;
       // The host waits for an authenticated data packet before it keeps the session: send one
       // at once (an empty payload carrying acks) rather than at the next poll.
-      const NetAddress host = it->second.host;
+      // Talk to where the answer came from: the same address, or the scope it filled in (A4).
+      const NetAddress host = fromHost(it->second.host, d.from) ? d.from : it->second.host;
       pending_.erase(it);
       addConnection(*session, host, false, now_us);
       for (auto& out : connections_[session->local_conn_id]->flush(now_us)) socket_.send(host, out);
@@ -162,15 +204,28 @@ void Endpoint::onDatagram(const ReceivedDatagram& d, std::uint64_t now_us) {
     case wire::PacketType::data: {
       const std::uint32_t id = p->header.conn_id;
       if (auto it = connections_.find(id); it != connections_.end()) {
-        it->second->onDatagram(*p, d.from, now_us);
+        // A known conn_id is always read, from any address: a NAT rebinding must reach it, and
+        // a spoofer only costs one AEAD try per packet (#159 B1).
+        const auto result = it->second->onDatagram(*p, d.from, now_us);
+        if (result == SecureChannel::OpenResult::auth_failed) {
+          ++drops_.auth_failed;
+        } else if (result == SecureChannel::OpenResult::replayed) {
+          ++drops_.replayed;  // duplicates happen on any network: not a failure
+        }
         return;
       }
       // The first data packet of a half-open session confirms it (R15-20).
-      if (!responder_) return;
-      const Established* half = responder_->halfOpen(id);
-      if (!half) return;
+      const Established* half = responder_ ? responder_->halfOpen(id) : nullptr;
+      if (!half) {
+        ++drops_.unknown_conn;  // a lookup, nothing more
+        return;
+      }
       auto candidate = std::make_unique<Connection>(*half, d.from, now_us);
-      if (!candidate->onDatagram(*p, d.from, now_us)) return;
+      const auto result = candidate->onDatagram(*p, d.from, now_us);
+      if (result != SecureChannel::OpenResult::ok) {
+        ++(result == SecureChannel::OpenResult::replayed ? drops_.replayed : drops_.auth_failed);
+        return;
+      }
       responder_->confirm(id);
       connections_[id] = std::move(candidate);
       events_.push_back(EvConnected{id, true, d.from});
@@ -182,7 +237,7 @@ void Endpoint::onDatagram(const ReceivedDatagram& d, std::uint64_t now_us) {
     case wire::PacketType::version_refused: {
       // Unauthenticated: only believed from the address we are handshaking with.
       for (auto it = pending_.begin(); it != pending_.end(); ++it) {
-        if (it->second.host == d.from) {
+        if (fromHost(it->second.host, d.from)) {
           events_.push_back(EvConnectFailed{it->first, ConnectFailure::version_refused});
           pending_.erase(it);
           return;

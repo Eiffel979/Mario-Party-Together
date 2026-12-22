@@ -1,6 +1,6 @@
 #pragma once
 
-// Replay format v0, `.mptr` (ADR 0006 and its P1-05 amendment). Pure library: no SDL,
+// Replay formats v0 and v1, `.mptr` (ADR 0006 and its amendments). Pure library: no SDL,
 // no filesystem, no clock. Callers read and write the bytes themselves.
 
 #include <array>
@@ -25,7 +25,10 @@
 namespace mpt {
 
 inline constexpr std::array<char, 4> kReplayMagic = {'M', 'P', 'T', 'R'};
-inline constexpr std::uint32_t kReplayFormatVersion = 0;
+// v1 is v0 with the `ruleset` slot filled and its SHA-256 after it. A replay without a ruleset is
+// written as v0, so its bytes are what they always were. The reader accepts both.
+inline constexpr std::uint32_t kReplayFormatV0 = 0;
+inline constexpr std::uint32_t kReplayFormatV1 = 1;
 inline constexpr std::uint32_t kDefaultCheckpointInterval = 60;
 
 // Taken after `frame` frames have been stepped (Session::frame() == frame).
@@ -52,6 +55,8 @@ struct ReplayHeader {
   std::uint64_t seed = 0;                    // RuntimeConfig::seed
   Sha256Digest save_media_sha256{};          // all zero = blank media
   std::optional<SaveMedia> embedded_save_media{};  // the initial image, if carried
+  // The resolved ruleset's canonical bytes (ruleset.h), for `title`. Empty = no ruleset.
+  std::string ruleset{};
   std::uint32_t checkpoint_interval = kDefaultCheckpointInterval;
 
   bool blank_save_media() const { return save_media_sha256 == Sha256Digest{}; }
@@ -89,7 +94,7 @@ struct ReplayValidationRules {
   bool allow_embedded_save_media = true;
   // Canonical form, as ReplayRecorder writes it (ADR 0006 amendment, point 6):
   // maximal runs (two adjacent runs never carry the same pads unless the first is
-  // UINT32_MAX frames long) and a checkpoint at every multiple of the interval up to
+  // UINT32_MAX frames long), format v1 only with a ruleset, and a checkpoint at every multiple of the interval up to
   // frame_count, and nowhere else.
   bool require_canonical = false;
 };
@@ -104,7 +109,8 @@ Result validate_replay_fixture(std::span<const std::byte> bytes);
 class ReplayWriter {
  public:
   // Overwrites header.core_contract_version with kCoreContractVersion. If the header is
-  // unusable (checkpoint interval 0, an embedded image over UINT32_MAX - 4 bytes or not
+  // unusable (checkpoint interval 0, a ruleset that is not canonical or is for another
+  // title, an embedded image over UINT32_MAX - 4 bytes or not
   // matching save_media_sha256), every append() and addCheckpoint() fails with the reason.
   explicit ReplayWriter(ReplayHeader header);
 
@@ -153,13 +159,13 @@ std::uint64_t party_events_digest(std::span<const PartyEvent> events);
 ReplayCheckpoint checkpoint_of(Session& session);
 
 // A header for recording a session started with `config`. Fails if config.dump.sha256
-// is not 64 hex digits, if config.rules holds a ruleset (format v0 has none), or if
+// is not 64 hex digits, if config.rules has no canonical encoding or is for another title, or if
 // `checkpoint_interval` is 0. `embed_save_media` copies the initial image into the file.
 std::variant<ReplayHeader, Result> make_replay_header(const SessionConfig& config, bool embed_save_media,
                                                       std::uint32_t checkpoint_interval = kDefaultCheckpointInterval);
 
 // The SessionConfig that plays `header` back with the user's verified dump. Fails if the
-// dump's title or SHA-256 differs from the header. Save media: blank -> nullopt;
+// dump's title or SHA-256 differs from the header, or its ruleset does not decode. Save media: blank -> nullopt;
 // embedded -> the embedded image; otherwise `supplied` if its digest matches, else a
 // failure naming the digest the replay needs. `supplied` is ignored when not needed.
 //

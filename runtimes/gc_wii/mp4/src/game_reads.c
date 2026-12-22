@@ -177,7 +177,9 @@ static int humem_hash_block(struct mpt_humem_block* block, uint32_t offset, void
   if (mpt_co_stack_record(data, size, record)) {
     const uint32_t tag = 0x53544B; /* "STK" */
     c->fields(c->user, &tag, sizeof tag);
-    c->fields(c->user, record, sizeof record);
+    /* Entry and usable bytes only: the saved stack pointer's offset depends on host frame sizes
+     * (mpt_co_stack_record, ADR 0002 rule 4). */
+    c->fields(c->user, record, 2 * sizeof record[0]);
     return 0;
   }
   if (c->depth == 0 && is_process_heap(data, size)) {

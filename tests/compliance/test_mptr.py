@@ -59,7 +59,7 @@ class PortTest(unittest.TestCase):
     def test_core_constants_come_from_the_headers(self):
         version, titles = mptr.core_constants()
         self.assertGreaterEqual(version, 1)
-        self.assertEqual(titles, 12)
+        self.assertEqual(titles, 10)
         self.assertIn("core contract", mptr.validate(FIXTURE, constants=(version + 1, titles)))
 
     def test_every_truncation_and_trailing_byte_fail(self):

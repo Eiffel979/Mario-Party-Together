@@ -75,7 +75,7 @@ A datagram shorter than its type's fixed size or longer than 1200 bytes is dropp
 #### 2.4 Parser rules (O4, O10)
 - A message is decoded from a bounded span. Every length is checked against what is left before it is read. No allocation is sized by a peer's value beyond a per-type cap (lobby messages 4 KiB, a reassembled reliable message 64 KiB, a bulk object at most its declared size, which is itself capped: save media 16 MiB; states are capped by ADR 0014).
 - Nothing reaches game state except a complete, validated `InputFrame` from the host (§3.3) and, under ADR 0014, a validated state. Malformed, truncated, replayed or oversized input is dropped and counted, never asserted on.
-- A decryption failure is dropped silently and counted. Repeated failures from one address are rate-limited, not answered.
+- A decryption failure is dropped silently and counted. Repeated failures are never answered. *(They are no longer rate-limited per address: see the amendment for #153, item 4.)*
 - The parser has a fuzz target in CI (P2-73) over the outer framing, the inner message stream and every message decoder. **Its scope includes the ruleset canonical decoder** (ADR 0016, rules/), because a peer decodes the host's ruleset bytes (R15-9).
 
 ### 3. Session protocol
@@ -309,3 +309,52 @@ Each dependency is added to `vcpkg.json` only in the PR that first uses it, and 
 
 ## User decision
 - **U-2 (2026-12-15): Cloudflare Workers with Durable Objects.** The user created the account. Deployment is a GitHub Actions job using a scoped API token and the account ID that the user stores as repository secrets; agents never see, request or handle the token. The Worker and the deploy job are built in P2-36, after this ADR is accepted (§5.5).
+
+## Amendment for P2-33: session-state messages (drafted by netplay, 2026-12-16; accepted by architect, 2026-12-16)
+Building the lockstep session states (§3.6) needed message numbers and a few rulings the text above left open. The coordinator's rulings of 2026-12-16 are folded in. Nothing has shipped, so `protocol_version` does not change. qa's review of #155 added the `End.frame` rules in item 2, the send-failure rule in item 4, and items 6 and 7 (coordinator rulings of 2026-12-17).
+
+1. **Message numbers (§2.3 lockstep range).** All three are reliable, critical, and sent at a frame boundary.
+
+   | Type | Name | Direction | Body |
+   |---|---|---|---|
+   | 0x0207 | `Pause` | host → peer | `reason u8`, `seat_mask u8`, `frame u64` (10 bytes) |
+   | 0x0208 | `End` | host → peer | `reason u8`, `frame u64` (9 bytes) |
+   | 0x0209 | `Leave` | peer → host | empty |
+
+   - `Pause.reason`: `peer_lost = 1`. `Pause.seat_mask` names every seat of the lost peer, so a peer holding two seats is named in full; it is never 0 and has no bit at or above `kMaxPlayers`.
+   - `End.reason`: `host_ended = 1`, `desync = 2` (the host ended after a desync, §3.5), `halted = 3` (the host's title halted or faulted).
+   - Any other reason, mask or body size is malformed. Every body a decoder accepts re-encodes to the same bytes (fuzzed, §2.4).
+2. **`frame` is the first frame no peer may step** (qa B1). After a `Pause` or `End` the host confirms nothing more but keeps sending the frames it already confirmed, so every peer steps up to `frame` and stops there, and all trails end at the same frame.
+   - For `Pause` and for `End{host_ended}` or `End{desync}`, `frame` is the first frame the host did not confirm.
+   - For `End{halted}`, `frame` is the first frame the host did not successfully step. The host never sends it, and its hash is in no trail. Peers never step it or any later frame, even frames they already hold.
+   - On `End`, a peer sets its stop frame to `End.frame`, steps up to it whatever it was paused at, then ends and closes. An `End.frame` below the peer's next frame, or above `next + D + 64 + 120` (more than the peer's inputs and the checkpoint hold let the host confirm), is malformed.
+   - After `End` the host keeps sending confirmed frames until each peer has closed, or for 5 s at most, then closes the rest.
+3. **States (§3.6).**
+   - A lost peer (10 s of silence, `Leave`, or a protocol break, item 4) is dropped by the host, which broadcasts `Pause{peer_lost}`; everyone is `paused(peer_lost)`. A peer that holds no seat pauses nothing.
+   - A `Desync` (§3.5) is itself the move to `paused(desync)`; no `Pause` is sent.
+   - Until P2-35 the host's only way on from a pause is `End`: `ended(desync)` after a desync, else `ended(host_ended)`. Peers close their connection once they reach `End.frame` (item 2).
+   - A peer sends `Leave` when its user leaves, when it refuses a host value (`host_values`, R15-9, R15-17) and when its own title halts, so the host drops it at once instead of after 10 s.
+   - **No `Resume` yet:** leaving a pause for `running` needs rejoin or resync and comes with ADR 0014 (P2-35), whose messages use the 0x0300 range.
+4. **A protocol fault belongs to the peer, not the session.** A malformed or unknown critical message from one peer closes that peer's connection (`malformed` or `protocol`) and is handled as a lost peer: the session pauses for the others instead of ending.
+   - A reliable message that cannot be queued (the link's queue is full) is never dropped silently (qa A5). On the host that peer is lost; on a peer the host is lost.
+5. **Reserved: late-peer notice.** The "waiting for Player *n*" overlay after 2 s (§3.6) needs the host to tell peers which seat is late. That message is reserved for frontend-ui's overlay item (P2-62) and has no number yet.
+6. **Playout pacing (§3.3).** A peer plays out a fixed lag behind its tick count. Each tick on which it is running, could step and has no confirmed frame waits one tick and pulls its target back one frame for good, up to 8 frames of lag. A tick held by a pause or by `End` is not a wait and does not grow the lag. Lag decay is a follow-up.
+7. **Input delay changes (§3.4, qa A1, A2).**
+   - The host announces one change at a time. It refuses a new `changeInputDelay` while its last change is still pending (its `effective_frame` is after the host's next frame).
+   - A peer keeps an ordered list of changes, because a peer behind the host can receive the next change before the previous one is in force there. `D(f)` is the delay of the last change whose `effective_frame` is at or before `f`. A change leaves the list once it is in force for every frame still to come.
+   - A peer refuses a change with `host_values` (and `Leave`) when its delay is outside 2–15, when its `effective_frame` is not after the last pending change's (out of order), or when `effective_frame < next + max(D, new_delay)` with `next` the peer's next frame and `D` its current delay (too early: samples for those frames have gone out, and a growing delay needs `new_delay` frames of them). An honest host always passes, because its lead is `D + 30` and a delay grows by 13 at most.
+
+## Amendment for #153: transport hardening (drafted by netplay; accepted by architect, 2026-12-21; items 3-5 redrafted after qa's review of #159)
+qa's review of P2-31 (#152) asked for these limits on the host's unauthenticated work. They tighten §1.2, replace §2.4's rate limit on repeated failures (item 4) and change no message, so `protocol_version` does not change.
+
+1. **Source keying.** Rate limits and the half-open cap count per *source*: an IPv4 address, or an IPv6 /64, whatever the port (and, for IPv6, the scope id). Per-source state is kept in memory for at most 4096 sources. A full table forgets the least recently used source, in constant time (#159 A1).
+2. **Handshake rate limit.** A valid-cookie `hs_init` that needs Noise work (3 X25519 operations and HKDF) spends one token of its source: 8 at once, then one per 250 ms. Over the limit it is dropped silently. A resent `hs_init` that the half-open table has already answered is answered again for free and spends nothing.
+3. **Half-open caps.** §1.2's cap of 2 per source address counts per address *and port*. On top of it there are at most 8 per source (item 1), so one router's joiners cannot fill the table, and 16 in all. A newcomer evicts the oldest entry it is over a cap for. Eviction is not harmless. An evicted joiner already holds its `hs_resp` and does not resend, so it looks connected until its link times out after 10 s, and then the app has to retry. The caps are set so that honest joiners never reach them: up to 8 joiners behind one IPv4 address can be half-open at once (qa B2, #159).
+4. **No failure budget.** The source of an unauthenticated datagram can be forged, so a budget kept per source can be spent by a spoofer in a player's name. In qa's tests it kept that player from joining (#159 B1). The draft's per-source failure budget is therefore withdrawn. Every path that costs work has a bound that a spoofer cannot spend for someone else:
+   - A well-formed `hs_init` without a valid cookie is always answered while the host accepts joiners. The answer costs at most three keyed hashes, and it is smaller than the request.
+   - An `hs_init` with a valid cookie spends its source's Noise tokens (item 2), and only after the cookie checks. A cookie binds the address and port it was sent to, so an off-path spoofer cannot get one in the victim's name. **Remaining limit:** someone who really shares the player's source (the same public IPv4 address, for example behind one carrier NAT, or the same IPv6 /64) can still spend its Noise tokens and its half-open places. Anyone with several real sources of their own can also fill the 16 shared places and evict a joiner, so §1.2's "a flood cannot lock out real joiners" holds only against forged sources (#161).
+   - Data for an unknown `conn_id` costs one lookup.
+   - Data for a known `conn_id`, half-open or established, costs one AEAD attempt.
+5. **A known `conn_id` is always read, from any address.** Data for a known `conn_id` is decrypted wherever it comes from, so a NAT rebinding always reaches its connection, even to an address a spoofer is flooding. A connection follows a new address only on an authenticated packet newer than any before it. A joiner that names a link-local IPv6 host without a scope (scope 0) accepts that host's handshake replies on any scope and then talks to the scope they came from (#153 A4).
+6. **Drop counters (§2.4).** Every endpoint counts dropped datagrams by reason: `malformed`, `unknown_conn`, `auth_failed`, `replayed`, `bad_cookie`, `rate_limited`. Each connection also counts its own `auth_failed` and `replayed`. The counters are local diagnostics and are never sent.
+7. **Ping token (§2.3, 0x0001).** The token is the sender's microseconds since the link was made, not its raw monotonic clock, so it does not reveal the machine's uptime. Only the sender reads it, so peers are unaffected.

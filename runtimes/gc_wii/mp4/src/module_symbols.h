@@ -57,6 +57,17 @@ struct ModuleSymbol {
   std::string name;        // qualified: "<range>:<name>" inside a game data range, else the plain name
 };
 
+// Zeroes the bytes of [mask, mask + mask_size) that fall in `bytes`, which holds a copy of the memory at
+// `at`. For words inside a game data range that the state hash must not cover (a host stack pointer,
+// ADR 0002 rule 4): the copy keeps the rest, and a zeroed word counts like alignment padding.
+inline void zeroOverlap(std::uintptr_t at, std::span<std::byte> bytes, std::uintptr_t mask, std::size_t mask_size) {
+  const std::uintptr_t lo = mask > at ? mask : at;
+  const std::uintptr_t end = at + bytes.size();
+  const std::uintptr_t mask_end = mask + mask_size;
+  const std::uintptr_t hi = mask_end < end ? mask_end : end;
+  for (std::uintptr_t p = lo; p < hi; ++p) bytes[p - at] = std::byte{0};
+}
+
 // A range of game data (the game core's or one REL's): the name that qualifies its symbols.
 struct GameRange {
   std::string name;

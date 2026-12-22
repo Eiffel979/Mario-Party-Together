@@ -1,10 +1,13 @@
 // The canonical encoding's value forms (ADR 0016 ruling D-2): signed integers, option strings and
-// per-seat arrays, which title options and the v1 per-seat fields use once P2-03 adds them.
+// per-seat arrays, which title options and the per-seat fields use.
 #include "canonical_io.h"
 
-#include "support.h"
+#include <doctest/doctest.h>
 
-namespace mpt::rules::test {
+#include <limits>
+#include <ostream>
+
+namespace mpt {
 
 using namespace mpt::canonical_io;
 
@@ -40,11 +43,18 @@ TEST_CASE("integers: sign, no leading zeros, a digit cap") {
     CHECK_MESSAGE(!int_of(bad), bad);
   for (std::int64_t v : {std::int64_t{0}, std::int64_t{-1}, std::int64_t{42}, std::int64_t{-999'999'999'999'999'999}}) {
     std::string s;
-    write_int(s, v);
+    CHECK(write_int(s, v));
     CHECK(int_of(s) == v);
     CHECK(int_in_range(v));
   }
   CHECK_FALSE(int_in_range(1'000'000'000'000'000'000));
+  for (std::int64_t v : {std::int64_t{1'000'000'000'000'000'000}, std::int64_t{-1'000'000'000'000'000'000},
+                         std::numeric_limits<std::int64_t>::min(), std::numeric_limits<std::int64_t>::max()}) {
+    std::string s;
+    CHECK_FALSE(write_int(s, v));
+    CHECK(s.empty());
+    CHECK_FALSE(write_seats(s, Seats{0, v, 0, 0}));
+  }
 }
 
 TEST_CASE("option strings are [a-z0-9_.]{1,64}") {
@@ -66,7 +76,7 @@ TEST_CASE("per-seat arrays are exactly four integers") {
                           "[\"1\",2,3,4]", "[1,2,3,true]"})
     CHECK_MESSAGE(!seats_of(bad), bad);
   std::string s;
-  write_seats(s, Seats{5, -5, 0, 12});
+  CHECK(write_seats(s, Seats{5, -5, 0, 12}));
   CHECK(s == "[5,-5,0,12]");
   CHECK(seats_of(s) == Seats{5, -5, 0, 12});
 }
@@ -80,4 +90,4 @@ TEST_CASE("booleans") {
   CHECK_FALSE(bad.boolean());
 }
 
-}  // namespace mpt::rules::test
+}  // namespace mpt

@@ -1,7 +1,6 @@
 // P2-41: every built-in preset parses, validates against the built-in title rules and resolves.
 #include <set>
 
-#include "mpt/rules/canonical.h"
 #include "mpt/rules/presets.h"
 #include "support.h"
 

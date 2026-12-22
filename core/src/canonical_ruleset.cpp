@@ -1,10 +1,10 @@
-// Canonical bytes of a resolved ruleset (mpt/rules/canonical.h). Handwritten and dependent on core
-// only, so it can move into core unchanged (ADR 0016).
-#include "mpt/rules/canonical.h"
+// Canonical bytes of a resolved ruleset (mpt/core/ruleset.h, ADR 0016). Handwritten: no JSON library.
+#include "mpt/core/ruleset.h"
 
 #include <algorithm>
 #include <optional>
 #include <span>
+#include <utility>
 #include <vector>
 
 #include "canonical_io.h"
@@ -14,6 +14,8 @@ namespace mpt {
 namespace {
 
 using namespace canonical_io;
+
+static_assert(kSeats == kMaxPlayers);
 
 // Error messages never echo more than this much of a peer's input.
 constexpr std::size_t kMaxEcho = 64;
@@ -38,7 +40,7 @@ std::string hex16(std::uint64_t v) {
   return s;
 }
 
-// mp1-mp10. smp and mpss are leaving TitleId (ADR 0016 option 11) and are refused now.
+// mp1-mp10, for a TitleId cast from a number.
 bool project_title(TitleId t) { return static_cast<unsigned>(t) <= static_cast<unsigned>(TitleId::mp10); }
 
 bool id_of(const ContentId& id, TitleId title, std::string_view kind) {
@@ -46,6 +48,75 @@ bool id_of(const ContentId& id, TitleId title, std::string_view kind) {
 }
 
 bool count_ok(std::int64_t v, std::int64_t min) { return v >= min && v <= kMaxCanonicalCount; }
+
+// Set only when the scalar is not, and only when the seats differ, so one meaning has one encoding.
+Result check_per_seat(const std::optional<PerSeat>& seats, const std::optional<std::int32_t>& scalar, const char* what) {
+  if (!seats) return Result::success();
+  if (scalar) return Result::failure(std::string(what) + " are set both for all seats and per seat");
+  for (std::int32_t v : *seats)
+    if (!count_ok(v, 0)) return Result::failure(std::string("per-seat ") + what + " are out of range");
+  if (std::all_of(seats->begin(), seats->end(), [&](std::int32_t v) { return v == seats->front(); }))
+    return Result::failure(std::string("per-seat ") + what + " are equal, which is the all-seats value");
+  return Result::success();
+}
+
+Result check_title_options(const TitledRuleset& ruleset) {
+  const std::vector<TitleOption>& options = ruleset.rules.title_options;
+  for (std::size_t i = 0; i < options.size(); ++i) {
+    const std::optional<ContentId> id = ContentId::parse(options[i].key);
+    if (!id || !id_of(*id, ruleset.title, "option")) return Result::failure("a title option key is not an option of the ruleset's title");
+    if (i > 0 && !(options[i - 1].key < options[i].key)) return Result::failure("title options are not sorted without duplicates");
+    if (const std::int64_t* v = std::get_if<std::int64_t>(&options[i].value); v && !int_in_range(*v))
+      return Result::failure("a title option integer is out of range");
+    if (const std::string* s = std::get_if<std::string>(&options[i].value); s && !plain_string(*s, kMaxOptionStringChars))
+      return Result::failure("a title option string is not [a-z0-9_.]{1,64}");
+  }
+  return Result::success();
+}
+
+Seats to_seats(const PerSeat& in) {
+  Seats out{};
+  std::copy(in.begin(), in.end(), out.begin());
+  return out;
+}
+
+bool write_option_value(std::string& out, const TitleOption& option) {
+  if (const bool* b = std::get_if<bool>(&option.value)) {
+    out += *b ? "true" : "false";
+    return true;
+  }
+  if (const std::int64_t* v = std::get_if<std::int64_t>(&option.value)) return write_int(out, *v);
+  write_string(out, std::get<std::string>(option.value));
+  return true;
+}
+
+// '{' key ':' value (',' key ':' value)* '}'. Order, duplicates and the empty object are left to the
+// re-encode in decode_canonical_ruleset.
+std::optional<std::vector<TitleOption>> read_title_options(Reader& in) {
+  if (!in.eat('{')) return std::nullopt;
+  std::vector<TitleOption> out;
+  if (in.eat('}')) return out;
+  do {
+    std::optional<std::string> k = in.string(kMaxIdChars);
+    if (!k || !in.eat(':')) return std::nullopt;
+    TitleOption option;
+    option.key = std::move(*k);
+    if (in.peek('"')) {
+      std::optional<std::string> s = in.string(kMaxOptionStringChars);
+      if (!s) return std::nullopt;
+      option.value = std::move(*s);
+    } else if (const std::optional<bool> b = in.boolean()) {
+      option.value = *b;
+    } else if (const std::optional<std::int64_t> v = in.integer()) {
+      option.value = *v;
+    } else {
+      return std::nullopt;
+    }
+    out.push_back(std::move(option));
+  } while (in.eat(','));
+  if (!in.eat('}')) return std::nullopt;
+  return out;
+}
 
 }  // namespace
 
@@ -65,8 +136,12 @@ std::variant<std::string, Result> encode_canonical_ruleset(const TitledRuleset& 
   if (r.star_cost && !count_ok(*r.star_cost, 0)) return Result::failure("star cost is out of range");
   if (r.starting_coins && !count_ok(*r.starting_coins, 0)) return Result::failure("starting coins are out of range");
   if (r.starting_stars && !count_ok(*r.starting_stars, 0)) return Result::failure("starting stars are out of range");
+  if (Result r1 = check_per_seat(r.starting_coins_per_seat, r.starting_coins, "starting coins"); !r1) return r1;
+  if (Result r2 = check_per_seat(r.starting_stars_per_seat, r.starting_stars, "starting stars"); !r2) return r2;
+  if (Result r3 = check_title_options(ruleset); !r3) return r3;
 
-  // Keys in byte order.
+  // Keys in byte order. The checks above keep every integer in range, so `ok` stays true.
+  bool ok = true;
   std::string out = "{";
   if (r.board) {
     key(out, "board");
@@ -89,31 +164,50 @@ std::variant<std::string, Result> encode_canonical_ruleset(const TitledRuleset& 
   }
   if (r.minigame_time_limit_frames) {
     key(out, "minigame_time_limit_frames");
-    write_int(out, *r.minigame_time_limit_frames);
+    ok = write_int(out, *r.minigame_time_limit_frames) && ok;
   }
   key(out, "seed");
   write_string(out, hex16(r.seed));
   if (r.star_cost) {
     key(out, "star_cost");
-    write_int(out, *r.star_cost);
+    ok = write_int(out, *r.star_cost) && ok;
   }
   if (r.starting_coins) {
     key(out, "starting_coins");
-    write_int(out, *r.starting_coins);
+    ok = write_int(out, *r.starting_coins) && ok;
+  }
+  if (r.starting_coins_per_seat) {
+    key(out, "starting_coins_per_seat");
+    ok = write_seats(out, to_seats(*r.starting_coins_per_seat)) && ok;
   }
   if (r.starting_stars) {
     key(out, "starting_stars");
-    write_int(out, *r.starting_stars);
+    ok = write_int(out, *r.starting_stars) && ok;
+  }
+  if (r.starting_stars_per_seat) {
+    key(out, "starting_stars_per_seat");
+    ok = write_seats(out, to_seats(*r.starting_stars_per_seat)) && ok;
   }
   key(out, "title");
   write_string(out, to_string(ruleset.title));
+  if (!r.title_options.empty()) {
+    key(out, "title_options");
+    for (std::size_t i = 0; i < r.title_options.size(); ++i) {
+      out += i == 0 ? '{' : ',';
+      write_string(out, r.title_options[i].key);
+      out += ':';
+      ok = write_option_value(out, r.title_options[i]) && ok;
+    }
+    out += '}';
+  }
   if (r.turn_count) {
     key(out, "turn_count");
-    write_int(out, *r.turn_count);
+    ok = write_int(out, *r.turn_count) && ok;
   }
   key(out, "version");
-  write_int(out, kResolvedRulesetVersion);
+  ok = write_int(out, kResolvedRulesetVersion) && ok;
   out += '}';
+  if (!ok) return Result::failure("resolved ruleset holds an integer out of range");
   if (out.size() > kMaxCanonicalRulesetBytes) return Result::failure("resolved ruleset is too large");
   return out;
 }
@@ -132,6 +226,8 @@ std::variant<TitledRuleset, Result> decode_canonical_ruleset(std::string_view by
   std::optional<bool> bonus_stars;
   std::optional<std::vector<std::string>> pool;
   std::optional<std::int64_t> time_limit, star_cost, starting_coins, starting_stars, turn_count, version;
+  std::optional<Seats> coins_per_seat, stars_per_seat;
+  std::optional<std::vector<TitleOption>> title_options;
   bool first = true;
   while (!in.peek('}')) {
     if (!first && !in.eat(',')) return Result::failure("resolved ruleset is malformed");
@@ -148,6 +244,9 @@ std::variant<TitledRuleset, Result> decode_canonical_ruleset(std::string_view by
     else if (*k == "star_cost" && !star_cost) ok = (star_cost = in.integer()).has_value();
     else if (*k == "starting_coins" && !starting_coins) ok = (starting_coins = in.integer()).has_value();
     else if (*k == "starting_stars" && !starting_stars) ok = (starting_stars = in.integer()).has_value();
+    else if (*k == "starting_coins_per_seat" && !coins_per_seat) ok = (coins_per_seat = in.seats()).has_value();
+    else if (*k == "starting_stars_per_seat" && !stars_per_seat) ok = (stars_per_seat = in.seats()).has_value();
+    else if (*k == "title_options" && !title_options) ok = (title_options = read_title_options(in)).has_value();
     else if (*k == "title" && !title) ok = (title = in.string(kMaxIdChars)).has_value();
     else if (*k == "turn_count" && !turn_count) ok = (turn_count = in.integer()).has_value();
     else if (*k == "version" && !version) ok = (version = in.integer()).has_value();
@@ -192,6 +291,15 @@ std::variant<TitledRuleset, Result> decode_canonical_ruleset(std::string_view by
   out.rules.starting_coins = narrow(starting_coins);
   out.rules.starting_stars = narrow(starting_stars);
   out.rules.turn_count = narrow(turn_count);
+  auto narrow_seats = [&](const std::optional<Seats>& v) -> std::optional<PerSeat> {
+    if (!v) return std::nullopt;
+    PerSeat seats{};
+    for (std::size_t i = 0; i < seats.size(); ++i) seats[i] = *narrow((*v)[i]);
+    return seats;
+  };
+  out.rules.starting_coins_per_seat = narrow_seats(coins_per_seat);
+  out.rules.starting_stars_per_seat = narrow_seats(stars_per_seat);
+  if (title_options) out.rules.title_options = std::move(*title_options);
 
   // Every rule of form and range: the struct must encode, and to exactly these bytes.
   std::variant<std::string, Result> again = encode_canonical_ruleset(out);

@@ -192,7 +192,7 @@ G2a (plan approved) ─┬─ P2-02/P2-30 ADR 0015 ─ P2-31 ─ P2-33 = NET-M1 
 |---|---|---|
 | 0014 | Save states across processes and machines. Closes ADR 0008 §10 and settles stack guards. | To write after S-P1 (P2-01). Phase 2 entry blocker for recovery work. |
 | 0015 | Netplay protocol, lockstep, room-listing service and NAT traversal | To write (P2-02, netplay drafts) |
-| 0016 | Ruleset contract v1, `TitleId` cleanup, `kMaxPlayers` ruling | To write (P2-03) |
+| 0016 | Ruleset contract v1, `TitleId` cleanup, `kMaxPlayers` ruling | Accepted 2026-12-21 |
 | 0009 amendment | Exact toolchain pin and path-independent builds | With P2-21 |
 | 0013 rule 17 | N64 save states against ADR 0014 | Phase 3, after ADR 0014 |
 

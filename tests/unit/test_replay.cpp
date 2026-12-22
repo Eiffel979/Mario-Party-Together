@@ -138,6 +138,13 @@ VerifiedDump fake_dump() {
   return dump;
 }
 
+VerifiedDump fake_dump_for(const ReplayHeader& header) {
+  VerifiedDump dump = fake_dump();
+  dump.title = header.title;
+  dump.sha256 = to_hex(header.dump_sha256);
+  return dump;
+}
+
 TitleRegistry fake_registry() {
   TitleRegistry registry;
   REQUIRE(registry.add(TitleId::mp4, [] { return std::make_unique<test::FakeRuntime>(); }, &test::FakeAdapter::create)
@@ -228,7 +235,7 @@ TEST_CASE("encode and decode round trip, with and without embedded save media") 
 TEST_CASE("the header layout matches ADR 0006 byte for byte") {
   const std::vector<std::byte> b = encode_replay(synthetic_replay(true));
   CHECK(read_le(b, 0, 4) == 0x5254504dull);  // "MPTR"
-  CHECK(read_le(b, 4, 4) == kReplayFormatVersion);
+  CHECK(read_le(b, 4, 4) == kReplayFormatV0);  // no ruleset, so still v0
   CHECK(read_le(b, 8, 4) == kCoreContractVersion);
   CHECK(read_le(b, 12, 1) == static_cast<std::uint64_t>(TitleId::mp4));
   CHECK(read_le(b, 13, 1) == 0x10);  // dump_sha256 starts
@@ -308,9 +315,9 @@ TEST_CASE("corrupt fields fail with a reason") {
   const std::size_t checkpoints_at = after_media + 16 + 5 * 132;
 
   CHECK(contains(decode_error(patched(0, 'X', 1)), "not an .mptr"));
-  CHECK(contains(decode_error(patched(4, 1, 4)), "format_version"));
+  CHECK(contains(decode_error(patched(4, 2, 4)), "format_version"));
   CHECK(contains(decode_error(patched(8, kCoreContractVersion + 1, 4)), "core contract"));
-  CHECK(contains(decode_error(patched(12, 200, 1)), "unknown title"));
+  for (const unsigned title : {10u, 11u, 200u}) CHECK(contains(decode_error(patched(12, title, 1)), "unknown title"));
   CHECK(contains(decode_error(patched(93, 0, 1)), "does not match its digest"));
   CHECK(contains(decode_error(patched(after_media, 1, 4)), "ruleset"));
   CHECK(contains(decode_error(patched(after_media + 4, 9, 8)), "exceed frame_count"));
@@ -504,8 +511,11 @@ TEST_CASE("headers and playback configs check the dump") {
   config.dump.sha256 = "not hex";
   CHECK_FALSE(std::holds_alternative<ReplayHeader>(make_replay_header(config, false)));
   config = party_config();
-  config.rules = ResolvedRuleset{};
-  CHECK(contains(std::get<Result>(make_replay_header(config, false)).error(), "ruleset"));
+  config.rules = TitledRuleset{TitleId::mp4, {}};
+  config.rules->rules.turn_count = 0;  // no canonical encoding
+  CHECK(contains(std::get<Result>(make_replay_header(config, false)).error(), "turn count"));
+  config.rules = TitledRuleset{TitleId::mp5, {}};
+  CHECK(contains(std::get<Result>(make_replay_header(config, false)).error(), "the ruleset is for mp5"));
 
   const ReplayHeader header = value_or_fail(make_replay_header(party_config(), false));
   VerifiedDump other = fake_dump();
@@ -514,6 +524,120 @@ TEST_CASE("headers and playback configs check the dump") {
   other = fake_dump();
   other.title = TitleId::mp5;
   CHECK(contains(std::get<Result>(session_config_for(header, other)).error(), "recorded for mp4"));
+}
+
+// ---- Format v1: a ruleset in the header (ADR 0006 amendment for P2-03) --------------------
+
+namespace {
+
+// Every ruleset field, for the header only: FakeAdapter plays none of them.
+TitledRuleset full_ruleset() {
+  TitledRuleset r;
+  r.title = TitleId::mp4;
+  r.rules.seed = 7;
+  r.rules.board = *ContentId::parse("mp4.board.synthetic");
+  r.rules.turn_count = 20;
+  r.rules.minigame_pool = {*ContentId::parse("mp4.minigame.alpha")};
+  r.rules.starting_stars_per_seat = PerSeat{0, 1, 2, 3};
+  r.rules.title_options = {{"mp4.option.synthetic", true}};
+  return r;
+}
+
+Replay ruleset_replay() {
+  Replay replay = synthetic_replay(false);
+  replay.header.ruleset = std::get<std::string>(encode_canonical_ruleset(full_ruleset()));
+  return replay;
+}
+
+constexpr std::size_t kRulesetLengthAt = 89;  // with no embedded media
+
+}  // namespace
+
+TEST_CASE("a replay with a ruleset is format v1 and differs from v0 only in the slot") {
+  const Replay replay = ruleset_replay();
+  const std::string& rules = replay.header.ruleset;
+  const std::vector<std::byte> v1 = encode_replay(replay);
+  CHECK(read_le(v1, 4, 4) == kReplayFormatV1);
+  CHECK(read_le(v1, kRulesetLengthAt, 4) == rules.size());
+
+  std::vector<std::byte> expected = encode_replay(synthetic_replay(false));
+  expected[4] = std::byte{1};
+  expected[kRulesetLengthAt] = static_cast<std::byte>(rules.size() & 0xff);
+  expected[kRulesetLengthAt + 1] = static_cast<std::byte>(rules.size() >> 8);
+  std::vector<std::byte> slot;
+  for (char c : rules) slot.push_back(static_cast<std::byte>(c));
+  for (std::uint8_t b : canonical_ruleset_digest(rules)) slot.push_back(static_cast<std::byte>(b));
+  expected.insert(expected.begin() + kRulesetLengthAt + 4, slot.begin(), slot.end());
+  CHECK(v1 == expected);
+
+  CHECK(decode_ok(v1) == replay);
+  CHECK(validate_replay_fixture(v1).ok());
+  const SessionConfig config = value_or_fail(session_config_for(decode_ok(v1).header, fake_dump_for(replay.header)));
+  CHECK(config.rules == full_ruleset());
+}
+
+TEST_CASE("the reader refuses a bad v1 ruleset slot") {
+  const std::vector<std::byte> good = encode_replay(ruleset_replay());
+  const std::size_t rules_at = kRulesetLengthAt + 4;
+  const std::size_t digest_at = rules_at + ruleset_replay().header.ruleset.size();
+  for (std::size_t n = 0; n < good.size(); ++n) CHECK_FALSE(validate_replay(std::span(good).first(n)).ok());
+
+  std::vector<std::byte> b = good;
+  b[digest_at] ^= std::byte{1};
+  CHECK(contains(decode_error(b), "does not match its digest"));
+  b = good;
+  b[rules_at + 1] ^= std::byte{1};
+  CHECK(contains(decode_error(b), "does not match its digest"));
+  b = good;
+  b[4] = std::byte{0};
+  CHECK(contains(decode_error(b), "not supported in format v0"));
+  b = good;
+  b[kRulesetLengthAt + 2] = std::byte{0xff};
+  CHECK(contains(decode_error(b), "too large"));
+
+  // The digest matches, but the bytes are not a canonical ruleset for this title.
+  Replay replay = ruleset_replay();
+  replay.header.ruleset += " ";
+  CHECK(contains(decode_error(encode_replay(replay)), "malformed"));
+  replay.header.ruleset = std::get<std::string>(encode_canonical_ruleset(TitledRuleset{TitleId::mp5, {}}));
+  CHECK(contains(decode_error(encode_replay(replay)), "the ruleset is for mp5"));
+  CHECK(contains(ReplayWriter(replay.header).append(InputFrame{}).error(), "the ruleset is for mp5"));
+  CHECK(std::holds_alternative<Result>(session_config_for(replay.header, fake_dump_for(replay.header))));
+}
+
+TEST_CASE("v1 with an empty slot parses, but the writer never makes it") {
+  std::vector<std::byte> b = encode_replay(synthetic_replay(false));
+  b[4] = std::byte{1};
+  b.insert(b.begin() + kRulesetLengthAt + 4, 32, std::byte{0});
+  CHECK(decode_ok(b) == synthetic_replay(false));
+  CHECK(contains(validate_replay_fixture(b).error(), "without a ruleset"));
+  b[kRulesetLengthAt + 4] = std::byte{1};
+  CHECK(contains(decode_error(b), "digest without a ruleset"));
+}
+
+TEST_CASE("byte flips in a v1 replay never crash the decoder") {
+  const std::vector<std::byte> good = encode_replay(ruleset_replay());
+  DeterministicRng rng(2027);
+  for (int trial = 0; trial < 2000; ++trial) {
+    std::vector<std::byte> b = good;
+    const int flips = 1 + static_cast<int>(rng.below(4));
+    for (int i = 0; i < flips; ++i) b[rng.below(b.size())] ^= static_cast<std::byte>(1 + rng.below(255));
+    auto decoded = decode_replay(b);
+    if (const Replay* r = std::get_if<Replay>(&decoded)) CHECK(encode_replay(*r) == b);
+  }
+}
+
+TEST_CASE("a party recorded under a ruleset verifies with that ruleset") {
+  const TitleRegistry registry = fake_registry();
+  SessionConfig config = party_config();
+  config.rules = TitledRuleset{TitleId::mp4, {}};  // FakeAdapter accepts only the seed
+  config.rules->rules.seed = 42;
+  const Replay loaded = decode_ok(encode_replay(record_party(registry, config, false)));
+  const SessionConfig playback = value_or_fail(session_config_for(loaded.header, fake_dump()));
+  CHECK(playback.rules == config.rules);
+  auto session = start_ok(registry, playback);
+  const ReplayVerification v = verify_replay(*session, loaded);
+  CHECK_MESSAGE(v.status.ok(), v.status.error());
 }
 
 TEST_CASE("party_events_digest covers events and snapshots") {

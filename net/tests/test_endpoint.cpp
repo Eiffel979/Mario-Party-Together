@@ -1,14 +1,22 @@
 #include <doctest/doctest.h>
 
+#include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
+#include <functional>
+#include <map>
 #include <memory>
+#include <optional>
+#include <span>
 #include <thread>
+#include <variant>
 #include <vector>
 
 #include "mpt/net/endpoint.h"
 #include "mpt/net/sim/network_sim.h"
+#include "mpt/net/wire/packet.h"
 
 using namespace mpt::net;
 using namespace mpt::net::sim;
@@ -238,6 +246,293 @@ TEST_CASE("hole punching finds the candidate that answers and ignores wrong toke
   run(net, {&a, &b, &stranger}, Endpoint::kPunchTimeoutUs);
   CHECK(stranger.take<EvPunched>().empty());
   CHECK(stranger.take<EvPunchFailed>().size() == 1);
+}
+
+// A data datagram that will not authenticate.
+std::vector<std::byte> forgedData(std::uint32_t conn_id, std::uint64_t seq) {
+  std::vector<std::byte> d;
+  wire::OuterHeader h;
+  h.type = wire::PacketType::data;
+  h.conn_id = conn_id;
+  h.seq = seq;
+  wire::writeOuterHeader(h, d);
+  d.resize(d.size() + wire::kMinDataBody, std::byte{0x33});
+  return d;
+}
+
+TEST_CASE("drops are counted, nothing is rate-limited, and the peer keeps talking (qa A3, #159 B1)") {
+  REQUIRE(crypto::initialize());
+  NetworkSim net(18);
+  Peer host(net), joiner(net), attacker(net);
+  const auto keys = crypto::generateKeyPair();
+  host.endpoint.listen(keys);
+  const ConnectionId jid = joiner.endpoint.connect(host.address(), keys.public_key, net.now());
+  run(net, {&host, &joiner}, 500 * kMillisecond);
+  auto hc = host.take<EvConnected>();
+  REQUIRE(hc.size() == 1);
+  const ConnectionId hid = hc[0].id;
+
+  for (int i = 0; i < 100; ++i) REQUIRE(attacker.endpoint.sendRaw(host.address(), text("not a datagram of ours")));
+  for (std::uint32_t i = 0; i < 40; ++i) REQUIRE(attacker.endpoint.sendRaw(host.address(), forgedData(0xABC00000 + i, 1)));
+  // Forged packets for the joiner's connection, from another address: each is tried once.
+  for (std::uint64_t i = 0; i < 10; ++i) REQUIRE(attacker.endpoint.sendRaw(host.address(), forgedData(hid, 100 + i)));
+  run(net, {&host, &attacker}, kTickUs);
+  CHECK(host.endpoint.drops().malformed == 100);
+  CHECK(host.endpoint.drops().unknown_conn == 40);
+  CHECK(host.endpoint.drops().auth_failed == 10);
+  CHECK(host.endpoint.drops().rate_limited == 0);
+  REQUIRE(host.endpoint.connection(hid));
+  CHECK(host.endpoint.connection(hid)->drops().auth_failed == 10);
+  CHECK(host.endpoint.connection(hid)->remote() == joiner.address());  // forgeries never move it
+
+  REQUIRE(joiner.endpoint.sendReliable(jid, kAppType, text("still here")));
+  run(net, {&host, &joiner, &attacker}, 300 * kMillisecond);
+  auto got = host.take<EvMessage>();
+  REQUIRE(got.size() == 1);
+  CHECK(got[0].message.body == text("still here"));
+}
+
+TEST_CASE("forged packets from a connection's own address are counted but never block it (qa A3)") {
+  REQUIRE(crypto::initialize());
+  NetworkSim net(19);
+  Peer host(net), joiner(net);
+  const auto keys = crypto::generateKeyPair();
+  host.endpoint.listen(keys);
+  const ConnectionId jid = joiner.endpoint.connect(host.address(), keys.public_key, net.now());
+  run(net, {&host, &joiner}, 500 * kMillisecond);
+  auto hc = host.take<EvConnected>();
+  REQUIRE(hc.size() == 1);
+  // A spoofer using the joiner's address (here: the joiner's own socket) fails 100 times.
+  for (std::uint64_t i = 0; i < 100; ++i) REQUIRE(joiner.endpoint.sendRaw(host.address(), forgedData(hc[0].id, 1000 + i)));
+  run(net, {&host, &joiner}, kTickUs);
+  CHECK(host.endpoint.drops().auth_failed == 100);
+  CHECK(host.endpoint.drops().rate_limited == 0);
+  REQUIRE(joiner.endpoint.sendReliable(jid, kAppType, text("fine")));
+  run(net, {&host, &joiner}, 300 * kMillisecond);
+  CHECK(host.take<EvMessage>().size() == 1);
+}
+
+// ---- real addresses: spoofing, rebinding and NAT (#159) ----
+
+namespace {
+
+// A switch for IPv4 and IPv6 addresses with instant, lossless delivery. Tests can put any source
+// address on a datagram (a spoofer), and move a socket to a new address (a NAT rebinding). A
+// datagram to an IPv6 address with scope 0 reaches the socket with that address on any scope.
+struct Switch {
+  std::map<std::array<std::uint8_t, NetAddress::kBytesSize>, std::deque<ReceivedDatagram>> inbox;
+  std::uint64_t sent = 0;
+  static std::array<std::uint8_t, NetAddress::kBytesSize> key(NetAddress a) {
+    a.scope_id = 0;
+    return a.bytes();
+  }
+  void inject(const NetAddress& from, const NetAddress& to, std::span<const std::byte> payload) {
+    inbox[key(to)].push_back(ReceivedDatagram{from, {payload.begin(), payload.end()}});
+  }
+};
+
+struct SwitchSocket final : IDatagramSocket {
+  SwitchSocket(Switch& s, NetAddress a) : sw(s), self(a) {}
+  bool send(const NetAddress& to, std::span<const std::byte> payload) override {
+    ++sw.sent;
+    sw.inject(self, to, payload);
+    return true;
+  }
+  std::optional<ReceivedDatagram> receive() override {
+    auto& q = sw.inbox[Switch::key(self)];
+    if (q.empty()) return std::nullopt;
+    ReceivedDatagram d = std::move(q.front());
+    q.pop_front();
+    return d;
+  }
+  Switch& sw;
+  NetAddress self;
+};
+
+NetAddress ipv4(std::uint8_t a, std::uint8_t b, std::uint8_t c, std::uint8_t d, std::uint16_t port) {
+  NetAddress n;
+  n.family = NetAddress::Family::ipv4;
+  n.ip = {a, b, c, d};
+  n.port = port;
+  return n;
+}
+
+struct Node {
+  Node(Switch& s, NetAddress a) : socket(s, a), endpoint(socket) {}
+  SwitchSocket socket;
+  Endpoint endpoint;
+  std::vector<EndpointEvent> events;
+  void poll(std::uint64_t now) {
+    for (auto& e : endpoint.poll(now)) events.push_back(std::move(e));
+  }
+  template <typename T>
+  std::size_t count() const {
+    std::size_t n = 0;
+    for (const auto& e : events) n += std::holds_alternative<T>(e) ? 1 : 0;
+    return n;
+  }
+};
+
+// An hs_init the host cannot have a cookie for, and the cookie it carries.
+std::vector<std::byte> forgedInit(std::uint64_t i, bool with_cookie) {
+  std::vector<std::byte> d;
+  wire::OuterHeader h;
+  h.type = wire::PacketType::hs_init;
+  wire::writeOuterHeader(h, d);
+  const std::size_t body = d.size();
+  d.resize(body + wire::kHsInitBody, static_cast<std::byte>(i));
+  d[body] = with_cookie ? std::byte{1} : std::byte{0};
+  return d;
+}
+
+// Runs `nodes` for `duration_us` in 1 ms steps, polling every 16 ms; `each_ms` runs every step.
+void runNodes(std::uint64_t& now, std::vector<Node*> nodes, std::uint64_t duration_us,
+              const std::function<void(std::uint64_t)>& each_ms = {}) {
+  const std::uint64_t end = now + duration_us;
+  while (now < end) {
+    now += kMillisecond;
+    if (each_ms) each_ms(now);
+    if (now % (16 * kMillisecond) == 0) {
+      for (Node* n : nodes) n->poll(now);
+    }
+  }
+}
+
+}  // namespace
+
+TEST_CASE("a joiner whose IP is spoofed at 1000 packets per second still joins (#159 B1)") {
+  REQUIRE(crypto::initialize());
+  Switch sw;
+  const auto keys = crypto::generateKeyPair();
+  Node host(sw, ipv4(192, 0, 2, 1, 7777));
+  host.endpoint.listen(keys);
+  std::uint64_t now = 0;
+  std::uint64_t forged = 0;
+  for (std::uint16_t round = 0; round < 10; ++round) {
+    const NetAddress victim = ipv4(198, 51, 100, 7, static_cast<std::uint16_t>(50000 + round));
+    Node joiner(sw, victim);
+    // Forgeries in the victim's name, on its port and others: unknown conn_ids, data for the
+    // ids the host hands out, and hs_inits with and without (bad) cookies.
+    auto spoof = [&](std::uint64_t t) {
+      NetAddress from = victim;
+      if (t % 2 == 0) from.port = static_cast<std::uint16_t>(1000 + t % 30000);
+      const std::uint64_t k = forged++;
+      switch (k % 3) {
+        case 0: sw.inject(from, host.socket.self, forgedData(static_cast<std::uint32_t>(k * 2654435761u), 1)); break;
+        case 1: sw.inject(from, host.socket.self, forgedInit(k, false)); break;
+        default: sw.inject(from, host.socket.self, forgedInit(k, true)); break;
+      }
+    };
+    const ConnectionId jid = joiner.endpoint.connect(host.socket.self, keys.public_key, now);
+    runNodes(now, {&host, &joiner}, 2 * kSecond, spoof);
+    CAPTURE(round);
+    REQUIRE(joiner.count<EvConnected>() == 1);
+    REQUIRE(joiner.endpoint.sendReliable(jid, kAppType, text("in")));
+    host.events.clear();
+    runNodes(now, {&host, &joiner}, 200 * kMillisecond, spoof);
+    CHECK(host.count<EvMessage>() == 1);
+    joiner.endpoint.close(jid, CloseReason::normal);
+    runNodes(now, {&host, &joiner}, 100 * kMillisecond);
+  }
+  CHECK(host.endpoint.drops().rate_limited == 0);
+}
+
+TEST_CASE("a peer that rebinds to an address a spoofer is flooding stays connected (#159 B1)") {
+  REQUIRE(crypto::initialize());
+  Switch sw;
+  const auto keys = crypto::generateKeyPair();
+  Node host(sw, ipv4(192, 0, 2, 1, 7777));
+  Node joiner(sw, ipv4(198, 51, 100, 7, 50000));
+  host.endpoint.listen(keys);
+  std::uint64_t now = 0;
+  const ConnectionId jid = joiner.endpoint.connect(host.socket.self, keys.public_key, now);
+  runNodes(now, {&host, &joiner}, 500 * kMillisecond);
+  REQUIRE(host.count<EvConnected>() == 1);
+  ConnectionId hid = 0;
+  for (const auto& e : host.events) {
+    if (const auto* c = std::get_if<EvConnected>(&e)) hid = c->id;
+  }
+  const NetAddress rebound = ipv4(198, 51, 100, 7, 61000);
+  std::uint64_t k = 0;
+  auto spoof = [&](std::uint64_t) {
+    ++k;
+    sw.inject(rebound, host.socket.self, forgedData(k % 2 ? hid : static_cast<std::uint32_t>(k * 40503u), k));
+  };
+  runNodes(now, {&host, &joiner}, 1 * kSecond, spoof);  // the flood starts before the rebind
+  joiner.socket.self = rebound;
+  for (int i = 0; i < 5; ++i) REQUIRE(joiner.endpoint.sendReliable(jid, kAppType, text("moved")));
+  runNodes(now, {&host, &joiner}, 1 * kSecond, spoof);
+  CHECK(host.count<EvMessage>() == 5);
+  REQUIRE(host.endpoint.connection(hid));
+  CHECK(host.endpoint.connection(hid)->remote() == rebound);
+  REQUIRE(host.endpoint.sendReliable(hid, kAppType, text("back")));
+  runNodes(now, {&host, &joiner}, 500 * kMillisecond, spoof);
+  CHECK(joiner.count<EvMessage>() == 1);
+  CHECK(host.endpoint.connectionCount() == 1);
+  CHECK(host.endpoint.drops().rate_limited == 0);
+}
+
+TEST_CASE("three and four joiners behind one router all connect and stay connected (#159 B2)") {
+  REQUIRE(crypto::initialize());
+  for (std::size_t n : {std::size_t{3}, std::size_t{4}}) {
+    CAPTURE(n);
+    Switch sw;
+    const auto keys = crypto::generateKeyPair();
+    Node host(sw, ipv4(192, 0, 2, 1, 7777));
+    host.endpoint.listen(keys);
+    std::vector<std::unique_ptr<Node>> joiners;
+    std::vector<ConnectionId> ids;
+    std::vector<Node*> all{&host};
+    std::uint64_t now = 0;
+    for (std::size_t i = 0; i < n; ++i) {
+      joiners.push_back(std::make_unique<Node>(sw, ipv4(203, 0, 113, 5, static_cast<std::uint16_t>(40001 + i))));
+      all.push_back(joiners.back().get());
+    }
+    for (auto& j : joiners) ids.push_back(j->endpoint.connect(host.socket.self, keys.public_key, now));
+    runNodes(now, all, 12 * kSecond);  // past the 10 s link timeout an evicted joiner would hit
+    CHECK(host.count<EvConnected>() == n);
+    CHECK(host.endpoint.connectionCount() == n);
+    for (std::size_t i = 0; i < n; ++i) {
+      CHECK(joiners[i]->count<EvConnected>() == 1);
+      CHECK(joiners[i]->count<EvClosed>() == 0);
+      REQUIRE(joiners[i]->endpoint.sendReliable(ids[i], kAppType, text("hi")));
+    }
+    runNodes(now, all, 500 * kMillisecond);
+    CHECK(host.count<EvMessage>() == n);
+  }
+}
+
+TEST_CASE("a joiner that names a link-local host without a scope takes its replies on any (#153 A4)") {
+  REQUIRE(crypto::initialize());
+  Switch sw;
+  const auto keys = crypto::generateKeyPair();
+  NetAddress host_addr;
+  host_addr.family = NetAddress::Family::ipv6;
+  host_addr.ip = {0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1};
+  host_addr.port = 7777;
+  host_addr.scope_id = 3;  // where its datagrams appear to come from
+  NetAddress joiner_addr = host_addr;
+  joiner_addr.ip[15] = 2;
+  Node host(sw, host_addr), joiner(sw, joiner_addr);
+  host.endpoint.listen(keys);
+  NetAddress named = host_addr;
+  named.scope_id = 0;  // "fe80::1", no interface given
+  std::uint64_t now = 0;
+  const ConnectionId jid = joiner.endpoint.connect(named, keys.public_key, now);
+  runNodes(now, {&host, &joiner}, 1 * kSecond);
+  REQUIRE(joiner.count<EvConnected>() == 1);
+  REQUIRE(joiner.endpoint.connection(jid));
+  CHECK(joiner.endpoint.connection(jid)->remote() == host_addr);
+  // A host named with a scope still takes replies only from that scope.
+  Node other(sw, ipv4(198, 51, 100, 9, 1));
+  NetAddress wrong = host_addr;
+  wrong.scope_id = 4;
+  other.socket.self = joiner_addr;
+  other.socket.self.ip[15] = 3;
+  const ConnectionId oid = other.endpoint.connect(wrong, keys.public_key, now);
+  runNodes(now, {&host, &other}, 1 * kSecond);
+  CHECK(other.count<EvConnected>() == 0);
+  CHECK_FALSE(other.endpoint.connection(oid));
 }
 
 TEST_CASE("STUN datagrams on the shared socket are handed to the caller") {

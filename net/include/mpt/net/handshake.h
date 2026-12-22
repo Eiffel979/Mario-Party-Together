@@ -10,8 +10,10 @@
 //   data ⇄ data
 //
 // The host allocates nothing before a valid cookie, and no reply is larger than the hs_init it
-// answers. Half-open sessions are capped per address and per host; a full cap evicts the oldest
-// (R15-13, R15-20). Nothing here reads a clock: callers pass the time.
+// answers. Half-open sessions are capped per source and per host; a full cap evicts the oldest
+// (R15-13, R15-20). Valid-cookie hs_init that need Noise work are rate-limited per source (qa A2,
+// #153). A source is NetAddress::source(): the IPv4 address or the IPv6 /64. Nothing here reads
+// a clock: callers pass the time.
 
 #include <cstddef>
 #include <cstdint>
@@ -23,6 +25,7 @@
 
 #include "mpt/net/address.h"
 #include "mpt/net/crypto/noise.h"
+#include "mpt/net/rate_limit.h"
 #include "mpt/net/wire/messages.h"
 #include "mpt/net/wire/packet.h"
 
@@ -93,9 +96,16 @@ class HandshakeInitiator {
 // The host's side. One instance per room.
 class HandshakeResponder {
  public:
+  // Half-open sessions (§1.2): 2 per address and port, as §1.2 has it, 8 per source (an IPv4
+  // address or IPv6 /64, so one router's joiners cannot fill the table), 16 in all (#159 B2).
   static constexpr std::size_t kMaxHalfOpenPerAddress = 2;
+  static constexpr std::size_t kMaxHalfOpenPerSource = 8;
   static constexpr std::size_t kMaxHalfOpen = 16;
   static constexpr std::uint64_t kHalfOpenTimeoutUs = 5'000'000;
+  // New Noise handshakes (3 X25519 and HKDF each) per source: 8 at once, then one per 250 ms.
+  // Resends of an answered hs_init cost nothing and are not counted.
+  static constexpr std::uint32_t kInitBurst = 8;
+  static constexpr std::uint64_t kInitIntervalUs = 250'000;
 
   // `in_use` tells whether a conn_id is taken by an established connection, so new ids never
   // collide with one. `cookie_key` is for tests; normally a random key is made.
@@ -109,12 +119,21 @@ class HandshakeResponder {
   struct Reply {
     std::vector<std::byte> datagram;
     std::optional<std::uint32_t> half_open_conn_id;  // set when a session became half-open
+    bool bad_cookie = false;  // the hs_init carried a cookie that did not check (a fresh one goes back)
   };
-  // Answers an hs_init from `from`. nullopt means drop it silently. A repeat of an hs_init this
-  // table already answered (the same address and initiator ephemeral key: a resend, or a replay)
-  // gets the same hs_resp again and changes nothing, so resends never evict the session the
-  // joiner accepted (qa A1).
-  std::optional<Reply> onInit(const NetAddress& from, const wire::ParsedDatagram& init, std::uint64_t now_us);
+  // Why onInit dropped an hs_init.
+  enum class Drop : std::uint8_t {
+    none,
+    malformed,     // wrong size, flags or conn_id
+    rate_limited,  // over kInitBurst for this source
+    auth_failed,   // Noise message 1 did not decrypt, or its payload is not a conn_id
+  };
+  // Answers an hs_init from `from`. nullopt means drop it silently, and `drop` (if given) says
+  // why. A repeat of an hs_init this table already answered (the same address and initiator
+  // ephemeral key: a resend, or a replay) gets the same hs_resp again and changes nothing, so
+  // resends never evict the session the joiner accepted (qa A1).
+  std::optional<Reply> onInit(const NetAddress& from, const wire::ParsedDatagram& init, std::uint64_t now_us,
+                              Drop* drop = nullptr);
 
   // A half-open session's keys, for trying its first data packet.
   const Established* halfOpen(std::uint32_t conn_id) const;
@@ -138,6 +157,7 @@ class HandshakeResponder {
   crypto::KeyPair static_keys_;
   std::function<bool(std::uint32_t)> in_use_;
   CookieJar cookies_;
+  RateLimiter init_limit_{kInitBurst, kInitIntervalUs};
   std::vector<HalfOpen> half_open_;  // in creation order: the front is the oldest
 };
 
@@ -150,7 +170,8 @@ class SecureChannel {
   SecureChannel& operator=(const SecureChannel&) = delete;
 
   // A complete data datagram for this plaintext (built with wire::MessageStreamWriter). Empty
-  // if the plaintext is shorter than the ack prefix or longer than wire::kMaxBody.
+  // if the plaintext is shorter than the ack prefix or longer than wire::kMaxBody, or if the
+  // sequence numbers are used up (the next would be UINT64_MAX, qa A9): never send an empty one.
   std::vector<std::byte> seal(std::span<const std::byte> plaintext);
 
   enum class OpenResult { ok, not_for_us, replayed, auth_failed };
@@ -160,6 +181,8 @@ class SecureChannel {
 
   std::uint32_t localConnId() const { return local_conn_id_; }
   std::uint64_t nextSendSeq() const { return next_seq_; }
+  // Tests only: jump the send sequence ahead (the UINT64_MAX guard).
+  void setNextSendSeqForTest(std::uint64_t seq) { next_seq_ = seq; }
 
  private:
   std::uint32_t local_conn_id_;
