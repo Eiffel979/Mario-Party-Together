@@ -43,7 +43,7 @@ for showing a ruleset to peers in the lobby before it is resolved.
   `not_installed` warning, and so is every board or minigame ID of that title. If nothing is left
   (for example a board pool made only of that title's boards) it is an error.
 - **Cannot honour:** an option whose capability row says `unsupported` is an `unsupported` error that
-  quotes the row's reason. An option outside the title's range is `out_of_range`.
+  is the row's `reason`, word for word. An option outside the title's range is `out_of_range`.
 - **No field yet:** an option that `ResolvedRuleset` v1 has no field for is a `contract` error even when
   the title could do it. ADR 0016 ruling E-2 defers those fields (`stars.to_win`, `bonus_stars.awards`,
   `items`, `spaces`, `cpu`) to Phase 3.
@@ -64,6 +64,32 @@ pointer into the ruleset file.
 The capability key is the row name in `titles/<id>.json` (`kRuleOptions` in `title_rules.h`). Every
 title file must have a row for every key. A runtime owner who implements a hook flips the row to
 `supported` with a one-line description of the hook, and adds the `readParty` check that confirms it.
+An `unsupported` row has a `reason` that players see in the editor and an optional `note` that they
+never see:
+
+```json
+"minigame_time_limit": {
+  "status": "unsupported",
+  "reason": "Mario Party 4 can't limit minigame time yet.",
+  "note": "no time-limit hook yet; P2-12 decides (phase-2 plan R2-7)"
+}
+```
+
+## Text players see
+
+The ruleset editor shows players: `title_name()`, each board's, minigame's and title option's
+`name`, each unsupported row's `reason`, and every diagnostic message. That text is plain words: no
+task IDs, phases, ADRs, rulings, hooks or core type names, and a `reason` never promises what is not
+planned ("yet" only where the work is planned or being decided). `tests/test_player_text.cpp` checks
+all of it, over every built-in title and a set of rulesets that produces every diagnostic code.
+Developer detail goes in `hook`, `note`, comments or this file. Diagnostic codes and JSON pointers are
+for programs and stay as they are.
+
+Display names are required for every board, minigame and title option (`"name"`, 1 to 64 bytes, no
+control characters). They carry the title's own punctuation ("Toad's Midway Madness"), which an ID
+cannot. They come from general public knowledge, never from a dump or the game module, and MP4's are
+listed under `unconfirmed` (`name`) until runtime-gc-wii checks them. Names never enter
+`ResolvedRuleset`, so they do not change the canonical bytes or the hash.
 
 | Ruleset file | Capability key | `ResolvedRuleset` v1 field | What the adapter must do | MP4 |
 |---|---|---|---|---|
@@ -99,9 +125,9 @@ A title declares its options in `titles/<id>.json`; the declaration is the capab
 
 ```json
 "options": [
-  {"key": "mp5.option.turbo", "type": "bool", "hook": "what the adapter does"},
-  {"key": "mp5.option.dice", "type": "int", "min": -3, "max": 3, "hook": "..."},
-  {"key": "mp5.option.camera", "type": "string", "values": ["near", "far"], "hook": "..."}
+  {"key": "mp5.option.turbo", "name": "Turbo", "type": "bool", "hook": "what the adapter does"},
+  {"key": "mp5.option.dice", "name": "Dice Bonus", "type": "int", "min": -3, "max": 3, "hook": "..."},
+  {"key": "mp5.option.camera", "name": "Camera", "type": "string", "values": ["near", "far"], "hook": "..."}
 ]
 ```
 
@@ -111,7 +137,7 @@ dropped with a `not_installed` warning. The resolved `title_options` are sorted 
 declares an option yet; MP4's candidates (for example a Bowser's Gnarly Party unlock) wait for P2-12.
 
 MP4's frame rate, turn range, defaults, value limits, required pool types, non-excludable minigames
-and the board unlock flag are listed under `unconfirmed` in `titles/mp4.json` until runtime-gc-wii
+the board unlock flag and the display names are listed under `unconfirmed` in `titles/mp4.json` until runtime-gc-wii
 confirms them with P2-12. They are used as they are, and a wrong value is corrected in that file.
 
 "supported (P2-12)" means the hook is planned for Phase 2 and the row describes it. Until

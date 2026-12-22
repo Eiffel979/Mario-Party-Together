@@ -6,7 +6,7 @@
   "unconfirmed": {
     "owner": "runtime-gc-wii, P2-12",
     "fields": ["frame_rate", "length", "defaults", "limits", "pool_required_types", "type", "tags", "party_eligible",
-               "excludable", "unlock_required"]
+               "excludable", "unlock_required", "name"]
   },
   "length": {
     "unit": "turns",
@@ -58,7 +58,7 @@
     },
     "rounds": {
       "status": "unsupported",
-      "reason": "Mario Party 4 counts the party in turns, not rounds"
+      "reason": "Mario Party 4 counts a party in turns, not rounds."
     },
     "starting_coins": {
       "status": "supported",
@@ -78,11 +78,13 @@
     },
     "per_seat_starting_coins": {
       "status": "unsupported",
-      "reason": "no hook is planned for Phase 2 (P2-12 scope)"
+      "reason": "Mario Party 4 can't give each player a different number of starting coins.",
+      "note": "no hook is planned for Phase 2 (P2-12 scope)"
     },
     "stars_to_win": {
       "status": "unsupported",
-      "reason": "Mario Party 4 has no star-count win condition and no hook is planned"
+      "reason": "Mario Party 4 can't end a party when a player reaches a number of stars.",
+      "note": "the game has no star-count win condition and no hook is planned"
     },
     "bonus_stars": {
       "status": "supported",
@@ -90,7 +92,7 @@
     },
     "bonus_star_awards": {
       "status": "unsupported",
-      "reason": "Mario Party 4 switches its three bonus stars on or off together"
+      "reason": "Mario Party 4 turns its three bonus stars on or off together, so single ones can't be chosen."
     },
     "minigame_pool": {
       "status": "supported",
@@ -98,92 +100,96 @@
     },
     "minigame_time_limit": {
       "status": "unsupported",
-      "reason": "no time-limit hook yet; P2-12 decides (phase-2 plan R2-7)"
+      "reason": "Mario Party 4 can't limit minigame time yet.",
+      "note": "no time-limit hook yet; P2-12 decides (phase-2 plan R2-7)"
     },
     "items": {
       "status": "unsupported",
-      "reason": "no item hook is planned for Phase 2"
+      "reason": "Mario Party 4 can't leave out items.",
+      "note": "no item hook is planned for Phase 2"
     },
     "spaces": {
       "status": "unsupported",
-      "reason": "no space hook is planned for Phase 2"
+      "reason": "Mario Party 4 can't change the spaces on a board.",
+      "note": "no space hook is planned for Phase 2"
     },
     "cpu_difficulty": {
       "status": "unsupported",
-      "reason": "out of Phase 2 scope (architect ruling on ADR 0016: not part of P2-12)"
+      "reason": "A ruleset can't set the computer players' level in Mario Party 4.",
+      "note": "out of Phase 2 scope (architect ruling on ADR 0016: not part of P2-12)"
     }
   },
   "boards": [
-    {"id": "mp4.board.toads_midway_madness", "party": true},
-    {"id": "mp4.board.goombas_greedy_gala", "party": true},
-    {"id": "mp4.board.shy_guys_jungle_jam", "party": true},
-    {"id": "mp4.board.boos_haunted_bash", "party": true},
-    {"id": "mp4.board.koopas_seaside_soiree", "party": true},
-    {"id": "mp4.board.bowsers_gnarly_party", "party": true, "unlock_required": true},
-    {"id": "mp4.board.mega_board_mayhem", "party": false},
-    {"id": "mp4.board.mini_board_mad_dash", "party": false}
+    {"id": "mp4.board.toads_midway_madness", "name": "Toad's Midway Madness", "party": true},
+    {"id": "mp4.board.goombas_greedy_gala", "name": "Goomba's Greedy Gala", "party": true},
+    {"id": "mp4.board.shy_guys_jungle_jam", "name": "Shy Guy's Jungle Jam", "party": true},
+    {"id": "mp4.board.boos_haunted_bash", "name": "Boo's Haunted Bash", "party": true},
+    {"id": "mp4.board.koopas_seaside_soiree", "name": "Koopa's Seaside Soiree", "party": true},
+    {"id": "mp4.board.bowsers_gnarly_party", "name": "Bowser's Gnarly Party", "party": true, "unlock_required": true},
+    {"id": "mp4.board.mega_board_mayhem", "name": "Mega Board Mayhem", "party": false},
+    {"id": "mp4.board.mini_board_mad_dash", "name": "Mini Board Mad Dash", "party": false}
   ],
   "minigames": [
-    {"id": "mp4.minigame.manta_rings", "type": "4p", "party_eligible": true, "tags": []},
-    {"id": "mp4.minigame.slime_time", "type": "4p", "party_eligible": true, "tags": []},
-    {"id": "mp4.minigame.booksquirm", "type": "4p", "party_eligible": true, "tags": []},
-    {"id": "mp4.minigame.trace_race", "type": "battle", "party_eligible": true, "tags": []},
-    {"id": "mp4.minigame.mario_medley", "type": "4p", "party_eligible": true, "tags": []},
-    {"id": "mp4.minigame.avalanche", "type": "4p", "party_eligible": true, "tags": []},
-    {"id": "mp4.minigame.domination", "type": "4p", "party_eligible": true, "tags": []},
-    {"id": "mp4.minigame.paratrooper_plunge", "type": "4p", "party_eligible": true, "tags": []},
-    {"id": "mp4.minigame.toads_quick_draw", "type": "4p", "party_eligible": true, "tags": []},
-    {"id": "mp4.minigame.three_throw", "type": "4p", "party_eligible": true, "tags": []},
-    {"id": "mp4.minigame.photo_finish", "type": "4p", "party_eligible": true, "tags": ["analog_trigger"]},
-    {"id": "mp4.minigame.mr_blizzards_brigade", "type": "4p", "party_eligible": true, "tags": []},
-    {"id": "mp4.minigame.bob_omb_breakers", "type": "4p", "party_eligible": true, "tags": []},
-    {"id": "mp4.minigame.long_claw_of_the_law", "type": "4p", "party_eligible": true, "tags": ["analog_trigger"]},
-    {"id": "mp4.minigame.stamp_out", "type": "4p", "party_eligible": true, "tags": []},
-    {"id": "mp4.minigame.candlelight_flight", "type": "1v3", "party_eligible": true, "tags": []},
-    {"id": "mp4.minigame.makin_waves", "type": "1v3", "party_eligible": true, "tags": []},
-    {"id": "mp4.minigame.hide_and_go_boom", "type": "1v3", "party_eligible": true, "tags": []},
-    {"id": "mp4.minigame.tree_stomp", "type": "1v3", "party_eligible": true, "tags": []},
-    {"id": "mp4.minigame.fish_n_drips", "type": "1v3", "party_eligible": true, "tags": []},
-    {"id": "mp4.minigame.hop_or_pop", "type": "1v3", "party_eligible": true, "tags": []},
-    {"id": "mp4.minigame.money_belts", "type": "1v3", "party_eligible": true, "tags": []},
-    {"id": "mp4.minigame.goooooooal", "type": "1v3", "party_eligible": true, "tags": []},
-    {"id": "mp4.minigame.blame_it_on_the_crane", "type": "1v3", "party_eligible": true, "tags": []},
-    {"id": "mp4.minigame.the_great_deflate", "type": "2v2", "party_eligible": true, "tags": ["rapid_press"]},
-    {"id": "mp4.minigame.revers_a_bomb", "type": "2v2", "party_eligible": true, "tags": []},
-    {"id": "mp4.minigame.right_oar_left", "type": "2v2", "party_eligible": true, "tags": []},
-    {"id": "mp4.minigame.cliffhangers", "type": "2v2", "party_eligible": true, "tags": []},
-    {"id": "mp4.minigame.team_treasure_trek", "type": "2v2", "party_eligible": true, "tags": []},
-    {"id": "mp4.minigame.pair_a_sailing", "type": "2v2", "party_eligible": true, "tags": []},
-    {"id": "mp4.minigame.order_up", "type": "2v2", "party_eligible": true, "tags": []},
-    {"id": "mp4.minigame.dungeon_duos", "type": "2v2", "party_eligible": true, "tags": ["analog_trigger"]},
-    {"id": "mp4.minigame.beach_volley_folly", "type": "special", "party_eligible": false, "tags": ["extra_room"]},
-    {"id": "mp4.minigame.cheep_cheep_sweep", "type": "2v2", "party_eligible": true, "tags": []},
-    {"id": "mp4.minigame.darts_of_doom", "type": "bowser", "party_eligible": true, "tags": []},
-    {"id": "mp4.minigame.fruits_of_doom", "type": "bowser", "party_eligible": true, "tags": []},
-    {"id": "mp4.minigame.balloon_of_doom", "type": "bowser", "party_eligible": true, "tags": []},
-    {"id": "mp4.minigame.chain_chomp_fever", "type": "battle", "party_eligible": true, "tags": []},
-    {"id": "mp4.minigame.paths_of_peril", "type": "battle", "party_eligible": true, "tags": []},
-    {"id": "mp4.minigame.bowsers_bigger_blast", "type": "battle", "party_eligible": true, "tags": ["analog_trigger"]},
-    {"id": "mp4.minigame.butterfly_blitz", "type": "battle", "party_eligible": true, "tags": []},
-    {"id": "mp4.minigame.barrel_baron", "type": "special", "party_eligible": false, "tags": ["extra_room"]},
-    {"id": "mp4.minigame.mario_speedwagons", "type": "4p", "party_eligible": true, "tags": ["analog_trigger"]},
-    {"id": "mp4.minigame.reversal_of_fortune", "type": "special", "party_eligible": true, "tags": ["analog_trigger", "fortune"], "excludable": false},
-    {"id": "mp4.minigame.bowser_bop", "type": "special", "party_eligible": false, "tags": ["item_game"]},
-    {"id": "mp4.minigame.mystic_match_em", "type": "special", "party_eligible": false, "tags": ["item_game"]},
-    {"id": "mp4.minigame.archaeologuess", "type": "special", "party_eligible": false, "tags": ["item_game"]},
-    {"id": "mp4.minigame.goombas_chip_flip", "type": "special", "party_eligible": false, "tags": ["item_game"]},
-    {"id": "mp4.minigame.kareening_koopa", "type": "special", "party_eligible": false, "tags": ["item_game"]},
-    {"id": "mp4.minigame.the_final_battle", "type": "special", "party_eligible": false, "tags": ["story"]},
-    {"id": "mp4.minigame.jigsaw_jitters", "type": "special", "party_eligible": false, "tags": ["extra_room"]},
-    {"id": "mp4.minigame.challenge_booksquirm", "type": "special", "party_eligible": false, "tags": ["extra_room"]},
-    {"id": "mp4.minigame.rumble_fishing", "type": "battle", "party_eligible": true, "tags": []},
-    {"id": "mp4.minigame.take_a_breather", "type": "4p", "party_eligible": true, "tags": []},
-    {"id": "mp4.minigame.bowser_wrestling", "type": "special", "party_eligible": true, "tags": ["story"], "excludable": false},
-    {"id": "mp4.minigame.panels_of_doom", "type": "special", "party_eligible": true, "tags": ["story"], "excludable": false},
-    {"id": "mp4.minigame.mushroom_medic", "type": "special", "party_eligible": false, "tags": ["extra_room"]},
-    {"id": "mp4.minigame.doors_of_doom", "type": "special", "party_eligible": false, "tags": ["extra_room"]},
-    {"id": "mp4.minigame.bob_omb_x_ing", "type": "special", "party_eligible": false, "tags": ["extra_room"]},
-    {"id": "mp4.minigame.goomba_stomp", "type": "special", "party_eligible": false, "tags": ["extra_room"]},
-    {"id": "mp4.minigame.panel_panic", "type": "special", "party_eligible": false, "tags": ["extra_room"]}
+    {"id": "mp4.minigame.manta_rings", "name": "Manta Rings", "type": "4p", "party_eligible": true, "tags": []},
+    {"id": "mp4.minigame.slime_time", "name": "Slime Time", "type": "4p", "party_eligible": true, "tags": []},
+    {"id": "mp4.minigame.booksquirm", "name": "Booksquirm", "type": "4p", "party_eligible": true, "tags": []},
+    {"id": "mp4.minigame.trace_race", "name": "Trace Race", "type": "battle", "party_eligible": true, "tags": []},
+    {"id": "mp4.minigame.mario_medley", "name": "Mario Medley", "type": "4p", "party_eligible": true, "tags": []},
+    {"id": "mp4.minigame.avalanche", "name": "Avalanche!", "type": "4p", "party_eligible": true, "tags": []},
+    {"id": "mp4.minigame.domination", "name": "Domination", "type": "4p", "party_eligible": true, "tags": []},
+    {"id": "mp4.minigame.paratrooper_plunge", "name": "Paratrooper Plunge", "type": "4p", "party_eligible": true, "tags": []},
+    {"id": "mp4.minigame.toads_quick_draw", "name": "Toad's Quick Draw", "type": "4p", "party_eligible": true, "tags": []},
+    {"id": "mp4.minigame.three_throw", "name": "Three Throw", "type": "4p", "party_eligible": true, "tags": []},
+    {"id": "mp4.minigame.photo_finish", "name": "Photo Finish", "type": "4p", "party_eligible": true, "tags": ["analog_trigger"]},
+    {"id": "mp4.minigame.mr_blizzards_brigade", "name": "Mr. Blizzard's Brigade", "type": "4p", "party_eligible": true, "tags": []},
+    {"id": "mp4.minigame.bob_omb_breakers", "name": "Bob-omb Breakers", "type": "4p", "party_eligible": true, "tags": []},
+    {"id": "mp4.minigame.long_claw_of_the_law", "name": "Long Claw of the Law", "type": "4p", "party_eligible": true, "tags": ["analog_trigger"]},
+    {"id": "mp4.minigame.stamp_out", "name": "Stamp Out!", "type": "4p", "party_eligible": true, "tags": []},
+    {"id": "mp4.minigame.candlelight_flight", "name": "Candlelight Flight", "type": "1v3", "party_eligible": true, "tags": []},
+    {"id": "mp4.minigame.makin_waves", "name": "Makin' Waves", "type": "1v3", "party_eligible": true, "tags": []},
+    {"id": "mp4.minigame.hide_and_go_boom", "name": "Hide and Go BOOM!", "type": "1v3", "party_eligible": true, "tags": []},
+    {"id": "mp4.minigame.tree_stomp", "name": "Tree Stomp", "type": "1v3", "party_eligible": true, "tags": []},
+    {"id": "mp4.minigame.fish_n_drips", "name": "Fish n' Drips", "type": "1v3", "party_eligible": true, "tags": []},
+    {"id": "mp4.minigame.hop_or_pop", "name": "Hop or Pop", "type": "1v3", "party_eligible": true, "tags": []},
+    {"id": "mp4.minigame.money_belts", "name": "Money Belts", "type": "1v3", "party_eligible": true, "tags": []},
+    {"id": "mp4.minigame.goooooooal", "name": "GOOOOOOOAL!!", "type": "1v3", "party_eligible": true, "tags": []},
+    {"id": "mp4.minigame.blame_it_on_the_crane", "name": "Blame it on the Crane", "type": "1v3", "party_eligible": true, "tags": []},
+    {"id": "mp4.minigame.the_great_deflate", "name": "The Great Deflate", "type": "2v2", "party_eligible": true, "tags": ["rapid_press"]},
+    {"id": "mp4.minigame.revers_a_bomb", "name": "Revers-a-Bomb", "type": "2v2", "party_eligible": true, "tags": []},
+    {"id": "mp4.minigame.right_oar_left", "name": "Right Oar Left?", "type": "2v2", "party_eligible": true, "tags": []},
+    {"id": "mp4.minigame.cliffhangers", "name": "Cliffhangers", "type": "2v2", "party_eligible": true, "tags": []},
+    {"id": "mp4.minigame.team_treasure_trek", "name": "Team Treasure Trek", "type": "2v2", "party_eligible": true, "tags": []},
+    {"id": "mp4.minigame.pair_a_sailing", "name": "Pair-a-sailing", "type": "2v2", "party_eligible": true, "tags": []},
+    {"id": "mp4.minigame.order_up", "name": "Order Up", "type": "2v2", "party_eligible": true, "tags": []},
+    {"id": "mp4.minigame.dungeon_duos", "name": "Dungeon Duos", "type": "2v2", "party_eligible": true, "tags": ["analog_trigger"]},
+    {"id": "mp4.minigame.beach_volley_folly", "name": "Beach Volley Folly", "type": "special", "party_eligible": false, "tags": ["extra_room"]},
+    {"id": "mp4.minigame.cheep_cheep_sweep", "name": "Cheep Cheep Sweep", "type": "2v2", "party_eligible": true, "tags": []},
+    {"id": "mp4.minigame.darts_of_doom", "name": "Darts of Doom", "type": "bowser", "party_eligible": true, "tags": []},
+    {"id": "mp4.minigame.fruits_of_doom", "name": "Fruits of Doom", "type": "bowser", "party_eligible": true, "tags": []},
+    {"id": "mp4.minigame.balloon_of_doom", "name": "Balloon of Doom", "type": "bowser", "party_eligible": true, "tags": []},
+    {"id": "mp4.minigame.chain_chomp_fever", "name": "Chain Chomp Fever", "type": "battle", "party_eligible": true, "tags": []},
+    {"id": "mp4.minigame.paths_of_peril", "name": "Paths of Peril", "type": "battle", "party_eligible": true, "tags": []},
+    {"id": "mp4.minigame.bowsers_bigger_blast", "name": "Bowser's Bigger Blast", "type": "battle", "party_eligible": true, "tags": ["analog_trigger"]},
+    {"id": "mp4.minigame.butterfly_blitz", "name": "Butterfly Blitz", "type": "battle", "party_eligible": true, "tags": []},
+    {"id": "mp4.minigame.barrel_baron", "name": "Barrel Baron", "type": "special", "party_eligible": false, "tags": ["extra_room"]},
+    {"id": "mp4.minigame.mario_speedwagons", "name": "Mario Speedwagons", "type": "4p", "party_eligible": true, "tags": ["analog_trigger"]},
+    {"id": "mp4.minigame.reversal_of_fortune", "name": "Reversal of Fortune", "type": "special", "party_eligible": true, "tags": ["analog_trigger", "fortune"], "excludable": false},
+    {"id": "mp4.minigame.bowser_bop", "name": "Bowser Bop", "type": "special", "party_eligible": false, "tags": ["item_game"]},
+    {"id": "mp4.minigame.mystic_match_em", "name": "Mystic Match 'Em", "type": "special", "party_eligible": false, "tags": ["item_game"]},
+    {"id": "mp4.minigame.archaeologuess", "name": "Archaeologuess", "type": "special", "party_eligible": false, "tags": ["item_game"]},
+    {"id": "mp4.minigame.goombas_chip_flip", "name": "Goomba's Chip Flip", "type": "special", "party_eligible": false, "tags": ["item_game"]},
+    {"id": "mp4.minigame.kareening_koopa", "name": "Kareening Koopa", "type": "special", "party_eligible": false, "tags": ["item_game"]},
+    {"id": "mp4.minigame.the_final_battle", "name": "The Final Battle!", "type": "special", "party_eligible": false, "tags": ["story"]},
+    {"id": "mp4.minigame.jigsaw_jitters", "name": "Jigsaw Jitters", "type": "special", "party_eligible": false, "tags": ["extra_room"]},
+    {"id": "mp4.minigame.challenge_booksquirm", "name": "Challenge Booksquirm", "type": "special", "party_eligible": false, "tags": ["extra_room"]},
+    {"id": "mp4.minigame.rumble_fishing", "name": "Rumble Fishing", "type": "battle", "party_eligible": true, "tags": []},
+    {"id": "mp4.minigame.take_a_breather", "name": "Take a Breather", "type": "4p", "party_eligible": true, "tags": []},
+    {"id": "mp4.minigame.bowser_wrestling", "name": "Bowser Wrestling", "type": "special", "party_eligible": true, "tags": ["story"], "excludable": false},
+    {"id": "mp4.minigame.panels_of_doom", "name": "Panels of Doom", "type": "special", "party_eligible": true, "tags": ["story"], "excludable": false},
+    {"id": "mp4.minigame.mushroom_medic", "name": "Mushroom Medic", "type": "special", "party_eligible": false, "tags": ["extra_room"]},
+    {"id": "mp4.minigame.doors_of_doom", "name": "Doors of Doom", "type": "special", "party_eligible": false, "tags": ["extra_room"]},
+    {"id": "mp4.minigame.bob_omb_x_ing", "name": "Bob-omb X-ing", "type": "special", "party_eligible": false, "tags": ["extra_room"]},
+    {"id": "mp4.minigame.goomba_stomp", "name": "Goomba Stomp", "type": "special", "party_eligible": false, "tags": ["extra_room"]},
+    {"id": "mp4.minigame.panel_panic", "name": "Panel Panic", "type": "special", "party_eligible": false, "tags": ["extra_room"]}
   ]
 }

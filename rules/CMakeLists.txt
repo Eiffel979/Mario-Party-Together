@@ -51,6 +51,7 @@ if(MPT_BUILD_TESTS)
   find_package(doctest CONFIG REQUIRED)
   add_executable(mpt_rules_tests
     tests/main.cpp
+    tests/test_player_text.cpp
     tests/test_presets.cpp
     tests/test_resolve.cpp
     tests/test_schema.cpp

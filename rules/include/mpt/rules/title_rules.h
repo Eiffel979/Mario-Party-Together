@@ -29,10 +29,16 @@ inline constexpr std::array<std::string_view, 16> kRuleOptions = {
     "spaces",         "cpu_difficulty",
 };
 
+// Text a player may see: Capability::reason, the display names below and title_name(). It never
+// names tasks, phases, ADRs or hooks; a test checks that. Developer notes go in Capability::note.
 struct Capability {
   bool supported = false;
-  std::string note{};  // the hook when supported, the reason when not
+  std::string reason{};  // unsupported only: why, in plain words, for players
+  std::string note{};    // for developers, never shown: the hook when supported, an optional note when not
 };
+
+// A title's name as players know it ("Mario Party 4").
+std::string_view title_name(TitleId title);
 
 struct IntRange {
   std::int32_t min = 0;
@@ -49,12 +55,14 @@ struct LengthRule {
 
 struct BoardRule {
   BoardId id;
+  std::string name{};            // display name, with the title's punctuation
   bool party = true;             // can host a regular party
   bool unlock_required = false;  // locked on a fresh save in the game itself
 };
 
 struct MinigameRule {
   MinigameId id;
+  std::string name{};  // display name, with the title's punctuation
   MinigameType type = MinigameType::four_player;
   bool party_eligible = false;  // a regular party can launch it
   std::vector<std::string> tags{};
@@ -65,12 +73,13 @@ struct MinigameRule {
 // adapter applies it through `hook`. A key the title does not declare is an error.
 struct TitleOptionRule {
   enum class Kind { boolean, integer, string };
-  std::string key{};  // "<title>.option.<snake_name>"
+  std::string key{};   // "<title>.option.<snake_name>"
+  std::string name{};  // display name
   Kind kind = Kind::boolean;
   std::int64_t min = 0;              // integer only
   std::int64_t max = 0;              // integer only
   std::vector<std::string> values{};  // string only: the values the title accepts
-  std::string hook{};                 // what the adapter does with it
+  std::string hook{};                 // for developers, never shown: what the adapter does with it
 };
 
 struct TitleRules {
