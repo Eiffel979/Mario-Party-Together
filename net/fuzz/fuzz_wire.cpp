@@ -503,6 +503,8 @@ void fuzzEstablished(std::span<const std::byte> in) {
     if (const auto* c = std::get_if<EvConnected>(&e)) require(c->id == half_id);  // only that one can confirm
   }
   require(host.connectionCount() == 1 || host.connectionCount() == 2);
+}
+
 template <typename T, typename Decode, typename Encode>
 std::optional<T> roundTrip(std::span<const std::byte> in, Decode decode, Encode encode) {
   auto v = decode(in);
