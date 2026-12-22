@@ -24,16 +24,18 @@ bool applies_rulesets(TitleId title);
 std::string not_applied_notice(const std::vector<TitleId>& titles);
 
 std::string title_name(TitleId title);
-// "Example Board" for "mp5.board.example_board", from the ID itself; other text is returned
-// with its underscores as spaces and capitalised.
-std::string content_name(std::string_view id);
+// The player's name for a board, minigame, title option, tag or option value of `title` (null
+// when unknown). The only place that names content: when the title data carries display
+// names, look them up here first. Until then, and for what has none, the name is made from
+// the ID: "Example Board" for "mp5.board.example_board".
+std::string content_name(std::string_view id, const rules::TitleRules* title);
 std::string type_name(rules::MinigameType type);  // "4-player", "1 vs 3", ...
 
 // First letter up, full stop at the end.
 std::string sentence(std::string_view text);
 
 // The player's name for the field a JSON pointer is in: "Star cost" for "/stars/cost".
-std::string field_name(std::string_view pointer);
+std::string field_name(std::string_view pointer, const rules::TitleRules* title);
 
 // One validation message in plain words. `ruleset` and `title` may be null when unknown.
 std::string explain(const rules::Diagnostic& diagnostic, const rules::Ruleset* ruleset, const rules::TitleRules* title);

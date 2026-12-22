@@ -75,6 +75,7 @@ TEST_CASE("a new ruleset has the title's own defaults and ranges and no problems
 TEST_CASE("a title that counts in rounds offers rounds, and turns are disabled with the reason") {
   RulesetEditor e({made_up_title("mp5", "rounds")});
   e.open_defaults(TitleId::mp5, "Mine");
+  press(e, "unavailable");
   CHECK_FALSE(row(e, "length.rounds").disabled);
   CHECK(row(e, "length.turns").disabled);
   CHECK(row(e, "length.turns").hint == "Mario Party 5 counts a party in rounds.");
@@ -85,6 +86,7 @@ TEST_CASE("every option the title can't honour is a disabled row with the title 
   for (std::string_view option : rules::kRuleOptions) all.emplace_back(option);
   RulesetEditor e({made_up_title("mp5", "turns", all)});
   e.open_defaults(TitleId::mp5, "Mine");
+  press(e, "unavailable");
   for (const std::string& option : all) {
     const std::string reason = "The made-up reason for " + option + ".";
     const auto it = std::find_if(e.rows().begin(), e.rows().end(), [&](const EditorRow& r) { return r.hint == reason; });
@@ -102,6 +104,7 @@ TEST_CASE("every option the title can't honour is a disabled row with the title 
 TEST_CASE("an option no title can receive yet is disabled even when the title could do it") {
   RulesetEditor e({made_up_title()});
   e.open_defaults(TitleId::mp5, "Mine");
+  press(e, "unavailable");
   for (const char* id : {"stars.to_win", "bonus_stars.awards", "items", "spaces", "cpu"}) {
     INFO(id);
     CHECK(row(e, id).disabled);
@@ -124,6 +127,46 @@ TEST_CASE("an unsupported option that a file sets shows its reason at its row an
   CHECK(e.error_count() == 0);
   CHECK_FALSE(e.ruleset().minigame_time_limit_seconds);
   CHECK_FALSE(e.ruleset().handicap_starting_coins);
+}
+
+TEST_CASE("unavailable options are one folded group at the end, but one that is set stays in its place") {
+  RulesetEditor e({made_up_title("mp5", "turns", {"minigame_time_limit", "per_seat_starting_coins"})});
+  e.open(parsed(file_text("Shared", R"(,"minigame_time_limit_seconds":30)")), "file:x");
+  // length.rounds, per-player coins, stars to win, awards, items, spaces, cpu
+  CHECK(e.rows().back().id == "unavailable");
+  CHECK(e.rows().back().label == "Show 7 options");
+  CHECK(e.rows()[e.rows().size() - 2].label == "Not available in Mario Party 5");
+  CHECK_FALSE(has_row(e, "coins.starting.per_seat"));
+  const std::size_t limit = index_of(e.rows(), "time_limit");
+  CHECK(limit < index_of(e.rows(), "stars.cost"));
+  CHECK(e.rows()[limit].errors.size() == 1);
+  for (std::size_t i = 0; i < e.rows().size(); ++i)
+    if (i != limit) CHECK_FALSE(e.rows()[i].disabled);
+
+  press(e, "unavailable");
+  CHECK_FALSE(e.changed());  // looking is not editing
+  CHECK(row(e, "coins.starting.per_seat").disabled);
+  CHECK(index_of(e.rows(), "coins.starting.per_seat") > index_of(e.rows(), "unavailable"));
+  CHECK(e.rows()[limit].id == "time_limit");
+  press(e, "time_limit");  // removed: it joins the others
+  CHECK(index_of(e.rows(), "time_limit") > index_of(e.rows(), "unavailable"));
+  CHECK(e.error_count() == 0);
+  press(e, "unavailable");
+  CHECK(e.rows().back().label == "Show 8 options");
+  press(e, "unavailable");
+  e.open_defaults(TitleId::mp5, "Next");
+  CHECK(e.rows().back().id == "unavailable");  // folded again
+}
+
+TEST_CASE("no heading is left without options") {
+  std::vector<std::string> all;
+  for (std::string_view option : rules::kRuleOptions) all.emplace_back(option);
+  RulesetEditor e({made_up_title("mp5", "turns", all)});
+  e.open_defaults(TitleId::mp5, "Mine");
+  for (std::size_t i = 0; i < e.rows().size(); ++i) {
+    INFO(e.rows()[i].label);
+    if (e.rows()[i].section) CHECK((i + 1 < e.rows().size() && !e.rows()[i + 1].section));
+  }
 }
 
 TEST_CASE("players can start with different numbers of stars") {
@@ -279,6 +322,43 @@ TEST_CASE("the pool shown is the pool the resolver makes, for filters of every k
     REQUIRE(again.resolution);
     CHECK(again.resolution->rules.minigame_pool == resolved.resolution->rules.minigame_pool);
   }
+}
+
+TEST_CASE("a filter by type or tag is kept exactly until the pool itself is changed, and a note says so first") {
+  RulesetEditor e({made_up_title()});
+  for (const char* extra : {
+           R"(,"minigames":{"exclude":{"tags":["quick"]}})",
+           R"(,"minigames":{"exclude":{"types":["duel"],"ids":["mp5.minigame.alpha"]}})",
+           R"(,"minigames":{"include":{"titles":["mp5"]}})",
+       }) {
+    INFO(extra);
+    rules::Ruleset r = parsed(file_text("Shared", extra));
+    e.open(r, "file:x");
+    CHECK_FALSE(e.pool_note().empty());
+    turn(e, "stars.cost", 1);
+    press(e, "unavailable");
+    e.set_name("Renamed");
+    r.star_cost = 16;
+    r.name = "Renamed";
+    CHECK(rules::to_json(e.ruleset()) == rules::to_json(r));
+    press_pool(e, "mp5.minigame.bravo");
+    CHECK_FALSE(e.ruleset().minigames_include);
+    REQUIRE(e.ruleset().minigames_exclude);
+    CHECK(e.ruleset().minigames_exclude->types.empty());
+    CHECK(e.ruleset().minigames_exclude->tags.empty());
+    CHECK(e.pool_note().empty());  // it is a plain list now
+  }
+  e.open(parsed(file_text("Shared", R"(,"minigames":{"exclude":{"ids":["mp5.minigame.alpha"]}})")), "file:x");
+  CHECK(e.pool_note().empty());
+  e.open_defaults(TitleId::mp5, "Mine");
+  CHECK(e.pool_note().empty());
+}
+
+TEST_CASE("names of content come from the ID when the title data has none") {
+  const rules::TitleRules title = made_up_title();
+  CHECK(content_name("mp5.board.north_pier", &title) == "North Pier");
+  CHECK(content_name("mp5.board.north_pier", nullptr) == "North Pier");
+  CHECK(content_name("rapid_press", &title) == "Rapid Press");
 }
 
 TEST_CASE("errors and warnings are apart") {

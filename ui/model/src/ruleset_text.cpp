@@ -31,7 +31,7 @@ bool under(std::string_view pointer, std::string_view base) {
 bool word_char(char c) { return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '.'; }
 
 // A message from rules/ with its IDs ("mp5.board.north", "mp5", "1v3") as names.
-std::string with_names(std::string_view message) {
+std::string with_names(std::string_view message, const TitleRules* title) {
   std::string out;
   for (std::size_t i = 0; i < message.size();) {
     if (!word_char(message[i])) {
@@ -47,9 +47,9 @@ std::string with_names(std::string_view message) {
       dots = message.substr(i + word.size(), end - i - word.size());
     }
     if (ContentId::parse(word)) {
-      out += content_name(word);
-    } else if (const std::optional<TitleId> title = parse_title_id(word)) {
-      out += title_name(*title);
+      out += content_name(word, title);
+    } else if (const std::optional<TitleId> game = parse_title_id(word)) {
+      out += title_name(*game);
     } else if (word == "4p" || word == "1v3" || word == "2v2") {
       out += type_name(*rules::parse_minigame_type(word));
     } else {
@@ -149,7 +149,7 @@ std::string range_text(const TitleRules& t, std::string_view pointer) {
     if (o && o->kind == TitleOptionRule::Kind::integer) return from_to(o->min, o->max);
     if (o && o->kind == TitleOptionRule::Kind::string) {
       std::string text = "Choose one of: ";
-      for (std::size_t i = 0; i < o->values.size(); ++i) text += (i ? ", " : "") + content_name(o->values[i]);
+      for (std::size_t i = 0; i < o->values.size(); ++i) text += (i ? ", " : "") + content_name(o->values[i], &t);
       return text + ".";
     }
   }
@@ -176,7 +176,7 @@ std::string not_applied_notice(const std::vector<TitleId>& titles) {
 
 std::string title_name(TitleId title) { return std::string(asset_import::title_display_name(title)); }
 
-std::string content_name(std::string_view id) {
+std::string content_name(std::string_view id, const TitleRules* /*title*/) {
   const std::optional<ContentId> parsed = ContentId::parse(id);
   const std::string_view name = parsed ? parsed->name() : id;
   std::string out;
@@ -214,7 +214,7 @@ std::string sentence(std::string_view text) {
   return out;
 }
 
-std::string field_name(std::string_view pointer) {
+std::string field_name(std::string_view pointer, const TitleRules* title) {
   static constexpr std::pair<std::string_view, std::string_view> kNames[] = {
       {"/name", "Name"},
       {"/description", "Description"},
@@ -240,7 +240,7 @@ std::string field_name(std::string_view pointer) {
   for (const auto& [base, name] : kNames)
     if (under(pointer, base)) return std::string(name);
   constexpr std::string_view kOptions = "/title_options/";
-  if (starts_with(pointer, kOptions)) return content_name(pointer.substr(kOptions.size()));
+  if (starts_with(pointer, kOptions)) return content_name(pointer.substr(kOptions.size()), title);
   return under(pointer, "/title_options") ? "Game options" : std::string();
 }
 
@@ -249,7 +249,7 @@ std::string explain(const Diagnostic& d, const Ruleset* ruleset, const TitleRule
   const std::string entry = entry_at(ruleset, d.path);
   if (d.code == "unsupported" && title) {
     if (starts_with(d.path, "/title_options/")) return game + " has no such option.";
-    if (const rules::Capability* c = refusal(*title, d.path)) return game + " can't do this: " + sentence(with_names(c->note));
+    if (const rules::Capability* c = refusal(*title, d.path)) return game + " can't do this: " + sentence(with_names(c->note, title));
     if (under(d.path, "/length")) return game + " counts a party in " + title->length.unit + ".";
   }
   if (d.code == "contract" && !d.path.empty()) return "This version of Mario Party Together can't apply this yet.";
@@ -257,13 +257,13 @@ std::string explain(const Diagnostic& d, const Ruleset* ruleset, const TitleRule
     if (std::string text = range_text(*title, d.path); !text.empty()) return text;
   }
   if (d.code == "unknown_content" && !entry.empty())
-    return game + " has no " + std::string(kind_at(d.path)) + " called " + content_name(entry) + ".";
+    return game + " has no " + std::string(kind_at(d.path)) + " called " + content_name(entry, title) + ".";
   if (d.code == "wrong_title") {
     if (const std::optional<ContentId> id = ContentId::parse(entry))
-      return content_name(entry) + " belongs to " + title_name(id->title()) + ", which this ruleset does not use.";
+      return content_name(entry, title) + " belongs to " + title_name(id->title()) + ", which this ruleset does not use.";
   }
-  if (d.code == "not_eligible" && !entry.empty()) return content_name(entry) + " can't be played in a regular party.";
-  if (d.code == "unknown_tag" && !entry.empty()) return game + " has no group of minigames called " + content_name(entry) + ".";
+  if (d.code == "not_eligible" && !entry.empty()) return content_name(entry, title) + " can't be played in a regular party.";
+  if (d.code == "unknown_tag" && !entry.empty()) return game + " has no group of minigames called " + content_name(entry, title) + ".";
   if (d.code == "no_title_rules" && ruleset) {
     const std::optional<std::size_t> i = last_index(d.path);
     if (i && *i < ruleset->titles.size())
@@ -281,7 +281,7 @@ std::string explain(const Diagnostic& d, const Ruleset* ruleset, const TitleRule
     if (o && o->kind == TitleOptionRule::Kind::integer) return "This has to be a number.";
     return "This has to be one of the game's own choices.";
   }
-  return sentence(with_names(d.message));
+  return sentence(with_names(d.message, title));
 }
 
 std::string explain_bad_file(const rules::Diagnostics& diagnostics) {
@@ -297,7 +297,7 @@ std::string explain_bad_file(const rules::Diagnostics& diagnostics) {
       return "This is not a ruleset file.";
     if (d.path == "/version") return "This ruleset was made for another version of Mario Party Together.";
   }
-  const std::string field = field_name(bad->path);
+  const std::string field = field_name(bad->path, nullptr);
   std::string text = field.empty() ? std::string("Part of this ruleset can't be used.")
                                    : "The setting \"" + field + "\" can't be used.";
   // One mistake can give several messages for the same place, so places are counted. The last

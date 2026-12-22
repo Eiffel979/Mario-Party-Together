@@ -27,9 +27,9 @@ bool contains(const std::vector<T>& v, const T& x) {
   return std::find(v.begin(), v.end(), x) != v.end();
 }
 
-std::string names(const std::vector<std::string>& ids) {
+std::string names(const std::vector<std::string>& ids, const TitleRules* title) {
   std::string out;
-  for (const std::string& id : ids) out += (out.empty() ? "" : ", ") + content_name(id);
+  for (const std::string& id : ids) out += (out.empty() ? "" : ", ") + content_name(id, title);
   return out;
 }
 
@@ -63,6 +63,7 @@ void RulesetEditor::open(Ruleset ruleset, std::string saved_id) {
   saved_id_ = std::move(saved_id);
   original_ = saved_id_.empty() ? std::string() : rules::to_json(ruleset_);
   note_.clear();
+  unfolded_ = false;
   rebuild();
 }
 
@@ -177,7 +178,11 @@ void RulesetEditor::add_blocked(std::string id, std::string label, std::string p
   row.summary = true;
   row.value = value.value_or(kNotAvailable);
   row.hint = value ? "Select to remove it. " + reason : reason;
-  if (value) row.activate = std::move(remove);
+  if (!value) {
+    unavailable_.push_back(std::move(row));
+    return;
+  }
+  row.activate = std::move(remove);
   add(std::move(row));
 }
 
@@ -201,7 +206,12 @@ void RulesetEditor::rebuild() {
   }
   rows_.clear();
   pool_rows_.clear();
+  unavailable_.clear();
   build_rows();
+  build_unavailable();
+  // A heading is left alone when all its options are in the folded group.
+  for (std::size_t i = rows_.size(); i-- > 0;)
+    if (rows_[i].section && (i + 1 == rows_.size() || rows_[i + 1].section)) rows_.erase(rows_.begin() + static_cast<std::ptrdiff_t>(i));
   place_messages();
 }
 
@@ -275,7 +285,7 @@ void RulesetEditor::build_rows() {
               [this] { ruleset_.stars_to_win.reset(); });
   build_bonus_stars();
 
-  add_section("Minigames, items and spaces");
+  add_section(ruleset_.excluded_items.empty() && ruleset_.excluded_spaces.empty() ? "Minigames" : "Minigames, items and spaces");
   build_minigames();
   build_lists();
   build_title_options();
@@ -284,7 +294,7 @@ void RulesetEditor::build_rows() {
 void RulesetEditor::build_boards() {
   if (const std::optional<std::string> why = blocked("board")) {
     add_blocked("boards", "Board", "/boards", *why,
-                ruleset_.boards ? std::optional(names(ruleset_.boards->pool)) : std::nullopt, [this] { ruleset_.boards.reset(); });
+                ruleset_.boards ? std::optional(names(ruleset_.boards->pool, title_)) : std::nullopt, [this] { ruleset_.boards.reset(); });
     return;
   }
   std::vector<std::string> all;
@@ -322,7 +332,7 @@ void RulesetEditor::build_boards() {
     EditorRow row;
     row.id = "board";
     row.label = "Which board";
-    row.value = content_name(pool[0]);
+    row.value = content_name(pool[0], title_);
     row.hint = unlock_hint(pool[0]);
     row.pointers = {"/boards/pool/0"};
     row.set = true;
@@ -342,7 +352,7 @@ void RulesetEditor::build_boards() {
   for (const std::string& id : all) {
     EditorRow row;
     row.id = "board:" + id;
-    row.label = content_name(id);
+    row.label = content_name(id, title_);
     row.hint = unlock_hint(id);
     const auto it = std::find(pool.begin(), pool.end(), id);
     row.set = it != pool.end();
@@ -364,7 +374,7 @@ void RulesetEditor::build_boards() {
   // Boards a file names that this title cannot use.
   for (std::size_t i = 0; i < pool.size(); ++i) {
     if (contains(all, pool[i])) continue;
-    add_blocked("board:" + pool[i], content_name(pool[i]), "/boards/pool/" + std::to_string(i), "", "In",
+    add_blocked("board:" + pool[i], content_name(pool[i], title_), "/boards/pool/" + std::to_string(i), "", "In",
                 [this, id = pool[i]] {
                   std::erase(ruleset_.boards->pool, id);
                   if (ruleset_.boards->pool.empty()) ruleset_.boards.reset();
@@ -487,7 +497,7 @@ void RulesetEditor::build_bonus_stars() {
                });
   }
   add_blocked("bonus_stars.awards", "Which bonus stars", "/bonus_stars/awards", not_yet("bonus_star_awards"),
-              b && b->awards ? std::optional(names(*b->awards)) : std::nullopt, [this] { ruleset_.bonus_stars->awards.reset(); });
+              b && b->awards ? std::optional(names(*b->awards, title_)) : std::nullopt, [this] { ruleset_.bonus_stars->awards.reset(); });
 }
 
 // ---- Minigames ---------------------------------------------------------------------
@@ -500,6 +510,12 @@ IdSet RulesetEditor::pool_out() const {
     if (!in || (ruleset_.minigames_exclude && matches(m, *ruleset_.minigames_exclude))) out.insert(m.id.str());
   }
   return out;
+}
+
+std::string RulesetEditor::pool_note() const {
+  const auto by_rule = [](const MinigameFilter& f) { return !f.titles.empty() || !f.types.empty() || !f.tags.empty(); };
+  if (!ruleset_.minigames_include && !(ruleset_.minigames_exclude && by_rule(*ruleset_.minigames_exclude))) return {};
+  return "This ruleset picks minigames by a rule, such as their type. Changing the pool replaces the rule with a plain list.";
 }
 
 // Any edit writes the pool as the list of minigames that are left out. A preset's filter by
@@ -586,7 +602,7 @@ void RulesetEditor::build_pool() {
   for (const MinigameRule& m : title_->minigames)
     if (m.party_eligible) tags.insert(m.tags.begin(), m.tags.end());
   for (const std::string& tag : tags)
-    group("pool.tag:" + tag, content_name(tag), [&](const MinigameRule& m) { return contains(m.tags, tag); });
+    group("pool.tag:" + tag, content_name(tag, title_), [&](const MinigameRule& m) { return contains(m.tags, tag); });
 
   for (MinigameType type : {MinigameType::four_player, MinigameType::one_vs_three, MinigameType::two_vs_two, MinigameType::battle,
                             MinigameType::duel, MinigameType::bowser, MinigameType::special}) {
@@ -604,7 +620,7 @@ void RulesetEditor::build_pool() {
       const std::string id = m->id.str();
       const bool in = !out.contains(id);
       row.id = id;
-      row.label = content_name(id);
+      row.label = content_name(id, title_);
       row.value = in ? "In" : "Out";
       row.set = in;
       if (m->excludable || !in) {
@@ -629,7 +645,7 @@ void RulesetEditor::build_pool() {
 void RulesetEditor::build_lists() {
   const auto list = [&](const char* id, const char* label, std::vector<std::string> Ruleset::*field) {
     const std::vector<std::string>& v = ruleset_.*field;
-    add_blocked(id, label, std::string("/") + id, not_yet(id), v.empty() ? std::nullopt : std::optional("Without " + names(v)),
+    add_blocked(id, label, std::string("/") + id, not_yet(id), v.empty() ? std::nullopt : std::optional("Without " + names(v, title_)),
                 [this, field] { (ruleset_.*field).clear(); });
   };
   list("items", "Items", &Ruleset::excluded_items);
@@ -666,7 +682,7 @@ void RulesetEditor::build_title_options() {
                                  [&](const TitleOption& o) { return o.key == rule.key; });
     const decltype(TitleOption::value)* value = it == ruleset_.title_options.end() ? nullptr : &it->value;
     const std::string id = "option:" + rule.key;
-    const std::string label = content_name(rule.key);
+    const std::string label = content_name(rule.key, title_);
     const std::string pointer = "/title_options/" + rule.key;
     const auto wrong_type = [&] {
       add_blocked(id, label, pointer, "", "Set to something else", [this, key = rule.key] { set_title_option(key, std::nullopt); });
@@ -711,7 +727,7 @@ void RulesetEditor::build_title_options() {
           break;
         }
         std::vector<std::string> values = {kOwn};
-        for (const std::string& x : rule.values) values.push_back(content_name(x));
+        for (const std::string& x : rule.values) values.push_back(content_name(x, title_));
         add_choice({id, label, pointer, std::move(values), v ? static_cast<std::size_t>(at - rule.values.begin()) + 1 : 0u},
                    [this, key = rule.key, all = rule.values](std::size_t pick) {
                      if (pick == 0) {
@@ -726,9 +742,20 @@ void RulesetEditor::build_title_options() {
   }
   for (const TitleOption& o : ruleset_.title_options) {
     if (title_->option(o.key)) continue;
-    add_blocked("option:" + o.key, content_name(o.key), "/title_options/" + o.key, "", "Set",
+    add_blocked("option:" + o.key, content_name(o.key, title_), "/title_options/" + o.key, "", "Set",
                 [this, key = o.key] { set_title_option(key, std::nullopt); });
   }
+}
+
+void RulesetEditor::build_unavailable() {
+  if (unavailable_.empty()) return;
+  add_section("Not available in " + title_name(title_->title));
+  EditorRow fold;
+  fold.id = "unavailable";
+  fold.label = unfolded_ ? "Hide these options" : "Show " + amount(static_cast<std::int64_t>(unavailable_.size()), "options");
+  fold.activate = [this] { unfolded_ = !unfolded_; };
+  add(std::move(fold));
+  if (unfolded_) rows_.insert(rows_.end(), unavailable_.begin(), unavailable_.end());
 }
 
 // ---- Messages ----------------------------------------------------------------------
@@ -753,7 +780,7 @@ void RulesetEditor::place_messages() {
       }
     }
     if (!best) {
-      const std::string field = field_name(d.path);
+      const std::string field = field_name(d.path, title_);
       general_.push_back(field.empty() ? text : field + ": " + text);
       continue;
     }

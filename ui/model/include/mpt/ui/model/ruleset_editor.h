@@ -2,9 +2,12 @@
 
 // The ruleset editor (P2-61): one ruleset as a list of rows a player can change with a
 // controller. The rows are built from the title's rules::TitleRules (ranges, defaults,
-// boards, minigames, title options, capabilities), so a new title needs no change here. An
-// option the title cannot honour is a disabled row with the title data's reason, and every
-// message of validate_ruleset sits at the row its JSON pointer names.
+// boards, minigames, title options, capabilities), so a new title needs no change here.
+// Every message of validate_ruleset sits at the row its JSON pointer names.
+//
+// Options the title cannot honour are disabled rows with the title data's reason, in one
+// folded group at the end. One that the ruleset sets all the same stays in its usual place,
+// with its problem, until it is removed.
 //
 // Plain C++: no RmlUi, no SDL.
 
@@ -65,6 +68,9 @@ class RulesetEditor {
   const std::vector<std::string>& general() const { return general_; }
   std::size_t error_count() const { return errors_; }
   std::size_t warning_count() const { return warnings_; }
+  // Says that changing the pool replaces the ruleset's filter (by type, tag, ...) with a plain
+  // list. Empty when the pool is such a list already. Nothing else changes the filter.
+  std::string pool_note() const;
   // Why the last action changed nothing, or empty.
   const std::string& note() const { return note_; }
 
@@ -103,13 +109,15 @@ class RulesetEditor {
   void build_lists();
   void build_title_options();
   void build_pool();
+  void build_unavailable();
   void place_messages();
 
   EditorRow& add(EditorRow row);
   void add_section(std::string label);
   void add_number(const Number& number, std::optional<std::int64_t> value, std::function<void(std::optional<std::int64_t>)> set);
   void add_choice(const Choice& choice, std::function<void(std::size_t)> set);
-  // A row for an option that cannot be set. `value` is what a file set it to, if it did.
+  // An option that cannot be set: a row here when a file set it (to `value`), else one of the
+  // folded group.
   void add_blocked(std::string id, std::string label, std::string pointer, std::string reason, std::optional<std::string> value,
                    std::function<void()> remove);
 
@@ -129,6 +137,8 @@ class RulesetEditor {
   std::string original_;  // to_json of the ruleset as opened or saved
   std::vector<EditorRow> rows_;
   std::vector<EditorRow> pool_rows_;
+  std::vector<EditorRow> unavailable_;
+  bool unfolded_ = false;
   std::vector<std::string> general_;
   std::size_t errors_ = 0;
   std::size_t warnings_ = 0;
