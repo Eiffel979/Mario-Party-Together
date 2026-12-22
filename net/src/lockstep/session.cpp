@@ -323,6 +323,7 @@ void HostDriver::tick(std::uint64_t now_us) {
       for (std::uint64_t tag : c->link().takeAckedTags()) senders_.at(peer).onAcked(tag);
     }
   }
+  dropStalledPeers();
 
   // Paused: nothing is confirmed, but frames already confirmed keep going out (below), so every
   // peer reaches the pause frame.
@@ -345,6 +346,22 @@ void HostDriver::tick(std::uint64_t now_us) {
     }
   }
   for (const auto& e : endpoint_.poll(now_us)) handle(e);  // send now, not a tick later
+}
+
+void HostDriver::dropStalledPeers() {
+  // #156 A3: a sender holds every frame since the oldest one its peer has not acknowledged. A
+  // peer that keeps acknowledging (any honest one, however slow its game) stays within
+  // D + 64 + 120 of the host; one that withholds acks would grow the host's memory without limit.
+  const std::uint64_t next = core_.nextFrame();
+  const std::uint64_t allowance = std::uint64_t{core_.schedule().current()} + kInputWindowExtra + kCheckpointHoldFrames;
+  std::vector<PeerId> stalled;
+  for (const auto& [peer, sender] : senders_) {
+    if (sender.oldestUnacked() + allowance < next) stalled.push_back(peer);
+  }
+  for (PeerId p : stalled) {
+    stats_.stalled_peers++;
+    losePeer(p, CloseReason::timeout);
+  }
 }
 
 bool HostDriver::endSession() {

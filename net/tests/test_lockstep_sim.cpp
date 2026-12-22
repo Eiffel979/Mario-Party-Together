@@ -814,3 +814,23 @@ TEST_CASE("net_sim_fake o2: a peer with no seat watches the whole session in ste
   CHECK(std::equal(party.peer_drivers[2]->trail().begin(), party.peer_drivers[2]->trail().begin() + 900,
                    party.host_driver->trail().begin()));
 }
+
+TEST_CASE("net_sim_fake lan (#156 A3): a peer that withholds acks is dropped before the host's memory grows") {
+  PartyOptions opts;
+  opts.spectator = 2;  // watches, so the host steps on without its inputs
+  Party party(51, "lan", 2, opts);
+  party.runFrames(120);
+  // Its packets to the host stop for 5 s: under the 10 s link timeout, so only A3 can catch it.
+  const SimTime start = party.net.now();
+  party.net.addLinkOutage(party.peers[2]->ep, party.host->ep, start, start + 5'000'000);
+  const std::uint64_t next = party.host_driver->core().nextFrame();
+  REQUIRE(runUntil(party, 600, [&] { return party.host_driver->stats().stalled_peers != 0; }));
+  const std::uint64_t dropped_at = party.host_driver->core().nextFrame();
+  CHECK(dropped_at - next <= 2u + kInputWindowExtra + kCheckpointHoldFrames + 20);
+  CHECK(party.net.now() - start < 5'000'000);
+  CHECK(party.host_driver->state() == SessionState::running);  // it held no seat
+  CHECK(party.host_driver->lostSeats() == 0);
+  party.runFrames(dropped_at + 300);
+  CHECK(party.host_driver->stats().stalled_peers == 1);  // the players keep acknowledging
+  CHECK(party.host_driver->state() == SessionState::running);
+}

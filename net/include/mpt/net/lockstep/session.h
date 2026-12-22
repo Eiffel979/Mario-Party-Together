@@ -113,6 +113,7 @@ struct DriverStats {
   std::uint64_t wait_ticks = 0;     // ticks that stepped nothing because the next frame was missing
   std::uint64_t catchup_ticks = 0;  // ticks that stepped two frames
   std::uint64_t stepped = 0;
+  std::uint64_t stalled_peers = 0;  // host: peers dropped for withholding acks (#156 A3)
   double waitShare() const { return ticks == 0 ? 0.0 : static_cast<double>(wait_ticks) / static_cast<double>(ticks); }
 };
 
@@ -179,6 +180,7 @@ class HostDriver {
   void tryResume();
   // Drops a peer (Leave, timeout or a protocol break) and pauses everyone (§3.6).
   void losePeer(PeerId peer, std::optional<CloseReason> close);
+  void dropStalledPeers();
   void end(EndReason reason);
   std::optional<PeerId> peerOf(ConnectionId id) const;
 
