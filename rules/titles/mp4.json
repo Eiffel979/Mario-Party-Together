@@ -74,7 +74,7 @@
     },
     "per_seat_starting_stars": {
       "status": "supported",
-      "hook": "each player's stars at party start (P2-12); needs ResolvedRuleset v1 (ADR 0016)"
+      "hook": "each seat's stars at party start, from starting_stars_per_seat (P2-12)"
     },
     "per_seat_starting_coins": {
       "status": "unsupported",

@@ -109,14 +109,123 @@ TEST_CASE("an option the title cannot honour is an error, never ignored") {
   }
 }
 
-TEST_CASE("options ResolvedRuleset v0 cannot carry are contract errors even when the title supports them") {
+TEST_CASE("options ResolvedRuleset v1 cannot carry are contract errors even when the title supports them") {
   Fixture f;
   CHECK(has_code(f.fails(R"(,"stars":{"to_win":3})"), "contract", "/stars/to_win"));
   CHECK(has_code(f.fails(R"(,"bonus_stars":{"enabled":true,"awards":["lucky"]})"), "contract", "/bonus_stars/awards"));
   CHECK(has_code(f.fails(R"(,"items":{"exclude":["mp5.item.x"]})"), "contract", "/items"));
   CHECK(has_code(f.fails(R"(,"spaces":{"exclude":["mp5.space.x"]})"), "contract", "/spaces"));
   CHECK(has_code(f.fails(R"(,"cpu":{"difficulty":"hard"})"), "contract", "/cpu"));
-  CHECK(has_code(f.fails(R"(,"handicaps":{"starting_stars":[0,1,0,1]})"), "contract", "/handicaps/starting_stars"));
+  for (const Diagnostic& d : f.fails(R"(,"stars":{"to_win":3})"))
+    if (d.code == "contract") CHECK(d.message.find("v0") == std::string::npos);
+}
+
+TEST_CASE("unequal per-seat handicaps map onto the per-seat fields") {
+  Fixture f;
+  ResolvedRuleset r = f.ok(R"(,"handicaps":{"starting_stars":[0,1,0,2],"starting_coins":[10,0,500,10]})");
+  REQUIRE(r.starting_stars_per_seat);
+  CHECK(*r.starting_stars_per_seat == PerSeat{0, 1, 0, 2});
+  REQUIRE(r.starting_coins_per_seat);
+  CHECK(*r.starting_coins_per_seat == PerSeat{10, 0, 500, 10});
+  // Never both: the scalar stays unset.
+  CHECK_FALSE(r.starting_stars);
+  CHECK_FALSE(r.starting_coins);
+  // Each seat is checked against the title's range, by seat.
+  CHECK(has_code(f.fails(R"(,"handicaps":{"starting_stars":[0,10,0,1]})"), "out_of_range", "/handicaps/starting_stars/1"));
+  CHECK(has_code(f.fails(R"(,"handicaps":{"starting_coins":[0,0,0,501]})"), "out_of_range", "/handicaps/starting_coins/3"));
+  CHECK(has_code(f.fails(R"(,"stars":{"starting":1},"handicaps":{"starting_stars":[0,1,0,1]})"), "conflict"));
+  // The per-seat capability is needed only when the seats differ.
+  Fixture no_per_seat({"per_seat_starting_stars", "per_seat_starting_coins"});
+  CHECK(has_code(no_per_seat.fails(R"(,"handicaps":{"starting_stars":[0,1,0,1]})"), "unsupported", "/handicaps/starting_stars"));
+  ResolvedRuleset equal = no_per_seat.ok(R"(,"handicaps":{"starting_stars":[3,3,3,3],"starting_coins":[7,7,7,7]})");
+  CHECK(*equal.starting_stars == 3);
+  CHECK(*equal.starting_coins == 7);
+  CHECK_FALSE(equal.starting_stars_per_seat);
+  CHECK_FALSE(equal.starting_coins_per_seat);
+  // Four equal seats need the plain option's capability.
+  Fixture no_plain({"starting_stars"});
+  CHECK(has_code(no_plain.fails(R"(,"handicaps":{"starting_stars":[3,3,3,3]})"), "unsupported", "/handicaps/starting_stars"));
+  CHECK(no_plain.ok(R"(,"handicaps":{"starting_stars":[3,0,3,3]})").starting_stars_per_seat.has_value());
+}
+
+TEST_CASE("per-seat values built in code are checked like a file's") {
+  Fixture f;
+  Ruleset r = parse_ok(ruleset_json());
+  r.handicap_starting_stars = PerSeat{0, 100, 0, 0};
+  ResolveOutcome out = resolve_ruleset(r, f.titles, f.installed, 1);
+  CHECK_FALSE(out.resolution);
+  CHECK(has_code(out.diagnostics, "schema", "/handicaps/starting_stars/1"));
+}
+
+TEST_CASE("title options resolve when the title declares them") {
+  Fixture f;
+  ResolvedRuleset r = f.ok(
+      R"(,"title_options":{"mp5.option.camera":"far.v2","mp5.option.dice":-3,"mp5.option.offset":-999999999999999999,"mp5.option.turbo":false})");
+  REQUIRE(r.title_options.size() == 4);
+  CHECK(r.title_options[0] == TitleOption{"mp5.option.camera", std::string("far.v2")});
+  CHECK(r.title_options[1] == TitleOption{"mp5.option.dice", std::int64_t{-3}});
+  CHECK(r.title_options[2] == TitleOption{"mp5.option.offset", std::int64_t{-999'999'999'999'999'999}});
+  CHECK(r.title_options[3] == TitleOption{"mp5.option.turbo", false});
+  CHECK(f.ok(R"(,"title_options":{"mp5.option.offset":999999999999999999})").title_options.size() == 1);
+  CHECK(f.ok("").title_options.empty());
+}
+
+TEST_CASE("title options the title does not declare, or of the wrong type or range, are errors") {
+  Fixture f;
+  CHECK(has_code(f.fails(R"(,"title_options":{"mp5.option.nitro":true})"), "unsupported", "/title_options/mp5.option.nitro"));
+  CHECK(has_code(f.fails(R"(,"title_options":{"mp5.option.turbo":1})"), "option_type", "/title_options/mp5.option.turbo"));
+  CHECK(has_code(f.fails(R"(,"title_options":{"mp5.option.dice":true})"), "option_type", "/title_options/mp5.option.dice"));
+  CHECK(has_code(f.fails(R"(,"title_options":{"mp5.option.camera":3})"), "option_type", "/title_options/mp5.option.camera"));
+  CHECK(has_code(f.fails(R"(,"title_options":{"mp5.option.dice":4})"), "out_of_range", "/title_options/mp5.option.dice"));
+  CHECK(has_code(f.fails(R"(,"title_options":{"mp5.option.dice":-4})"), "out_of_range", "/title_options/mp5.option.dice"));
+  CHECK(has_code(f.fails(R"(,"title_options":{"mp5.option.camera":"wide"})"), "out_of_range", "/title_options/mp5.option.camera"));
+  // A key of a title the ruleset does not list.
+  CHECK(has_code(f.fails(R"(,"title_options":{"mp6.option.turbo":true})"), "wrong_title", "/title_options/mp6.option.turbo"));
+}
+
+TEST_CASE("a title option of a title that is not installed is left out with a warning") {
+  Fixture f({synthetic_title("mp5"), synthetic_title("mp6")}, {TitleId::mp5});
+  ResolveOutcome out = f.resolve(R"(,"title_options":{"mp5.option.turbo":true,"mp6.option.turbo":true})", R"(["mp5","mp6"])");
+  INFO(dump(out.diagnostics));
+  REQUIRE(out.resolution);
+  check_round_trip(*out.resolution);
+  CHECK(has_code(out.diagnostics, "not_installed", "/title_options/mp6.option.turbo"));
+  REQUIRE(out.resolution->rules.title_options.size() == 1);
+  CHECK(out.resolution->rules.title_options[0].key == "mp5.option.turbo");
+}
+
+TEST_CASE("title options built in code are checked like a file's") {
+  Fixture f;
+  auto refused = [&](std::vector<TitleOption> options, std::string_view path) {
+    INFO(path);
+    Ruleset r = parse_ok(ruleset_json());
+    r.title_options = std::move(options);
+    ResolveOutcome out = resolve_ruleset(r, f.titles, f.installed, 1);
+    CHECK_FALSE(out.resolution);
+    CHECK(has_code(out.diagnostics, "schema", path));
+  };
+  refused({{"mp5.option.turbo", true}, {"mp5.option.dice", std::int64_t{1}}}, "/title_options/mp5.option.dice");
+  refused({{"mp5.option.turbo", true}, {"mp5.option.turbo", true}}, "/title_options/mp5.option.turbo");
+  refused({{"mp5.minigame.alpha", true}}, "/title_options/mp5.minigame.alpha");
+  refused({{"mp5.option.Turbo", true}}, "/title_options/mp5.option.Turbo");
+  refused({{"mp5.option.offset", std::int64_t{1'000'000'000'000'000'000}}}, "/title_options/mp5.option.offset");
+  refused({{"mp5.option.camera", std::string("Far")}}, "/title_options/mp5.option.camera");
+  refused({{"mp5.option.camera", std::string()}}, "/title_options/mp5.option.camera");
+  refused({{"mp5.option.camera", std::string(65, 'a')}}, "/title_options/mp5.option.camera");
+}
+
+TEST_CASE("per-seat values and title options survive the canonical encoding") {
+  Fixture f;
+  ResolveOutcome out = f.resolve(R"(,"handicaps":{"starting_stars":[0,1,0,2],"starting_coins":[9,9,9,9]},
+      "title_options":{"mp5.option.camera":"near","mp5.option.dice":-1,"mp5.option.turbo":true})");
+  INFO(dump(out.diagnostics));
+  REQUIRE(out.resolution);
+  check_round_trip(*out.resolution);
+  std::variant<std::string, Result> bytes = encode_canonical_ruleset(*out.resolution);
+  REQUIRE(std::holds_alternative<std::string>(bytes));
+  CHECK(std::get<std::string>(bytes) ==
+        R"({"format":"mpt.resolved_ruleset","seed":"0000000000000007","starting_coins":9,"starting_stars_per_seat":[0,1,0,2],)"
+        R"("title":"mp5","title_options":{"mp5.option.camera":"near","mp5.option.dice":-1,"mp5.option.turbo":true},"version":1})");
 }
 
 TEST_CASE("equal per-seat handicaps are the plain option") {
