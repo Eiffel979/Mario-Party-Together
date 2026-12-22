@@ -317,7 +317,7 @@ TEST_CASE("corrupt fields fail with a reason") {
   CHECK(contains(decode_error(patched(0, 'X', 1)), "not an .mptr"));
   CHECK(contains(decode_error(patched(4, 2, 4)), "format_version"));
   CHECK(contains(decode_error(patched(8, kCoreContractVersion + 1, 4)), "core contract"));
-  for (const int title : {10, 11, 200}) CHECK(contains(decode_error(patched(12, title, 1)), "unknown title"));
+  for (const unsigned title : {10u, 11u, 200u}) CHECK(contains(decode_error(patched(12, title, 1)), "unknown title"));
   CHECK(contains(decode_error(patched(93, 0, 1)), "does not match its digest"));
   CHECK(contains(decode_error(patched(after_media, 1, 4)), "ruleset"));
   CHECK(contains(decode_error(patched(after_media + 4, 9, 8)), "exceed frame_count"));
