@@ -877,3 +877,30 @@ TEST_CASE("net_sim_fake lan (#156 A2): the host waits at a growing delay until e
                      party.host_driver->trail().begin()));
   }
 }
+
+TEST_CASE("net_sim_fake bad then lan (#156 A7): the playout lag decays once the link calms") {
+  PartyOptions opts;
+  opts.peer_count = 2;
+  Party party(57, "bad", 6, opts);
+  party.runFrames(1800);
+  std::uint64_t built = 0;
+  for (const auto& d : party.peer_drivers) built = std::max(built, d->playoutLag());
+  REQUIRE(built > 0);
+  for (const auto& p : party.peers) party.net.setLinkBoth(party.host->ep, p->ep, *profileByName("lan"));
+  // First the peers catch up on what the bad link held back, then the lag gives back one frame
+  // per kLagDecayTicks.
+  const int limit = 6000 + static_cast<int>((built + 1) * PeerDriver::kLagDecayTicks);
+  CHECK(runUntil(party, limit, [&] {
+    for (const auto& d : party.peer_drivers) {
+      if (d->playoutLag() > 1) return false;
+    }
+    return true;
+  }));
+  for (const auto& d : party.peer_drivers) {
+    CAPTURE(d->playoutLag());
+    CHECK(d->state() == SessionState::running);
+  }
+  party.ticks(1200);  // and it does not climb straight back
+  for (const auto& d : party.peer_drivers) CHECK(d->playoutLag() <= 2);
+  checkInStepFrom(party, 0);
+}

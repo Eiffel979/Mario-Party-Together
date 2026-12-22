@@ -747,6 +747,15 @@ void PeerDriver::tick(std::uint64_t now_us) {
     if (!paused && steps == 0 && core_.nextFrame() < target) {
       stats_.wait_ticks++;
       if (lag_ < kMaxPlayoutLag) ++lag_;  // play out one frame later from now on
+      headroom_ticks_ = 0;
+    } else if (!paused && core_.nextFrame() >= target && core_.next()) {
+      // On time with a frame to spare: the jitter buffer is bigger than this link needs.
+      if (++headroom_ticks_ >= kLagDecayTicks && lag_ > 0) {
+        --lag_;  // the next tick steps one extra frame (catch-up allows 2)
+        headroom_ticks_ = 0;
+      }
+    } else {
+      headroom_ticks_ = 0;  // paused, or behind its own target
     }
     if (steps == kMaxStepsPerTick) stats_.catchup_ticks++;
   }
