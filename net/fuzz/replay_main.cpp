@@ -20,6 +20,8 @@
 #endif
 
 #include "mpt/net/lockstep/messages.h"
+#include "mpt/net/lockstep/transfer.h"
+#include "mpt/net/lockstep/zstd_compressor.h"
 #include "mpt/net/sim/sim_rng.h"
 #include "mpt/net/wire/messages.h"
 #include "mpt/net/wire/packet.h"
@@ -101,6 +103,22 @@ std::vector<Bytes> seeds() {
   std::vector<std::byte> block;
   mpt::net::lockstep::encodeBlock(40, mpt::net::lockstep::kAllSeats, frames, block);
   out.push_back(toU8(block));
+
+  // Recovery transfers: a TransferBegin, a chunk, and zstd frames to mutate (ADR 0014 rule 10).
+  namespace ls = mpt::net::lockstep;
+  mpt::net::lockstep::ZstdCompressor zstd;
+  std::vector<std::byte> raw(3000);
+  for (std::size_t i = 0; i < raw.size(); ++i) raw[i] = static_cast<std::byte>((i / 64) * 5);
+  const auto frame = zstd.compress(raw);
+  out.push_back(toU8(frame));
+  out.push_back(toU8(zstd.compress(std::vector<std::byte>(4096, std::byte{7}))));
+  out.push_back(toU8(zstd.compress({})));
+  ls::TransferBegin begin;
+  begin.transfer_id = 5;
+  begin.raw_size = raw.size();
+  begin.compressed_size = frame.size();
+  out.push_back(toU8(ls::encodeTransferBegin(begin)));
+  out.push_back(toU8(ls::encodeTransferChunk(5, 0, frame)));
   out.push_back({});
 
   // Raw bodies whose first byte picks the handshake fuzz modes (fuzz_wire.cpp): bit 1 a valid
