@@ -6,6 +6,7 @@
 
 #include <cstdlib>
 #include <stdexcept>
+#include <variant>
 
 #include "embedded.h"
 
@@ -147,6 +148,21 @@ Ruleset ruleset_from(const json& j) {
     }
     r.cpu = c;
   }
+  if (j.contains("title_options")) {
+    // A JSON object's items come in key order, so the vector is sorted and unique.
+    for (const auto& [key, value] : j["title_options"].items()) {
+      TitleOption o;
+      o.key = key;
+      if (value.is_boolean()) {
+        o.value = value.get<bool>();
+      } else if (value.is_string()) {
+        o.value = value.get<std::string>();
+      } else {
+        o.value = value.get<std::int64_t>();
+      }
+      r.title_options.push_back(std::move(o));
+    }
+  }
   return r;
 }
 
@@ -165,6 +181,20 @@ json filter_json(const MinigameFilter& f) {
   if (!f.tags.empty()) j["tags"] = f.tags;
   if (!f.ids.empty()) j["ids"] = f.ids;
   return j;
+}
+
+// The exact D-2 bound for a title-option integer. The schema states it too, but its validator
+// compares numbers as doubles, which cannot tell 10^18 from 10^18 - 1.
+bool title_option_json_ok(const json& v) {
+  if (v.is_boolean() || v.is_string()) return true;
+  if (!v.is_number_integer()) return false;
+  if (v.is_number_unsigned()) return v.get<std::uint64_t>() <= static_cast<std::uint64_t>(kMaxTitleOptionInt);
+  const std::int64_t i = v.get<std::int64_t>();
+  return i >= -kMaxTitleOptionInt && i <= kMaxTitleOptionInt;
+}
+
+json title_option_json(const decltype(TitleOption::value)& value) {
+  return std::visit([](const auto& v) { return json(v); }, value);
 }
 
 }  // namespace
@@ -214,6 +244,16 @@ std::string_view ruleset_schema_v1() {
   return text;
 }
 
+bool title_option_value_ok(const decltype(TitleOption::value)& value) {
+  if (const std::int64_t* i = std::get_if<std::int64_t>(&value)) return *i >= -kMaxTitleOptionInt && *i <= kMaxTitleOptionInt;
+  if (const std::string* s = std::get_if<std::string>(&value)) {
+    if (s->empty() || s->size() > kMaxTitleOptionStringChars) return false;
+    for (const char c : *s)
+      if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '.')) return false;
+  }
+  return true;
+}
+
 ParseOutcome parse_ruleset(std::string_view json_text) {
   ParseOutcome out;
   // Ruleset files come from peers and from disk: refuse sizes, depths and string lengths no valid
@@ -253,6 +293,13 @@ ParseOutcome parse_ruleset(std::string_view json_text) {
     for (const char* key : {"name", "description"}) {
       if (doc.contains(key) && has_control_character(doc[key].get<std::string>()))
         out.diagnostics.push_back({Severity::error, "text", std::string("/") + key, "must not contain control characters"});
+    }
+    if (doc.contains("title_options")) {
+      for (const auto& [key, value] : doc["title_options"].items()) {
+        if (!title_option_json_ok(value))
+          out.diagnostics.push_back({Severity::error, "schema", "/title_options/" + key,
+                                     "must be true, false, an integer of at most 18 digits or a [a-z0-9_.] string"});
+      }
     }
     if (has_errors(out.diagnostics)) return out;
     out.ruleset = ruleset_from(doc);
@@ -314,6 +361,11 @@ std::string to_json(const Ruleset& r) {
       d = std::string(to_string(r.cpu->difficulty[0]));
     }
     j["cpu"] = {{"difficulty", d}};
+  }
+  if (!r.title_options.empty()) {
+    json o = json::object();
+    for (const TitleOption& option : r.title_options) o[option.key] = title_option_json(option.value);
+    j["title_options"] = o;
   }
   return j.dump();
 }

@@ -42,15 +42,19 @@ for showing a ruleset to peers in the lobby before it is resolved.
   (for example a board pool made only of that title's boards) it is an error.
 - **Cannot honour:** an option whose capability row says `unsupported` is an `unsupported` error that
   quotes the row's reason. An option outside the title's range is `out_of_range`.
-- **No field yet:** an option that `ResolvedRuleset` v0 has no field for is a `contract` error even when
-  the title could do it. ADR 0016 (draft) proposes the v1 fields.
+- **No field yet:** an option that `ResolvedRuleset` v1 has no field for is a `contract` error even when
+  the title could do it. ADR 0016 ruling E-2 defers those fields (`stars.to_win`, `bonus_stars.awards`,
+  `items`, `spaces`, `cpu`) to Phase 3.
+- **One meaning, one encoding:** four equal `handicaps` values are the plain option (`starting_stars`,
+  `starting_coins`); unequal values go to the per-seat field. The resolver never sets both (ADR 0016
+  ruling E-1), and setting both the plain option and the handicap in a file is a `conflict` error.
 - **Several titles:** more than one installed title is a `cross_title` error until the Party Director
   can run cross-title parties (Phase 5). That is the capability flag for mixed pools.
 
 Diagnostic codes: `json`, `schema`, `text`, `not_installed` (warning), `no_title`, `no_title_rules`,
 `cross_title`, `unsupported`, `contract`, `out_of_range`, `unknown_content`, `wrong_title`,
 `not_eligible`, `not_excludable`, `unknown_tag`, `no_such_type` (warning: an excluded type the title
-does not have), `pool`, `board`, `conflict`. Each carries a JSON
+does not have), `pool`, `board`, `conflict`, `option_type` (a title option of the wrong type). Each carries a JSON
 pointer into the ruleset file.
 
 ## Options and the hooks they need (the hook contract)
@@ -59,24 +63,48 @@ The capability key is the row name in `titles/<id>.json` (`kRuleOptions` in `tit
 title file must have a row for every key. A runtime owner who implements a hook flips the row to
 `supported` with a one-line description of the hook, and adds the `readParty` check that confirms it.
 
-| Ruleset file | Capability key | `ResolvedRuleset` v0 field | What the adapter must do | MP4 |
+| Ruleset file | Capability key | `ResolvedRuleset` v1 field | What the adapter must do | MP4 |
 |---|---|---|---|---|
 | `boards` (`pool`, `selection`) | `board` | `board` | Start the party on that board, skipping or overriding the game's board choice. `readParty().board` reports it. | supported (P2-12) |
 | `length.turns` | `turn_count` | `turn_count` | Set the party's turn count before the first turn. `readParty().max_turns` reports it. | supported (P2-12), 10-50 in steps of 5 |
 | `length.rounds` | `rounds` | `turn_count` (in the title's unit) | As `turn_count`, for titles that count rounds. | unsupported |
 | `minigame_time_limit_seconds` | `minigame_time_limit` | `minigame_time_limit_frames` | End every minigame at the limit (frames at the title's `frame_rate`) with the title's own time-up result. | unsupported (R2-7) |
 | `coins.starting`, equal `handicaps.starting_coins` | `starting_coins` | `starting_coins` | Every player's coins at party start. | supported (P2-12) |
-| unequal `handicaps.starting_coins` | `per_seat_starting_coins` | none (ADR 0016) | Each seat's coins at party start. | unsupported |
+| unequal `handicaps.starting_coins` | `per_seat_starting_coins` | `starting_coins_per_seat` | Each seat's coins at party start, seat 0 first. | unsupported |
 | `stars.cost` | `star_cost` | `star_cost` | The price of a star on every board. | supported (P2-12) |
 | `stars.starting`, equal `handicaps.starting_stars` | `starting_stars` | `starting_stars` | Every player's stars at party start. | supported (P2-12) |
-| unequal `handicaps.starting_stars` | `per_seat_starting_stars` | none (ADR 0016) | Each seat's stars at party start (the game's own handicap). | supported by the game; needs v1 |
-| `stars.to_win` | `stars_to_win` | none (ADR 0016) | End the party when a player reaches the count. | unsupported |
+| unequal `handicaps.starting_stars` | `per_seat_starting_stars` | `starting_stars_per_seat` | Each seat's stars at party start, seat 0 first (the game's own handicap). | supported (P2-12) |
+| `stars.to_win` | `stars_to_win` | none (Phase 3, ADR 0016 E-2) | End the party when a player reaches the count. | unsupported |
 | `bonus_stars.enabled` | `bonus_stars` | `bonus_stars` | Turn the end-of-party bonus stars on or off. | supported (P2-12) |
-| `bonus_stars.awards` (a subset) | `bonus_star_awards` | none (ADR 0016) | Give only the named bonus stars. All of them is the plain switch. | unsupported |
+| `bonus_stars.awards` (a subset) | `bonus_star_awards` | none (Phase 3, ADR 0016 E-2) | Give only the named bonus stars. All of them is the plain switch. | unsupported |
 | `minigames` (`include`, `exclude`) | `minigame_pool` | `minigame_pool` | Draw minigames only from the pool, for every draw the board makes. An empty pool means the title's own. | supported (P2-12) |
-| `items.exclude` | `items` | none (ADR 0016) | Never offer or give the listed items. | unsupported |
-| `spaces.exclude` | `spaces` | none (ADR 0016) | Replace the listed space kinds. | unsupported |
-| `cpu.difficulty` | `cpu_difficulty` | none (ADR 0016) | Each CPU seat's level. | unsupported (out of Phase 2) |
+| `items.exclude` | `items` | none (Phase 3, ADR 0016 E-2) | Never offer or give the listed items. | unsupported |
+| `spaces.exclude` | `spaces` | none (Phase 3, ADR 0016 E-2) | Replace the listed space kinds. | unsupported |
+| `cpu.difficulty` | `cpu_difficulty` | none (Phase 3, ADR 0016 E-2) | Each CPU seat's level. | unsupported (out of Phase 2) |
+| `title_options` | the title's `options` list | `title_options` | Apply each key as its `hook` says; fail `applyRuleset` on a key it does not know. | declares none |
+
+## Title options
+
+`title_options` (ADR 0016 option 2) holds options only one title has, by key: `{"mp4.option.x": true}`.
+A key is `<title>.option.<snake_name>`, at most 128 characters, of a title in `titles` (ruling E-3).
+A value is `true`/`false`, an integer of at most 18 digits (negatives included), or a string of
+`[a-z0-9_.]`, 1 to 64 characters (ruling D-2). The schema checks the shape; `parse_ruleset` checks the
+integer bound exactly, because the schema validator compares numbers as doubles.
+
+A title declares its options in `titles/<id>.json`; the declaration is the capability:
+
+```json
+"options": [
+  {"key": "mp5.option.turbo", "type": "bool", "hook": "what the adapter does"},
+  {"key": "mp5.option.dice", "type": "int", "min": -3, "max": 3, "hook": "..."},
+  {"key": "mp5.option.camera", "type": "string", "values": ["near", "far"], "hook": "..."}
+]
+```
+
+A key the title does not declare is `unsupported`, a value of another type is `option_type`, and a
+value outside `min`/`max` or `values` is `out_of_range`. A key of a title that is not installed is
+dropped with a `not_installed` warning. The resolved `title_options` are sorted by key. No title
+declares an option yet; MP4's candidates (for example a Bowser's Gnarly Party unlock) wait for P2-12.
 
 MP4's frame rate, turn range, defaults, value limits, required pool types, non-excludable minigames
 and the board unlock flag are listed under `unconfirmed` in `titles/mp4.json` until runtime-gc-wii

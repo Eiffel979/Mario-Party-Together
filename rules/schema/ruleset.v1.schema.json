@@ -152,6 +152,17 @@
         "starting_coins": { "$ref": "#/definitions/per_seat_coins" }
       }
     },
+    "title_options": {
+      "description": "Options only one title has, by key (ADR 0016 option 2). A key is \"<title>.option.<snake_name>\" of a title in titles; rules/titles/<id>.json declares each option's type and range, and an option the title does not declare is an error.",
+      "type": "object",
+      "minProperties": 1,
+      "maxProperties": 64,
+      "propertyNames": {
+        "maxLength": 128,
+        "pattern": "^mp(10|[1-9])\\.option\\.[a-z][a-z0-9]*(_[a-z0-9]+)*$"
+      },
+      "additionalProperties": { "$ref": "#/definitions/title_option_value" }
+    },
     "cpu": {
       "type": "object",
       "additionalProperties": false,
@@ -255,6 +266,14 @@
       "minItems": 4,
       "maxItems": 4,
       "items": { "type": "integer", "minimum": 0, "maximum": 999 }
+    },
+    "title_option_value": {
+      "description": "A boolean; an integer of at most 18 digits, negatives included; or a string of [a-z0-9_.], 1 to 64 characters (ADR 0016 ruling D-2). The validator also checks the integer bound exactly.",
+      "oneOf": [
+        { "type": "boolean" },
+        { "type": "integer", "minimum": -999999999999999999, "maximum": 999999999999999999 },
+        { "type": "string", "pattern": "^[a-z0-9_.]{1,64}$" }
+      ]
     },
     "cpu_level": { "enum": ["easy", "normal", "hard", "very_hard"] }
   }

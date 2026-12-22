@@ -55,6 +55,7 @@ class Resolver {
     items_and_spaces();
     cpu();
     minigames();
+    title_options();
     if (has_errors(d_)) return std::nullopt;
     // Whatever is resolved must encode (ADR 0016 ruling D-1); a failure here is a bug in a title's
     // data or in the resolver, and is refused rather than sent to peers.
@@ -143,6 +144,16 @@ class Resolver {
     };
     seats(r_.handicap_starting_stars, 99, "/handicaps/starting_stars");
     seats(r_.handicap_starting_coins, 999, "/handicaps/starting_coins");
+    for (std::size_t i = 0; i < r_.title_options.size(); ++i) {
+      const TitleOption& o = r_.title_options[i];
+      const std::string path = "/title_options/" + o.key;
+      if (i > 0 && !(r_.title_options[i - 1].key < o.key)) error("schema", path, "keys must be sorted and unique");
+      const std::optional<ContentId> id = ContentId::parse(o.key);
+      if (!id || id->kind() != "option" || o.key.size() > kMaxTitleOptionKeyChars)
+        error("schema", path, "is not a <title>.option.<snake_name> key");
+      if (!title_option_value_ok(o.value))
+        error("schema", path, "must be true, false, an integer of at most 18 digits or a [a-z0-9_.] string");
+    }
   }
 
   bool capable(std::string_view option, const std::string& path) {
@@ -154,7 +165,47 @@ class Resolver {
 
   void contract(std::string_view option, const std::string& path) {
     error("contract", path,
-          std::string(option) + " has no field in ResolvedRuleset v0, so no title can receive it yet (proposed for v1 in ADR 0016)");
+          std::string(option) +
+              " has no field in ResolvedRuleset v1, so no title can receive it yet (deferred to Phase 3, ADR 0016 ruling E-2)");
+  }
+
+  // ADR 0016 option 2: each key must be one the title declares, with a value of its type and range.
+  void title_options() {
+    for (const TitleOption& o : r_.title_options) {
+      const std::string path = "/title_options/" + o.key;
+      if (!content(o.key, path)) continue;
+      const TitleOptionRule* rule = t_->option(o.key);
+      if (rule == nullptr) {
+        error("unsupported", path, name_of(t_->title) + " has no option " + o.key);
+        continue;
+      }
+      switch (rule->kind) {
+        case TitleOptionRule::Kind::boolean:
+          if (!std::holds_alternative<bool>(o.value)) error("option_type", path, o.key + " must be true or false");
+          break;
+        case TitleOptionRule::Kind::integer:
+          if (const std::int64_t* v = std::get_if<std::int64_t>(&o.value)) {
+            if (*v < rule->min || *v > rule->max)
+              error("out_of_range", path,
+                    name_of(t_->title) + " allows " + o.key + " from " + std::to_string(rule->min) + " to " + std::to_string(rule->max));
+          } else {
+            error("option_type", path, o.key + " must be an integer");
+          }
+          break;
+        case TitleOptionRule::Kind::string:
+          if (const std::string* v = std::get_if<std::string>(&o.value)) {
+            if (!contains(rule->values, *v)) {
+              std::string allowed;
+              for (const std::string& a : rule->values) allowed += (allowed.empty() ? "" : ", ") + a;
+              error("out_of_range", path, name_of(t_->title) + " allows " + o.key + " to be one of " + allowed);
+            }
+          } else {
+            error("option_type", path, o.key + " must be a string");
+          }
+          break;
+      }
+      res_.rules.title_options.push_back(o);  // sorted: the ruleset's keys are
+    }
   }
 
   bool pick_title() {
@@ -268,43 +319,55 @@ class Resolver {
         static_cast<std::uint32_t>(*r_.minigame_time_limit_seconds) * static_cast<std::uint32_t>(t_->frame_rate);
   }
 
-  // A per-seat handicap whose four values are equal is the plain option; otherwise it needs the
-  // per-seat capability and a ResolvedRuleset v1 field.
-  std::optional<std::int32_t> merge_per_seat(const std::optional<std::int32_t>& plain, const std::optional<PerSeat>& seats,
-                                             const char* plain_path, const char* seats_path, const char* per_seat_option,
-                                             std::string& path_out) {
-    path_out = plain_path;
-    if (!seats) return plain;
-    if (plain) {
-      error("conflict", seats_path, std::string("set ") + plain_path + " or " + seats_path + ", not both");
-      return std::nullopt;
+  // One option that a ruleset sets either for every player (`plain`) or per seat (`seats`). Four
+  // equal seats are the plain option; unequal seats go to the per-seat field, which needs the
+  // per-seat capability. ResolvedRuleset never holds both (ADR 0016 option 1, ruling E-1).
+  struct SeatedOption {
+    const std::optional<std::int32_t>& plain;
+    const std::optional<PerSeat>& seats;
+    const char* plain_path;
+    const char* seats_path;
+    const char* plain_option;     // capability key of the plain option
+    const char* per_seat_option;  // capability key of the per-seat option
+    IntRange limits;
+    const char* what;
+    std::optional<std::int32_t>& plain_out;
+    std::optional<PerSeat>& seats_out;
+  };
+
+  void seated(const SeatedOption& o) {
+    if (o.seats && o.plain) {
+      error("conflict", o.seats_path, std::string("set ") + o.plain_path + " or " + o.seats_path + ", not both");
+      return;
     }
-    const PerSeat& s = *seats;
-    if (std::all_of(s.begin(), s.end(), [&](std::int32_t v) { return v == s[0]; })) {
-      path_out = seats_path;
-      return s[0];
+    if (o.seats) {
+      const PerSeat& s = *o.seats;
+      if (std::all_of(s.begin(), s.end(), [&](std::int32_t v) { return v == s[0]; })) {
+        if (!capable(o.plain_option, o.seats_path)) return;
+        range(s[0], o.limits, o.what, o.seats_path);
+        o.plain_out = s[0];
+        return;
+      }
+      if (!capable(o.per_seat_option, o.seats_path)) return;
+      for (std::size_t i = 0; i < s.size(); ++i) range(s[i], o.limits, o.what, at(o.seats_path, i));
+      o.seats_out = s;
+      return;
     }
-    if (capable(per_seat_option, seats_path)) contract(per_seat_option, seats_path);
-    return std::nullopt;
+    if (!o.plain || !capable(o.plain_option, o.plain_path)) return;
+    range(*o.plain, o.limits, o.what, o.plain_path);
+    o.plain_out = *o.plain;
   }
 
   void coins() {
-    std::string path;
-    const std::optional<std::int32_t> v = merge_per_seat(r_.starting_coins, r_.handicap_starting_coins, "/coins/starting",
-                                                         "/handicaps/starting_coins", "per_seat_starting_coins", path);
-    if (!v || !capable("starting_coins", path)) return;
-    range(*v, t_->starting_coins, "starting coins", path);
-    res_.rules.starting_coins = *v;
+    seated({r_.starting_coins, r_.handicap_starting_coins, "/coins/starting", "/handicaps/starting_coins", "starting_coins",
+            "per_seat_starting_coins", t_->starting_coins, "starting coins", res_.rules.starting_coins,
+            res_.rules.starting_coins_per_seat});
   }
 
   void stars() {
-    std::string path;
-    const std::optional<std::int32_t> v = merge_per_seat(r_.starting_stars, r_.handicap_starting_stars, "/stars/starting",
-                                                         "/handicaps/starting_stars", "per_seat_starting_stars", path);
-    if (v && capable("starting_stars", path)) {
-      range(*v, t_->starting_stars, "starting stars", path);
-      res_.rules.starting_stars = *v;
-    }
+    seated({r_.starting_stars, r_.handicap_starting_stars, "/stars/starting", "/handicaps/starting_stars", "starting_stars",
+            "per_seat_starting_stars", t_->starting_stars, "starting stars", res_.rules.starting_stars,
+            res_.rules.starting_stars_per_seat});
     if (r_.star_cost && capable("star_cost", "/stars/cost")) {
       range(*r_.star_cost, t_->star_cost, "a star cost", "/stars/cost");
       res_.rules.star_cost = *r_.star_cost;

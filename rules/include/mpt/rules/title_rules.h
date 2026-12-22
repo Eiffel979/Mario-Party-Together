@@ -61,6 +61,18 @@ struct MinigameRule {
   bool excludable = true;  // false: a board event launches it by name, so a pool cannot leave it out
 };
 
+// An option only this title has (ADR 0016 option 2): a ruleset's title_options may set it, and the
+// adapter applies it through `hook`. A key the title does not declare is an error.
+struct TitleOptionRule {
+  enum class Kind { boolean, integer, string };
+  std::string key{};  // "<title>.option.<snake_name>"
+  Kind kind = Kind::boolean;
+  std::int64_t min = 0;              // integer only
+  std::int64_t max = 0;              // integer only
+  std::vector<std::string> values{};  // string only: the values the title accepts
+  std::string hook{};                 // what the adapter does with it
+};
+
 struct TitleRules {
   TitleId title = TitleId::mp1;
   std::int32_t frame_rate = 60;
@@ -82,10 +94,12 @@ struct TitleRules {
   std::map<std::string, Capability, std::less<>> capabilities{};
   std::vector<BoardRule> boards{};
   std::vector<MinigameRule> minigames{};
+  std::vector<TitleOptionRule> options{};  // sorted by key
 
   const Capability& capability(std::string_view option) const;  // option must be in kRuleOptions
   const BoardRule* board(std::string_view id) const;
   const MinigameRule* minigame(std::string_view id) const;
+  const TitleOptionRule* option(std::string_view key) const;
 };
 
 // Strict: unknown keys, missing capability rows and malformed content IDs are errors.
