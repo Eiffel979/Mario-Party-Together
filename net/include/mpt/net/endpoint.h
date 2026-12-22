@@ -18,7 +18,6 @@
 
 #include "mpt/net/address.h"
 #include "mpt/net/handshake.h"
-#include "mpt/net/rate_limit.h"
 #include "mpt/net/reliable.h"
 #include "mpt/net/socket.h"
 
@@ -34,7 +33,7 @@ struct DropCounters {
   std::uint64_t auth_failed = 0;   // did not authenticate (data, or Noise message 1)
   std::uint64_t replayed = 0;      // a sequence number seen before or behind the replay window
   std::uint64_t bad_cookie = 0;    // an hs_init whose cookie did not check (answered with a fresh one)
-  std::uint64_t rate_limited = 0;  // the source is over its failure or hs_init budget: dropped unread
+  std::uint64_t rate_limited = 0;  // a valid-cookie hs_init over its source's budget: no Noise work
 };
 
 // SecureChannel and ReliableLink together, for one peer.
@@ -110,13 +109,10 @@ class Endpoint {
   static constexpr std::uint64_t kPunchIntervalUs = 50'000;   // §4.4
   static constexpr std::uint64_t kPunchTimeoutUs = 10'000'000;
   static constexpr std::size_t kMaxDatagramsPerPoll = 4096;
-  // Failures (auth_failed, malformed handshakes, bad cookies, unknown conn_ids) per source: 32 at
-  // once, then one per 100 ms. A source over it is not read on the paths that cost work: hs_init,
-  // half-open and unknown conn_ids, and established ones from an address other than the
-  // connection's own (§2.4, qa A3). A connection's own address is always read, so a spoofer
-  // cannot cut a peer off by failing in its name.
-  static constexpr std::uint32_t kFailureBurst = 32;
-  static constexpr std::uint64_t kFailureIntervalUs = 100'000;
+  // No per-source failure budget (#159 B1): a source address is not authenticated, so any budget
+  // kept by it can be spent by a spoofer in a player's name. What costs work is bounded otherwise:
+  // Noise work by HandshakeResponder's per-source limit, spent only after the cookie checks; one
+  // AEAD try per data packet for a known conn_id; a map lookup for an unknown one.
 
   explicit Endpoint(IDatagramSocket& socket);
   ~Endpoint();
@@ -170,10 +166,6 @@ class Endpoint {
   };
 
   void onDatagram(const ReceivedDatagram& d, std::uint64_t now_us);
-  // Counts a drop that is the source's fault, against its failure budget.
-  void fail(const NetAddress& from, std::uint64_t& counter, std::uint64_t now_us);
-  // True (and counted as rate_limited) if `from` is out of failure budget: drop unread.
-  bool overFailureBudget(const NetAddress& from, std::uint64_t now_us);
   void onPunch(const wire::ParsedDatagram& p, const NetAddress& from);
   ConnectionId freshConnId() const;
   bool idInUse(std::uint32_t id) const;
@@ -188,7 +180,6 @@ class Endpoint {
   std::vector<Punch> punches_;
   std::vector<EndpointEvent> events_;
   DropCounters drops_;
-  RateLimiter failures_{kFailureBurst, kFailureIntervalUs};
 };
 
 }  // namespace mpt::net
