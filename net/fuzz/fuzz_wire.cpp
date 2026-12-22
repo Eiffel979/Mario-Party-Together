@@ -20,11 +20,13 @@
 #include <optional>
 #include <utility>
 #include <string>
+#include <string_view>
 #include <variant>
 #include <source_location>
 #include <span>
 #include <vector>
 
+#include "mpt/core/ruleset.h"
 #include "mpt/net/endpoint.h"
 #include "mpt/net/handshake.h"
 #include "mpt/net/lobby/messages.h"
@@ -548,7 +550,7 @@ void fuzzLobby(std::span<const std::byte> in) {
       }
     }
   }
-  if (const auto r = lb::decodeRulesetOffer(in)) require(r->size() <= lb::kMaxCanonicalRulesetBytes);
+  if (const auto r = lb::decodeRulesetOffer(in)) require(r->size() <= mpt::kMaxCanonicalRulesetBytes);
   (void)roundTrip<lb::SetReady>(in, lb::decodeSetReady, lb::encodeSetReady);
   (void)roundTrip<std::uint8_t>(in, lb::decodeClaimSeats, lb::encodeClaimSeats);
   (void)roundTrip<lb::KickReason>(in, lb::decodeKicked, lb::encodeKicked);
@@ -559,6 +561,25 @@ void fuzzLobby(std::span<const std::byte> in) {
 }
 
 }  // namespace
+
+// The peer's ruleset decoder (core's decode_canonical_ruleset; a peer decodes the host's bytes and
+// never resolves them, ADR 0015 §3.2 step 5) on untrusted bytes: whatever it accepts is within the
+// cap and re-encodes to exactly the same bytes, so one ruleset has one accepted encoding and one
+// hash (ADR 0016 ruling D-1).
+void fuzzRuleset(std::span<const std::byte> in) {
+  const std::string_view text(reinterpret_cast<const char*>(in.data()), in.size());
+  const auto decoded = mpt::decode_canonical_ruleset(text);
+  const auto* r = std::get_if<mpt::TitledRuleset>(&decoded);
+  if (r == nullptr) return;
+  require(in.size() <= mpt::kMaxCanonicalRulesetBytes);
+  const auto again = mpt::encode_canonical_ruleset(*r);
+  const auto* bytes = std::get_if<std::string>(&again);
+  require(bytes != nullptr && *bytes == text);
+  // And it decodes the same way again.
+  const auto twice = mpt::decode_canonical_ruleset(*bytes);
+  const auto* r2 = std::get_if<mpt::TitledRuleset>(&twice);
+  require(r2 != nullptr && *r2 == *r);
+}
 
 extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size) {
   g_input = std::span(data, size);
@@ -576,5 +597,6 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
   // A world with a completed handshake costs about eight X25519: a quarter of the inputs.
   if ((u64At(in, 0) & 0xC0) == 0xC0) fuzzEstablished(in);
   fuzzLobby(in);
+  fuzzRuleset(in);
   return 0;
 }

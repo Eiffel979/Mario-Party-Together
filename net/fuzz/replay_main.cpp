@@ -13,12 +13,15 @@
 #include <fstream>
 #include <iterator>
 #include <string>
+#include <variant>
 #include <vector>
 
 #if defined(_WIN32)
 #include <crtdbg.h>
 #endif
 
+#include "mpt/core/content_id.h"
+#include "mpt/core/ruleset.h"
 #include "mpt/net/lobby/messages.h"
 #include "mpt/net/lockstep/messages.h"
 #include "mpt/net/sim/sim_rng.h"
@@ -141,6 +144,35 @@ std::vector<Bytes> seeds() {
   out.push_back(toU8(lb::encodeGo(lb::Go{3, 0})));
   out.push_back(toU8(lb::encodeStartCancelled(3)));
   out.push_back({});
+
+  // Canonical rulesets for the ruleset decoder: one with every field, and the smallest.
+  {
+    mpt::TitledRuleset full;
+    full.title = mpt::TitleId::mp4;
+    full.rules.seed = 0x00000000000000ffull;
+    full.rules.board = *mpt::ContentId::parse("mp4.board.north");
+    full.rules.turn_count = 25;
+    full.rules.star_cost = 30;
+    full.rules.bonus_stars = false;
+    full.rules.minigame_time_limit_frames = 3600;
+    full.rules.minigame_pool = {*mpt::ContentId::parse("mp4.minigame.alpha"),
+                                *mpt::ContentId::parse("mp4.minigame.beta")};
+    full.rules.starting_coins_per_seat = mpt::PerSeat{10, 20, 30, 40};
+    full.rules.starting_stars_per_seat = mpt::PerSeat{0, 1, 0, 2};
+    full.rules.title_options = {{"mp4.option.alpha", std::int64_t{-5}}, {"mp4.option.beta", std::string("slow")},
+                                {"mp4.option.gamma", true}};
+    mpt::TitledRuleset small;
+    small.title = mpt::TitleId::mp1;
+    for (const auto& r : {full, small}) {
+      const auto enc = mpt::encode_canonical_ruleset(r);
+      const auto* text = std::get_if<std::string>(&enc);
+      if (text == nullptr) {
+        std::fprintf(stderr, "seed ruleset does not encode\n");
+        std::exit(2);
+      }
+      out.emplace_back(text->begin(), text->end());
+    }
+  }
 
   // Raw bodies whose first byte picks the handshake fuzz modes (fuzz_wire.cpp): bit 1 a valid
   // cookie, so Noise message 1 is read; bit 2 the right ephemeral echo; bits 4-5 the joiner's
