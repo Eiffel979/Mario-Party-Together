@@ -904,3 +904,30 @@ TEST_CASE("net_sim_fake bad then lan (#156 A7): the playout lag decays once the 
   for (const auto& d : party.peer_drivers) CHECK(d->playoutLag() <= 2);
   checkInStepFrom(party, 0);
 }
+
+TEST_CASE("net_sim_fake lan: connections nobody takes are capped, the oldest closed") {
+  PartyOptions opts;
+  opts.peer_count = 1;
+  Party party(61, "lan", 2, opts);
+  party.runFrames(60);
+  std::vector<std::unique_ptr<Process>> strays;
+  for (int i = 0; i < 12; ++i) {
+    strays.push_back(std::make_unique<Process>(party.net));
+    (void)strays.back()->endpoint.connect(party.host->socket.address(), party.host_public, party.net.now());
+  }
+  std::size_t most = 0;
+  for (int t = 0; t < 300; ++t) {
+    party.tick();
+    for (auto& s : strays) s->endpoint.poll(party.net.now());
+    most = std::max(most, party.host_driver->incomingCount());
+  }
+  CHECK(most == HostDriver::kMaxIncoming);
+  CHECK(party.host_driver->incomingCount() == HostDriver::kMaxIncoming);
+  // The 4 oldest were closed by the host; the session itself runs on.
+  std::size_t open = 0;
+  for (auto& s : strays) open += s->endpoint.connectionCount();
+  CHECK(open == HostDriver::kMaxIncoming);
+  CHECK(party.host_driver->state() == SessionState::running);
+  CHECK(party.host_driver->takeIncoming().size() == HostDriver::kMaxIncoming);
+  CHECK(party.host_driver->incomingCount() == 0);
+}

@@ -148,8 +148,11 @@ class HostDriver {
   // Peers still loading or re-simulating.
   std::size_t syncing() const { return syncing_.size(); }
   // Connections that arrived since the last call (a returning peer's, for rejoin()). The driver
-  // polls the endpoint, so it hands these on instead of dropping them.
+  // polls the endpoint, so it hands these on instead of dropping them. At most kMaxIncoming wait:
+  // past that the oldest is closed, so an app that never calls this cannot grow the list.
+  static constexpr std::size_t kMaxIncoming = 8;
   std::vector<EvConnected> takeIncoming() { return std::exchange(incoming_, {}); }
+  std::size_t incomingCount() const { return incoming_.size(); }
 
   SessionState state() const { return state_; }
   PauseCause pauseCause() const { return pause_cause_; }

@@ -233,10 +233,17 @@ void HostDriver::losePeer(PeerId peer, std::optional<CloseReason> close) {
 
 void HostDriver::handle(const EndpointEvent& e) {
   if (const auto* connected = std::get_if<EvConnected>(&e)) {
-    if (connected->incoming) incoming_.push_back(*connected);
+    if (!connected->incoming) return;
+    if (incoming_.size() >= kMaxIncoming) {
+      endpoint_.close(incoming_.front().id, CloseReason::normal);
+      incoming_.erase(incoming_.begin());
+    }
+    incoming_.push_back(*connected);
     return;
   }
   if (const auto* closed = std::get_if<EvClosed>(&e)) {
+    // A waiting connection that closed is no longer anyone's to take.
+    std::erase_if(incoming_, [&](const EvConnected& c) { return c.id == closed->id; });
     if (const auto peer = peerOf(closed->id)) losePeer(*peer, std::nullopt);
     return;
   }
