@@ -21,7 +21,9 @@ listed there.
 1. `parse_ruleset(text)`: JSON syntax, then the schema, then the checks the schema cannot express
    (control characters in names). Gives a typed `Ruleset`. Input from peers or disk is untrusted: files
    over 64 KiB, nesting deeper than 16 levels and strings over 1024 bytes are refused before anything
-   reads them, and no input throws.
+   reads them, and no input throws. Every string the schema constrains with a `pattern` (IDs, tags,
+   award names, title-option keys and strings) is checked again on the full string, because some
+   regex engines (MSVC's) let `^` and `$` match at a line break. Those errors are `schema` too.
 2. `validate_ruleset(ruleset, builtin_title_rules())`: everything `resolve_ruleset` checks, as if every
    title with rules were installed. The editor and the preset tests use it.
 3. On the host, `resolve_ruleset(ruleset, builtin_title_rules(), installed, seed)`: gives a
@@ -89,7 +91,9 @@ title file must have a row for every key. A runtime owner who implements a hook 
 A key is `<title>.option.<snake_name>`, at most 128 characters, of a title in `titles` (ruling E-3).
 A value is `true`/`false`, an integer of at most 18 digits (negatives included), or a string of
 `[a-z0-9_.]`, 1 to 64 characters (ruling D-2). The schema checks the shape; `parse_ruleset` checks the
-integer bound exactly, because the schema validator compares numbers as doubles.
+integer bound exactly, because the schema validator reads an unsigned value as int64, so one above
+the int64 range wraps (18446744073709551615 becomes -1) and would pass. With duplicate JSON keys the
+last one wins.
 
 A title declares its options in `titles/<id>.json`; the declaration is the capability:
 
