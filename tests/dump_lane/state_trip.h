@@ -7,6 +7,8 @@
 //       --state-refusals it then makes one damaged copy per check of rule 4 (and one the module's
 //       trailer check refuses), loads each into the running game, and requires each to be refused with
 //       the game's hash unchanged; the run then goes on and must still match every later checkpoint.
+//       Each save also prints the module's scrub report (ADR 0014 rule 2) and fails the run if a stack was
+//       unresolved or a live HuPrc process's stack was not among those scrubbed.
 //   --verify-replay R --state-resume FILE
 //       A fresh process: starts the session from R's header, loads FILE, and plays R's inputs from the
 //       state's frame, comparing the state hash at every later checkpoint with R's trail (the run that
@@ -21,6 +23,7 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -33,6 +36,7 @@
 #include "../../runtimes/gc_wii/mp4/host/src/module_loader.h"
 #include "mpt/core/replay.h"
 #include "mpt/core/session.h"
+#include "mpt/mp4/runtime.h"
 #include "mpt/mp4/stack_guard.h"
 #include "mpt/mp4/state_header.h"
 #include "stack_guard.h"
@@ -149,6 +153,43 @@ inline bool refusals(Session& session, const SaveState& s) {
   return ok;
 }
 
+// The module's scrub report (abi.cpp buildState, through the report sink), one per saveState.
+struct ScrubLine {
+  bool seen = false;
+  unsigned long long stacks = 0, whole = 0, fresh = 0, home = 0, unresolved = 0, bytes = 0;
+  unsigned long long title_stacks = 0, processes = 0, with_records = 0;
+};
+
+inline void capture_scrub(void* user, const char* text) {
+  constexpr const char* kPrefix = "mp4: save state scrub: ";
+  if (std::strncmp(text, kPrefix, std::strlen(kPrefix)) != 0) return;
+  auto* line = static_cast<ScrubLine*>(user);
+  ScrubLine l;
+  const auto field = [&](const char* label, unsigned long long& out) {
+    const char* at = std::strstr(text, label);
+    if (at == nullptr) return false;
+    char* end = nullptr;
+    out = std::strtoull(at + std::strlen(label), &end, 10);
+    return end != at + std::strlen(label);
+  };
+  l.seen = field(" stacks ", l.stacks) && field(" whole ", l.whole) && field(" fresh ", l.fresh) &&
+           field(" home ", l.home) && field(" unresolved ", l.unresolved) && field(" bytes ", l.bytes) &&
+           field("title stacks ", l.title_stacks) && field("processes ", l.processes) &&
+           field("with records ", l.with_records);
+  *line = l;
+}
+
+// Rule 2 on the real game: every stack resolved, and every live HuPrc process's stack among those
+// scrubbed (a stack the walk misses is not "unresolved", it is absent: the independent count catches it).
+inline bool check_scrub(const ScrubLine& l) {
+  const bool ok = l.seen && l.unresolved == 0 && l.processes == l.with_records && l.title_stacks == l.processes;
+  std::printf("dump lane: scrub: stacks %llu, whole %llu, fresh %llu, home areas %llu, unresolved %llu, painted %llu "
+              "bytes; title stacks %llu, HuPrc processes %llu (with records %llu): %s\n",
+              l.stacks, l.whole, l.fresh, l.home, l.unresolved, l.bytes, l.title_stacks, l.processes, l.with_records,
+              !l.seen ? "NO REPORT" : ok ? "ok" : "FAIL");
+  return ok;
+}
+
 inline bool checkpoint_due(const Replay& replay, std::uint64_t frame) {
   return replay.header.checkpoint_interval != 0 && frame % replay.header.checkpoint_interval == 0;
 }
@@ -156,6 +197,9 @@ inline bool checkpoint_due(const Replay& replay, std::uint64_t frame) {
 // --state-save-at: verify the replay, saving at the given frames. 0 on PASS.
 inline int save_run(Session& session, const Replay& replay, const Options& o) {
   const std::optional<std::uint64_t> cookie = mp4::loaded_module_cookie();
+  auto* mp4 = dynamic_cast<mp4::Mp4Runtime*>(&session.runtime());
+  ScrubLine scrub;
+  if (mp4 != nullptr) mp4->setReportSink(&capture_scrub, &scrub);
   ReplayReader reader(replay);
   InputFrame in;
   std::size_t next = 0, matched = 0;
@@ -163,7 +207,9 @@ inline int save_run(Session& session, const Replay& replay, const Options& o) {
   while (reader.next(in)) {
     for (std::uint64_t at : o.save_at) {
       if (at != session.frame()) continue;
+      scrub = ScrubLine{};
       const SaveState s = session.runtime().saveState();
+      ok &= check_scrub(scrub);
       const std::filesystem::path path = o.dir / ("mp4-state-" + std::to_string(at) + ".bin");
       const bool written = !s.data.empty() && write_state(path, s);
       std::printf("dump lane: state at frame %llu: raw %zu bytes, zstd -3 %zu bytes, %zu guard words, hash %016llx, %s\n",

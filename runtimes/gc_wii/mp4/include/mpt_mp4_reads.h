@@ -33,6 +33,10 @@ void* mpt_mp4_humem_find_stack(void);
  * and its saved stack pointer (mpt_co_saved_sp: NULL for the running one). Reads only. */
 typedef void (*MptMp4StackFn)(void* user, void* lo, size_t size, void* sp);
 void mpt_mp4_coroutine_stacks(MptMp4StackFn fn, void* user);
+/* An independent count for the scrub's report: the HuPrc processes (process heaps whose Process has a
+ * coroutine, process.c's `thread`), and how many of their coroutine records mpt_co_stack_record accepts.
+ * A stack the walk above misses makes the two counts differ from what it found. Reads only. */
+void mpt_mp4_process_count(size_t* processes, size_t* with_record);
 /* For the perturbation test: GWSystem, a registered global the manifest hashes by name. */
 void* mpt_mp4_registered_global(size_t* size);
 #if defined(MPT_HUMEM_ASAN)

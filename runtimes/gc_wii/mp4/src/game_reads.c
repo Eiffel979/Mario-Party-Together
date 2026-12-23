@@ -366,6 +366,36 @@ static int stack_list(struct mpt_humem_block* block, uint32_t offset, void* ctx)
   return 0;
 }
 
+typedef struct {
+  size_t processes;
+  size_t with_record;
+} ProcessCountCtx;
+
+static int process_count(struct mpt_humem_block* block, uint32_t offset, void* ctx) {
+  ProcessCountCtx* c = (ProcessCountCtx*)ctx;
+  (void)offset;
+  if (!block->flag) return 0;
+  unsigned char* data = block_data(block);
+  const size_t size = block_data_size(block);
+  if (!is_process_heap(data, size)) return 0;
+  const Process* p = (const Process*)block_data((struct mpt_humem_block*)data);
+  if (p->thread == NULL) return 0;
+  ++c->processes;
+  /* The coroutine's record is the block co_create allocated; its HuMem header sits right before it. */
+  const struct mpt_humem_block* rec = (const struct mpt_humem_block*)((const unsigned char*)p->thread - MPT_HUMEM_HEADER);
+  unsigned long long record[3];
+  if (rec->size > (s32)MPT_HUMEM_HEADER && mpt_co_stack_record(p->thread, block_data_size(rec), record)) ++c->with_record;
+  return 0;
+}
+
+void mpt_mp4_process_count(size_t* processes, size_t* with_record) {
+  ProcessCountCtx ctx = {0, 0};
+  for (int heap = 0; heap < HEAP_MAX; ++heap)
+    (void)humem_walk((unsigned char*)HuMemHeapPtrGet((HeapID)heap), HuMemHeapSizeGet((HeapID)heap), process_count, &ctx);
+  *processes = ctx.processes;
+  *with_record = ctx.with_record;
+}
+
 void mpt_mp4_coroutine_stacks(MptMp4StackFn fn, void* user) {
   for (int heap = 0; heap < HEAP_MAX; ++heap) {
     StackListCtx ctx = {fn, user, 0};

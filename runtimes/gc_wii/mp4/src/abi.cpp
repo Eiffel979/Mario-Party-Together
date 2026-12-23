@@ -1243,7 +1243,22 @@ mpt::gc::Sdk::TitleStacks titleStacks() {
 }
 
 std::vector<std::byte> buildState(const MptMp4Game& game) {
-  std::vector<std::byte> state = game.sdk->saveState(titleStacks());
+  const mpt::gc::Sdk::TitleStacks title = titleStacks();
+  std::vector<std::byte> state = game.sdk->saveState(title);
+  // What the scrub did, through the report sink (OSReport's path), for the dump lane to check (ADR 0014
+  // rule 2). A stack it could not resolve is reported, never a reason to fail the save.
+  if (game.report != nullptr) {
+    const mpt::gc::Sdk::ScrubReport& r = game.sdk->lastScrub();
+    std::size_t processes = 0, with_record = 0;
+    mpt_mp4_process_count(&processes, &with_record);
+    char line[256];
+    std::snprintf(line, sizeof line,
+                  "mp4: save state scrub: stacks %zu whole %zu fresh %zu home %zu unresolved %zu bytes %llu, "
+                  "title stacks %zu, processes %zu with records %zu\n",
+                  r.stacks, r.whole, r.fresh, r.home_areas, r.unresolved, static_cast<unsigned long long>(r.bytes),
+                  title.stacks.size(), processes, with_record);
+    game.report(game.report_user, line);
+  }
   const std::size_t start = state.size();
   putString(state, MPT_MP4_BUILD_ID);
   // The arena layout (PR #44): a state only loads into the same layout.
