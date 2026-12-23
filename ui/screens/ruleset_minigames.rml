@@ -6,6 +6,7 @@
 <body class="dense" data-model="ui">
   <h1>Minigames</h1>
   <p class="muted">{{ed_title}}</p>
+  <p class="notice" data-if="rs_notice != ''">{{rs_notice}}</p>
   <p class="row-error" data-if="pool_error != ''">Problem: {{pool_error}}</p>
 
   <p class="row-warning" data-if="pool_note != ''">Note: {{pool_note}}</p>

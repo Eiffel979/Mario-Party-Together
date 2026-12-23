@@ -119,6 +119,19 @@ struct App {
     return std::string(std::istreambuf_iterator<char>(in), {});
   }
 
+  void put(const std::string& name, const std::string& text) const { std::ofstream(rulesets() / name, std::ios::binary) << text; }
+  void window_focus() {
+    SDL_Event e{};
+    e.type = SDL_EVENT_WINDOW_FOCUS_GAINED;
+    send(e);
+  }
+  void drop(const std::string& path) {
+    SDL_Event e{};
+    e.type = SDL_EVENT_DROP_FILE;
+    e.drop.data = path.c_str();
+    send(e);
+  }
+
   void frames(int n = 2) {
     for (int i = 0; i < n; ++i) overlay->update(tick++ * kTickNs);
   }
@@ -710,6 +723,7 @@ TEST_CASE("lists start with a whole row under the heading of its group, down and
   app.confirm();
   REQUIRE(app.title() == "Minigames");
   CHECK(app.shows("Changing the pool replaces the rule"));
+  CHECK(app.shows("Mario Party 4 does not apply custom rules yet."));
   app.shot("18-rule-note");
   walk("Done");
   app.down_to("Every minigame");
@@ -757,7 +771,222 @@ TEST_CASE("a long list of problems can be read with a controller") {
   app.down_to("Computer player level");
 }
 
+TEST_CASE("saving over a file changed outside asks, and the copy is the default") {
+  App app(true, {{"mine.json", file_text("Mine")}});
+  const std::string theirs = file_text("Mine", R"(,"stars":{"cost":30})");
+  app.open_picker();
+  app.open_ruleset("Mine");
+  app.down_to("Edit");
+  app.confirm();
+  app.down_to("Star cost");
+  app.pad(SDL_GAMEPAD_BUTTON_DPAD_RIGHT);
+  app.put("mine.json", theirs);
+  app.window_focus();  // must not make the editor's next save look harmless
+  const auto asked = [&] {
+    REQUIRE(app.title() == "Please confirm");
+    CHECK(app.shows("This ruleset was changed outside the game."));
+    CHECK(app.on("Save as a copy"));
+    CHECK(app.saved("mine.json") == theirs);
+  };
+  app.pad(SDL_GAMEPAD_BUTTON_START);
+  asked();
+  app.check_all_reachable();
+  app.shot("21-changed-outside");
+  app.pad(SDL_GAMEPAD_BUTTON_EAST);  // back means: keep editing
+  REQUIRE(app.title() == "Edit ruleset");
+  CHECK(app.on("21 coins"));
+
+  // From the question on leaving, where "Save" is the second button: the focus starts anew.
+  app.pad(SDL_GAMEPAD_BUTTON_EAST);
+  app.pad(SDL_GAMEPAD_BUTTON_DPAD_DOWN);
+  REQUIRE(app.on("Save"));
+  app.confirm();
+  asked();
+
+  SUBCASE("a copy keeps both") {
+    app.confirm();
+    REQUIRE(app.title() == "Text entry");
+    app.pad(SDL_GAMEPAD_BUTTON_EAST);  // no name after all: nothing is saved, and it asks again
+    REQUIRE(app.title() == "Edit ruleset");
+    app.pad(SDL_GAMEPAD_BUTTON_START);
+    asked();
+    app.confirm();
+    app.key(SDLK_RETURN);
+    REQUIRE(app.title() == "Ruleset");
+    CHECK(app.shows("Star cost: 21 coins"));
+    CHECK(app.saved("mine.json") == theirs);
+    CHECK(app.saved("mine_2.json").find("\"cost\":21") != std::string::npos);
+  }
+  SUBCASE("replace") {
+    app.down_to("Replace it");
+    app.confirm();
+    REQUIRE(app.title() == "Ruleset");
+    CHECK(app.saved("mine.json").find("\"cost\":21") != std::string::npos);
+  }
+  SUBCASE("keep editing") {
+    app.down_to("Keep editing");
+    app.confirm();
+    REQUIRE(app.title() == "Edit ruleset");
+    CHECK(app.saved("mine.json") == theirs);
+    fs::remove(app.rulesets() / "mine.json");  // deleted outside: written again without asking
+    app.pad(SDL_GAMEPAD_BUTTON_START);
+    REQUIRE(app.title() == "Ruleset");
+    CHECK(app.saved("mine.json").find("\"cost\":21") != std::string::npos);
+  }
+}
+
+TEST_CASE("the ruleset screen follows the file when the window gets the focus") {
+  App app(true, {{"mine.json", file_text("Mine")}});
+  app.open_picker();
+  app.open_ruleset("Mine");
+  app.put("mine.json", file_text("Theirs", R"(,"stars":{"cost":30})"));
+  app.window_focus();
+  REQUIRE(app.title() == "Ruleset");
+  CHECK(app.shows("Theirs"));
+  CHECK(app.shows("Star cost: 30 coins"));
+
+  // Changed while a question or a name is on screen: read when the ruleset is back on screen.
+  app.down_to("Rename");
+  app.confirm();
+  app.put("mine.json", file_text("Ours", R"(,"stars":{"cost":31})"));
+  app.window_focus();
+  app.pad(SDL_GAMEPAD_BUTTON_EAST);
+  REQUIRE(app.title() == "Ruleset");
+  CHECK(app.shows("Star cost: 31 coins"));
+
+  fs::remove(app.rulesets() / "mine.json");
+  app.window_focus();
+  REQUIRE(app.title() == "Rulesets");
+  CHECK(app.shows("\"Ours\" is no longer in your rulesets folder."));
+}
+
+TEST_CASE("renaming keeps what was changed outside, and says when the file is gone or broken") {
+  App app(true, {{"mine.json", file_text("Mine")}});
+  app.open_picker();
+  app.open_ruleset("Mine");
+  app.down_to("Rename");
+  app.confirm();
+  app.put("mine.json", file_text("Mine", R"(,"stars":{"cost":30})"));
+  app.type("s");
+  app.key(SDLK_RETURN);
+  REQUIRE(app.title() == "Ruleset");
+  CHECK(app.shows("Star cost: 30 coins"));
+  CHECK(app.saved("mine.json").find("\"cost\":30") != std::string::npos);
+  CHECK(app.saved("mine.json").find("\"name\":\"Mines\"") != std::string::npos);
+
+  app.down_to("Rename");
+  app.confirm();
+  app.type("x");
+  SUBCASE("broken") {
+    app.put("mine.json", "{");
+    app.key(SDLK_RETURN);
+    CHECK(app.shows("can't be read any more"));
+    CHECK(app.saved("mine.json") == "{");
+    app.pad(SDL_GAMEPAD_BUTTON_EAST);
+    REQUIRE(app.title() == "Ruleset");
+    CHECK(app.shows("Can't be read"));
+  }
+  SUBCASE("gone") {
+    fs::remove(app.rulesets() / "mine.json");
+    app.key(SDLK_RETURN);
+    CHECK(app.shows("its file is gone"));
+    CHECK_FALSE(fs::exists(app.rulesets() / "mine.json"));
+    app.pad(SDL_GAMEPAD_BUTTON_EAST);
+    CHECK(app.title() == "Rulesets");
+  }
+}
+
+TEST_CASE("deleting a file changed outside asks again with its name of now") {
+  App app(true, {{"mine.json", file_text("Mine")}});
+  app.open_picker();
+  app.open_ruleset("Mine");
+  app.down_to("Delete");
+  app.confirm();
+  app.down_to("Delete it");
+  app.put("mine.json", file_text("Theirs"));
+  app.confirm();
+  REQUIRE(app.title() == "Please confirm");
+  CHECK(app.shows("\"Theirs\" will be deleted"));
+  CHECK(app.on("Keep it"));  // not on "Delete it", where the focus was
+  REQUIRE(fs::exists(app.rulesets() / "mine.json"));
+  app.down_to("Delete it");
+  app.confirm();
+  CHECK(app.title() == "Rulesets");
+  CHECK_FALSE(fs::exists(app.rulesets() / "mine.json"));
+}
+
+TEST_CASE("names and descriptions are shown without control and direction characters") {
+  App app(true, {{"rlo.json", file_text("Good\xE2\x80\xAE" "live", ",\"description\":\"one\xE2\x80\xA8two\xC2\x85three\"")},
+                 {"blank.json", file_text("\xE2\x80\x8B\xE3\x85\xA4")}});
+  const auto clean = [&] {
+    INFO(app.text());
+    CHECK_FALSE(app.shows("\xE2\x80\xAE"));
+    CHECK_FALSE(app.shows("\xE2\x80\xA8"));
+    CHECK_FALSE(app.shows("\xC2\x85"));
+  };
+  app.open_picker();
+  clean();
+  CHECK(app.shows("Good live"));
+  CHECK(app.shows("one two three"));
+  CHECK(app.shows("blank.json"));  // nothing of its name can be seen
+  app.open_ruleset("Good live");
+  clean();
+  app.down_to("Rename");
+  app.confirm();
+  clean();
+  app.pad(SDL_GAMEPAD_BUTTON_EAST);
+  app.up_to("Edit");
+  app.confirm();
+  clean();
+  CHECK(app.shows("one two three"));
+  app.pad(SDL_GAMEPAD_BUTTON_EAST);
+  app.pad(SDL_GAMEPAD_BUTTON_EAST);
+  app.go(SDL_GAMEPAD_BUTTON_DPAD_UP, "blank.json");
+  app.confirm();
+  CHECK(app.shows("blank.json"));
+  app.down_to("Rename");
+  app.confirm();
+  for (int i = 0; i < 20; ++i) app.key(SDLK_BACKSPACE);
+  app.type("\xE3\x85\xA4\xE2\x80\x8B");
+  app.key(SDLK_RETURN);
+  REQUIRE(app.title() == "Text entry");
+  CHECK(app.shows("Enter a name."));
+}
+
+TEST_CASE("a folder with very many files shows the first 200 and says how many are left out") {
+  std::vector<std::pair<std::string, std::string>> files;
+  for (int i = 1000; i < 1203; ++i) files.emplace_back("f" + std::to_string(i) + ".json", file_text("Set " + std::to_string(i)));
+  App app(true, files);
+  app.open_picker();
+  CHECK(app.shows("Set 1199"));
+  CHECK_FALSE(app.shows("Set 1200"));
+  CHECK(app.shows("3 more are left out."));
+  app.shot("22-many-files");
+}
+
+TEST_CASE("a path that is not valid text is refused, not fatal") {
+  App app;
+  app.open_picker();
+  app.drop((app.user_dir / "bad").string() + "\xED\xA0\x80.json");
+  CHECK(app.title() == "Rulesets");
+  CHECK(app.shows("was not added."));
+}
+
 #ifdef _WIN32
+TEST_CASE("files whose names are not valid Unicode are skipped at start and when the window gets the focus") {
+  App app(true, {{"mine.json", file_text("Mine")}});
+  std::ofstream(app.rulesets() / L"bad\xD800.json", std::ios::binary) << file_text("Bad");
+  std::ofstream(app.rulesets() / L"bad.\xDC00", std::ios::binary) << "x";
+  app.restart();
+  app.open_picker();
+  CHECK(app.shows("Mine"));
+  CHECK_FALSE(app.shows("Bad"));
+  std::ofstream(app.rulesets() / L"\xD801.json", std::ios::binary) << file_text("Bad");
+  app.window_focus();
+  CHECK(app.shows("Mine"));
+  CHECK_FALSE(app.shows("Bad"));
+}
+
 TEST_CASE("a write that fails keeps the old file and says so") {
   App app(true, {{"mine.json", file_text("Mine")}});
   app.open_picker();

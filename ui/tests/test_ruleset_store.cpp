@@ -359,3 +359,99 @@ TEST_CASE("adding a shared file copies it under a free name, and refuses a bad o
   CHECK_FALSE(s.import_file(outside, id).ok());  // gone
   CHECK(f.count() == 1);
 }
+
+TEST_CASE("a file changed outside is not overwritten by a save") {
+  Folder f;
+  f.put("mine.json", file_text("Mine"));
+  RulesetStore s = f.store();
+  rules::Ruleset r = *s.find("file:mine.json")->ruleset;
+  r.star_cost = 20;
+  // The same length and, within its precision, the same time of change: only the bytes tell.
+  f.put("mine.json", file_text("Nine"));
+  CHECK_FALSE(s.save("file:mine.json", r).ok());
+  CHECK(f.get(f.dir / "mine.json") == file_text("Nine"));
+  s.reload();
+  REQUIRE(s.save("file:mine.json", r).ok());
+  REQUIRE(s.save("file:mine.json", r).ok());  // its own write is not a change from outside
+  fs::remove(f.dir / "mine.json");
+  REQUIRE(s.save("file:mine.json", r).ok());  // deleted: written again
+  CHECK(parsed(f.get(f.dir / "mine.json")).star_cost == 20);
+}
+
+TEST_CASE("a rename keeps what the file holds now") {
+  Folder f;
+  f.put("mine.json", file_text("Mine"));
+  RulesetStore s = f.store();
+  f.put("mine.json", file_text("Mine", R"(,"stars":{"cost":30})"));
+  REQUIRE(s.rename("file:mine.json", "Ours").ok());
+  CHECK(parsed(f.get(f.dir / "mine.json")).star_cost == 30);
+  CHECK(s.find("file:mine.json")->ruleset->star_cost == 30);
+  f.put("mine.json", "{");
+  CHECK_FALSE(s.rename("file:mine.json", "Other").ok());
+  CHECK(f.get(f.dir / "mine.json") == "{");
+  REQUIRE(s.find("file:mine.json"));
+  CHECK(s.find("file:mine.json")->state == State::unreadable);  // the list was read again
+  fs::remove(f.dir / "mine.json");
+  f.put("mine.json", file_text("Mine"));
+  s.reload();
+  fs::remove(f.dir / "mine.json");
+  CHECK_FALSE(s.rename("file:mine.json", "Other").ok());
+  CHECK(f.count() == 0);
+  CHECK_FALSE(s.find("file:mine.json"));
+}
+
+TEST_CASE("a file changed outside is not deleted unseen") {
+  Folder f;
+  f.put("mine.json", file_text("Mine"));
+  f.put("bad.json", "{");
+  RulesetStore s = f.store();
+  f.put("mine.json", file_text("Theirs"));
+  CHECK_FALSE(s.remove("file:mine.json").ok());
+  CHECK(fs::exists(f.dir / "mine.json"));
+  s.reload();
+  CHECK(s.remove("file:mine.json").ok());
+  CHECK(s.remove("file:bad.json").ok());
+  CHECK(f.count() == 0);
+}
+
+TEST_CASE("a new ruleset takes no existing file, and its entry replaces a stale one") {
+  Folder f;
+  f.put("mine.json", file_text("Mine"));
+  RulesetStore s = f.store();
+  fs::remove(f.dir / "mine.json");
+  std::string id;
+  REQUIRE(s.create(parsed(file_text("Mine!")), id).ok());  // the same file name
+  CHECK(id == "file:mine.json");
+  CHECK(std::count_if(s.entries().begin(), s.entries().end(), [&](const RulesetEntry& e) { return e.id == id; }) == 1);
+  CHECK(s.find(id)->name() == "Mine!");
+  f.put("cup.json", file_text("Put there meanwhile"));
+  REQUIRE(s.create(parsed(file_text("Cup")), id).ok());
+  CHECK(id == "file:cup_2.json");
+  CHECK(f.get(f.dir / "cup.json") == file_text("Put there meanwhile"));
+}
+
+TEST_CASE("names nobody can see") {
+  Folder f;
+  const std::string blank = "\xE2\x80\x8B\xE2\x80\xAE\xE3\x85\xA4";
+  f.put("blank.json", file_text(blank));
+  RulesetStore s = f.store();
+  CHECK(s.find("file:blank.json")->name() == "blank.json");
+  CHECK_FALSE(s.name_problem(blank).empty());
+  CHECK_FALSE(s.name_problem("Pl\xE2\x80\x8B" "ain").empty());  // looks like the preset "Plain"
+}
+
+#ifdef _WIN32
+TEST_CASE("file names that are not valid Unicode are skipped, and refused from elsewhere") {
+  Folder f;
+  f.put("mine.json", file_text("Mine"));
+  std::ofstream(f.dir / L"bad\xD800.json", std::ios::binary) << file_text("Bad");
+  std::ofstream(f.dir / L"bad.\xD800", std::ios::binary) << "x";
+  RulesetStore s = f.store();
+  CHECK(s.entries().size() == 3);
+  std::string id;
+  const Result added = s.import_file(f.dir / L"bad\xD800.json", id);
+  CHECK_FALSE(added.ok());
+  CHECK(added.error().find("was not added.") != std::string::npos);
+  CHECK(folder_target(f.dir / L"\xD800").empty());
+}
+#endif
