@@ -225,7 +225,7 @@ There is no GBA link, no microphone, no keyboard and no Wii hardware. Input is t
   - **The alias check's test (qa's #77 follow-up).** The check is now a pure function (`aramAliasCheck`, `mp4/src/aram_checks.cpp`) that `step()` calls after every step and turns into `MPT_MP4_STEP_FAULTED` on any message. `mp4_aram_checks` (standalone, so public CI runs it) feeds it synthetic block lists: valid lists pass, and a block below `HU_AMEM_BASE` or straddling it, overlapping or out-of-order blocks, a block past ARAM's end, an `ARAlloc` top above the floor and a broken block count each give "ARAM alias check: …".
 - **msm's PC block header (fixed in M4-15, Party Board patch 0035).** On a 64-bit host `MSMBLOCK` is 48 bytes, but `msmMemAlloc` sized and placed blocks for the console's 32-byte header, so each block used 16 bytes more than msm reserved and a heap filled close to its end would have run past it into the next HuMem block (ADR 0008, "Gate status after the implementation", finding 1). Patch 0035 pads `MSMBLOCK` to 64 bytes on PC, so the user area keeps the console's 32-byte alignment; a static assertion pins `sizeof(MSMBLOCK)` to 64 on every 64-bit host (it holds on Windows and in the Linux CI job); and `msmMemAlloc` sizes, places and zeroes blocks with `sizeof(MSMBLOCK)`. A request larger than the heap, or a block whose end would pass the heap's end, returns `NULL`. `mp4_msm_heap` (synthetic, guard bytes on both sides of a 64 KiB heap) fills the heap to exactly full (256 blocks of 192 bytes), checks that the next allocation fails and that no guard byte changed, then fills it again with mixed sizes; against `msmmem.c` without the patch it fails 9 checks (264 blocks fit, user areas misaligned, blocks outside the heap, guard bytes written). **Peak use over the full party** (a local-only build that reported each new high-water mark of msm's heap, never committed; Windows, default board, the gate's autopilot): seed 1 reaches 17,295,072 of the heap's 20,706,304 bytes (83.5 %), seed 2 18,029,600 (87.1 %). On neither did `msmMemAlloc`'s search for a free block come back empty. That is the only `NULL` the build reported: it did not count the two returns the patch adds (a request larger than the heap, a block whose end would pass the heap's end), so the runs say nothing about those. The patch moves state hashes (§20, "Results with the M4-15 fix"). **Party Board patch 0037** (qa's #82 review) closes two 32-bit squeezes next to it: `msmSndMalloc`, MusyX's allocation hook, refuses a `size_t` request above `UINT32_MAX` instead of wrapping it, and `msmMemInit` aligns the heap's start and computes its size in `uintptr_t` instead of through `(s32)` casts of the pointer. Neither changes a value MP4 reaches; the M1 trails are unchanged (§20).
 - **Save states into a fresh process (E5)** need: the arena reserved at a fixed virtual address; HuPrc coroutine stacks inside the arena; and the game module loaded at a fixed base (ADR 0008 §11. Windows: fixed image base, no dynamic base. Linux: no fixed-address `dlopen`, so either a non-PIE module mapped at its fixed address by our own loader, or relocation on load); and the stack guard value the state was saved under (below). Without a fixed base, every function pointer saved in the arena (process entry points, object callbacks, overlay hooks) is wrong in a new process. **Flagged as a risk to E5.**
-- **Equal addresses are not enough: the stack guard value** (ADR 0008, "Stack guard values in save states"; `docs/phases/phase-1.md`, ruling M4-I). The module is built with `/GS`. A game function that is suspended at the save has the guard value in its frame, which lies in the arena and so in the state. On Windows that value comes from the module's `__security_cookie`, made anew every time the module is loaded; on Linux the stack protector's canary is made once per process. A state loaded under another value fails fast (0xC0000409 on Windows) when that function returns, although nothing overran. Seen with `--party-resume` (§21 "M4-03"). Fresh-process save states are a Phase 2 item, with the ADR that closes ADR 0008 §10's exception. Phase 1 has one check, M4-16: the in-process E5 round trip, saved at a frame with a suspended guarded function. It failed while the module reloaded between runtimes, and passes with the module kept loaded for the process (next bullet).
+- **Equal addresses are not enough: the stack guard value** (ADR 0008, "Stack guard values in save states"; `docs/phases/phase-1.md`, ruling M4-I). The module is built with `/GS`. A game function that is suspended at the save has the guard value in its frame, which lies in the arena and so in the state. On Windows that value comes from the module's `__security_cookie`, made anew every time the module is loaded; on Linux the stack protector's canary is made once per process. A state loaded under another value fails fast (0xC0000409 on Windows) when that function returns, although nothing overran. Seen with `--party-resume` (§21 "M4-03"). Fresh-process save states are a Phase 2 item, with the ADR that closes ADR 0008 §10's exception. Phase 1 has one check, M4-16: the in-process E5 round trip, saved at a frame with a suspended guarded function. It failed while the module reloaded between runtimes, and passes with the module kept loaded for the process (next bullet). **Since P2-11 (§31, pending architect):** the module's cookie is a constant of its build ID (ADR 0014 rule 1), and states load across processes of one build and platform after rule 4's checks; dead stack is scrubbed in every written state (rule 2, state format 5).
 
 - **Every REL restored at boot (2026-11-26, `mp4-rel-reset-at-boot`).** `boot()` (`src/abi.cpp`) restored the game core's writable data but not the RELs'. A REL's data and bss were restored only when that REL was linked (`mpt_mp4_rel_link`, `src/rel_loader.c`). Every REL's range is hashed and saved whether it is linked or not, so a fresh runtime on the kept module booted with the previous runtime's REL state. That broke ADR 0008 point 3 for any runtime after the first.
   - **Found by** qa-reviewer, from the P1-17 party-events test (§21, "Full-party event test"): a replay verified in the process that had just recorded a whole party differed at frame 60.
@@ -1913,6 +1913,14 @@ What this means for ADR 0014:
 - **A raw state leaks the sender's host layout.** The dead stack carries the sending process's `ucrtbase`, `KERNELBASE` and `ntdll` bases, valid until reboot, plus host heap addresses and guard values under the cookies of other images. Sending a raw state to a peer discloses them, whatever is decided about trust in the receiving direction. Scrubbing every stack below its saved stack pointer at save time (as `co_delete` already does for a freed stack) and zeroing the home area of the switch call would remove all of it. That leaves only the guard words, and with candidate (i) those are build constants.
 - **The audit samples frames; it does not prove anything for all frames.** A switch under a CRT frame that calls back into game code (qsort with a game comparator, for example) would put a CRT guard and return address into a live frame. None was seen. A rule that no SDK call boundary and no `co_switch` runs inside such a callback would make it a guarantee.
 
+### 27.5 Notes after review (qa, recorded with P2-11)
+
+- **No stock control at 60,000.** The stock module's fail-fast control in 27.2 was run at 120,000 only. Nothing shows the stock module failing after a load at 60,000; P2-72's stock control replaces this.
+- **Same boot.** Processes A and B of 27.2 ran in the same boot, one after the other. Within one boot the system DLLs sit at the same bases in every process, so 27.2 shows that the home-area word and the dead stack did no harm across processes, not across a reboot. The two-process diff of 27.4 is the run with a reboot between its processes. P2-72's load across a reboot is the evidence for that case.
+- **Word accounting at 120,000.** The 256 differing words are 248 dead (below a saved stack pointer) and 8 live. The 8 live ones are 7 guard words and 1 home-area word: the 6 guard words the audit found, plus the one that is the cookie XOR a small offset, which the audit's test missed and the diff found.
+- **Audit frames.** "Every 10,000 from 5,000" gives 23 frames, 5,000 to 225,000. The 24th was not written down, and the audit code is not committed, so it can't be recovered. Read 27.4 as 23 frames on that grid plus one more. P2-72's classification test is the reproducible version.
+- **The experiment code** (the audit, the fixed-cookie module, the every-checkpoint switch) is uncommitted and stays so. Section 31 (P2-11) and P2-72 are the committed versions: the fixed cookie, the scrub, the switch check, and the dump lane's `--state-save-at`, `--state-refusals` and `--state-resume`.
+
 ## 28. Phase 2 build changes
 
 ### 28.1 The recipe names the pinned LLVM (P2-21, 2026-12-15)
@@ -1991,3 +1999,80 @@ Three runs stopped with `EXCEPTION_BREAKPOINT` inside the ASan runtime right aft
 - **Final pass** (the module with patches 0058 to 0069; four shards of `--supervise --boot mp4 --e2 --e2-ports 0 --e2-quick`, plus `--party --seed 1 --every 1000`): all 51 rows ran with 0 ASan reports. The seed 1 party: 0 reports, finished at frame 233,769, exit 0, and its save/load round trip reports `hash unchanged` (148,974,577 bytes).
 - **Control FAILs.** The only FAIL rows are the §18 partly-proven controls, not memory findings: m405 L-click, m414 A, m417 L-click, m430 B, m432 B, m437 L-click, m448 L-click and m457 L-click.
 - **R1** (non-ASan, null): `--verify-replay` of the §29 reference replay on this branch's non-ASan module, in a fresh process: 233,820 of 233,820 frames, 3,897 of 3,897 checkpoints, last hash `c8ab2d7b0b11e6f2` (unchanged), Director `finished`, PASS. The eleven patches don't change the course of the reference party or any checkpoint hash, so no reference was re-recorded.
+
+## 31. Save states across processes (P2-11, gate G2b, ADR 0014 rules 1–4 and 10; 2026-12-23, `p2-states`)
+
+Windows, MP4 only. Branch `p2-states` from `ee8862c`. A RelWithDebInfo clang-cl host build with the null GX backend, on the machine of §27. Status: **pending architect.** Linux follows on its own track (ADR 0014 rule 11).
+
+### 31.1 What was built
+
+- **Rule 1, the fixed stack guard.** `src/security_cookie.cpp` defines `__security_cookie` and `__security_cookie_complement`, so vcruntime's `gs_cookie.obj` stays out of the link. The value is `stack_guard_constant(build_id)` (`include/mpt/mp4/stack_guard.h`): the 16 hex digits of `mp4-<16 hex>`, with the top 16 bits cleared as the CRT does, and XORed with `"MPTGSD"` if the result would be 0 or the CRT default. It is header-only `constexpr`, so the module and the host compile the same function. `/GS` stays on.
+  - `Mp4Runtime::boot` reads the loaded module's cookie with a volatile read through its load config directory (`loaded_module_cookie`, `module_loader.cpp`). It refuses with a `Result` if the cookie is missing or differs from the constant of the module's build ID.
+  - `abi.cpp`'s symbol load refuses a module whose cookie lies inside a game data range (§20).
+- **Rule 2, the scrub.** `Sdk::saveState(TitleStacks)` copies the arena and then, in the copy only, paints each arena stack with 0xA5 (libco's paint) below its saved stack pointer. It does the same for the 32-byte home area above the saved switch frame (272 bytes on Win64).
+  - A context nothing has entered yet (its return address is the trampoline) is live only in its saved frame.
+  - Free and exited SDK thread slots are painted whole, canary excepted.
+  - The stacks are the 33 SDK slots (32 threads and the interrupt coroutine; slot 0 is the root context) plus the HuPrc coroutine stacks, which `abi.cpp` finds through HuMem (`mpt_mp4_coroutine_stacks`, `game_reads.c`).
+  - The saved stack pointers come from the SDK slots, from each suspended process's libco record (`mpt_co_saved_sp`, NULL for the running one, whose record is stale), and from libco's caller context while a process runs (`mpt_co_caller_saved_sp`).
+  - A stack with no saved pointer in it, or with more than one, is left alone and counted (`Sdk::lastScrub().unresolved`). The live arena is never written.
+  - **State format 5.** The scrub is part of it, the trailer's fault text is a fixed 512 bytes, and every state of a build has one size.
+- **Rule 3, the switch check** (`sdk/src/switch_check.cpp`). Before the SDK leaves a game stack for the host or the interrupt coroutine, and before every libco `co_switch`, the check walks the frames with `RtlCaptureContext`, `RtlLookupFunctionEntry` and `RtlVirtualUnwind`, return addresses only, down to the context trampoline. A return address outside the image that holds the SDK faults the runtime and names the module and offset.
+  - It is on in Debug builds and with `MPT_GC_SWITCH_CHECK=ON`. The recipe option `MPT_MP4_RECIPE_SWITCH_CHECK` passes that to the module build, and the arguments hash puts it in the build ID. The check is off otherwise.
+  - The CRT is `/MD`, so `ucrtbase.dll` is outside the image and counts as outside. Code that is statically linked into the module would count as inside.
+- **Rule 4, the header and its ordered refusals** (`host/include/mpt/mp4/state_header.h`). `SaveState::data` is a 128-byte header followed by the module's body. The header holds the magic, build ID, platform, format, guard constant, frame, the body's raw size and the body's SHA-256 (`mpt::Sha256` from core).
+  - `Mp4Runtime::loadState` checks fingerprint (magic, build ID, platform), format, guard, raw size and SHA-256 in that order, before the module's own trailer and layout checks. All of those run before any live byte changes.
+  - The `SaveState::format_version` check before the fingerprint is gone: the header's format is checked in rule 4's place.
+- **No `core/` interface changed.** `ITitleRuntime::loadState` already returns a `Result`. The SDK, module ABI and host changes are all in `runtimes/gc_wii/`. The ABI's `struct_size` is unchanged.
+
+### 31.2 Results
+
+The R1 replay (§29) on the format 5 module (build `mp4-18072160ac3f9c13`):
+
+- **R1:** 233,820 of 233,820 frames, 3,897 of 3,897 checkpoints, last hash `c8ab2d7b0b11e6f2`, PASS. No hash moved: the cookie and the scrub touch nothing the state hash reads.
+- **Save run with refusals** (`--state-save-at 60000,92550,120000,200000,230000 DIR --state-refusals`): states were saved before those five frames. At each one, six damaged copies were loaded into the running game:
+  - another build ID;
+  - format 4;
+  - the guard constant with one bit flipped;
+  - one extra byte;
+  - one body byte flipped;
+  - the module trailer's magic changed, with a correct digest.
+
+  All 30 loads were refused by the check named for them, with the state hash, frame and status unchanged. The run went on and matched 3,897 of 3,897 checkpoints, PASS.
+
+  | Saved before frame | Raw bytes | zstd -3 bytes | /GS guard words in the state |
+  |---|---|---|---|
+  | 60,000 | 148,975,217 | 22,321,350 | 3 |
+  | 92,550 | 148,975,217 | 22,316,993 | 5 |
+  | 120,000 | 148,975,217 | 22,682,756 | 6 |
+  | 200,000 | 148,975,217 | 22,493,413 | 6 |
+  | 230,000 | 148,975,217 | 23,083,548 | 8 |
+
+- **Fresh-process resumes** (`--state-resume FILE`, each in its own process after the save run's process had exited, same boot): every one PASS. Each process loaded its state and played R1's inputs from the state's frame to the end. Every later checkpoint equals the uninterrupted run's, through the final `c8ab2d7b0b11e6f2`.
+
+  | Loaded state | Hash after the load | Checkpoints after the load, all equal | Guard words carried |
+  |---|---|---|---|
+  | 60,000 | `27cf2fd18f74a62a` | 2,897 | 3 |
+  | 92,550 | `3e818fdaa92e61ff` | 2,355 | 5 |
+  | 120,000 | `d093b1060f9abb90` | 1,897 | 6 |
+  | 200,000 | `b85a89dc5d3b5177` | 564 | 6 |
+  | 230,000 | `b23c9790e63a9d35` | 64 | 8 |
+
+  Every state carried suspended guarded functions (the guard words, `stack_guard.h`'s test with the fixed cookie), and none failed fast: those frames returned under the same constant. This is the save in one process and load in a fresh one that ADR 0014 asks for. It is in one boot; the load across a reboot is P2-72's.
+- **Switch check party:** the R1 replay on a module built with `MPT_MP4_RECIPE_SWITCH_CHECK=ON` (its own build ID, `mp4-aef504f9fc1c9f2d`): 233,820 of 233,820 frames, 3,897 of 3,897 checkpoints, last hash `c8ab2d7b0b11e6f2`, PASS, with no switch-check fault. Across the whole 20-turn party, no SDK call boundary that leaves a stack and no `co_switch` ran under a frame outside the module. The check does not change the course of the game. That covers ADR 0014 rule 3's one full party. The #111 sweep (§30) ran before the check existed.
+
+### 31.3 Rule 10: the compressed cap
+
+The raw size is fixed per build: 148,975,217 bytes (128-byte header plus the 148,975,089-byte body). zstd level 3 of the five states above, with the scrub: 22.32 to 23.08 MB. The largest, at frame 230,000, is 23,083,548 bytes (22.0 MiB).
+
+OSAlloc's peak (`memory_use`) is reached at boot and stays flat: the heaps are carved at start, 110.82 of 112 MiB. So the frames are the HuMem peaks instead. In the seed 1 gate run (§30), heap 2 peaks at 92,550 and heap 3 near 230,000. The end of the party gave the largest compressed state, as in §27.3.
+
+**Proposal: keep the cap at 32 MiB (33,554,432 bytes).** That is 45 % headroom over the largest measured state. A state over the cap is refused before its body is received. netplay's code already uses this value, so nothing in `net/` changes.
+
+### 31.4 Hooks for P2-72
+
+- `--verify-replay R --state-save-at N[,N...] DIR [--state-refusals]` and `--verify-replay R --state-resume FILE` (`tests/dump_lane/state_trip.h`). The state file is `MPTSTATE`, the frame, the format, then `SaveState::data`.
+- The resume compares every later checkpoint's state hash with R's recorded trail, the run that was never interrupted, and requires every checkpoint through the end of R. The party digest isn't compared after a load: the Director's event log starts there.
+- `Sdk::lastScrub()` reports stacks, whole slots, fresh contexts, home areas, unresolved stacks and painted bytes. `mpt::gc::setSwitchCheck` turns the check on for tests.
+- **Synthetic tests in public CI:**
+  - `gc_sdk_unit` (`test_save_scrub.cpp`): what the scrub paints, the live arena unchanged, a scrubbed state resuming to the same hashes, an unresolved stack, the switch check passing game-only switches and faulting one under `qsort`;
+  - `mp4_module_loader` (`test_state_header.cpp`): every header refusal and its order, the guard constant, and a stub DLL with the fixed cookie read back through its load config next to a stub with the CRT's random cookie.
