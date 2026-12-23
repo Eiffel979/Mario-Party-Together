@@ -275,7 +275,11 @@ std::optional<std::string> runSeed(std::uint64_t seed) {
       }
       if (rnd(400) == 0) {
         const auto& p = w.peers[rnd(n)];
-        w.net.addEndpointOutage(p.proc->ep, w.net.now(), w.net.now() + rnd(3) * kSecond + rnd(900) * 1000);
+        // One draw per statement: C++ leaves the order of two calls in one expression open, so the
+        // seeds would differ between builds (#171).
+        const std::uint64_t seconds = rnd(3);
+        const std::uint64_t ms = rnd(900);
+        w.net.addEndpointOutage(p.proc->ep, w.net.now(), w.net.now() + seconds * kSecond + ms * 1000);
       }
       if (rnd(2500) == 0) {
         const auto& p = w.peers[rnd(n)];
