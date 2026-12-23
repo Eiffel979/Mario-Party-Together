@@ -762,9 +762,52 @@ TEST_CASE("a peer ignores a Go or StartCancelled for an older start and faults o
     REQUIRE(readies.size() == 2);
     CHECK(decodeReady(readies[0].body)->start_id == 1);
     CHECK(decodeReady(readies[1].body)->start_id == 2);
+    RejoinKey key{};
+    key[3] = 3;
+    REQUIRE(rig.host.send(MsgType::rejoin_key, encodeRejoinKey(key)));
     REQUIRE(rig.host.send(MsgType::go, encodeGo(Go{2, 0})));
     rig.run(net, 1 * kSecond);
     CHECK(rig.lobby->phase() == LobbyPhase::started);
+    CHECK(rig.lobby->started()->rejoin_key == key);
+  }
+  SUBCASE("a RejoinKey outside a start, or a second one, is malformed (#168)") {
+    for (const bool in_lobby : {true, false}) {
+      CAPTURE(in_lobby);
+      Rig rig(net, keys);
+      rig.run(net, 1 * kSecond);
+      REQUIRE(rig.host.send(MsgType::welcome, encodeWelcome(1)));
+      REQUIRE(rig.host.send(MsgType::ruleset_offer, offer));
+      if (!in_lobby) {
+        REQUIRE(rig.host.send(MsgType::start_session, session(1)));
+        REQUIRE(rig.host.send(MsgType::rejoin_key, encodeRejoinKey(RejoinKey{})));
+      }
+      REQUIRE(rig.host.send(MsgType::rejoin_key, encodeRejoinKey(RejoinKey{})));
+      rig.run(net, 1 * kSecond);
+      CHECK(rig.lobby->closeReason() == CloseReason::malformed);
+    }
+  }
+  SUBCASE("a Go before the peer's RejoinKey is malformed (#168)") {
+    Rig rig(net, keys);
+    rig.run(net, 1 * kSecond);
+    REQUIRE(rig.host.send(MsgType::welcome, encodeWelcome(1)));
+    REQUIRE(rig.host.send(MsgType::ruleset_offer, offer));
+    REQUIRE(rig.host.send(MsgType::start_session, session(1)));
+    REQUIRE(rig.host.send(MsgType::go, encodeGo(Go{1, 0})));
+    rig.run(net, 1 * kSecond);
+    CHECK(rig.lobby->closeReason() == CloseReason::malformed);
+  }
+  SUBCASE("a cancel drops the start's RejoinKey (#168)") {
+    Rig rig(net, keys);
+    rig.run(net, 1 * kSecond);
+    REQUIRE(rig.host.send(MsgType::welcome, encodeWelcome(1)));
+    REQUIRE(rig.host.send(MsgType::ruleset_offer, offer));
+    REQUIRE(rig.host.send(MsgType::start_session, session(1)));
+    REQUIRE(rig.host.send(MsgType::rejoin_key, encodeRejoinKey(RejoinKey{})));
+    REQUIRE(rig.host.send(MsgType::start_cancelled, encodeStartCancelled(1)));
+    REQUIRE(rig.host.send(MsgType::start_session, session(2)));
+    REQUIRE(rig.host.send(MsgType::go, encodeGo(Go{2, 0})));
+    rig.run(net, 1 * kSecond);
+    CHECK(rig.lobby->closeReason() == CloseReason::malformed);
   }
   SUBCASE("an id never issued closes the connection") {
     Rig rig(net, keys);

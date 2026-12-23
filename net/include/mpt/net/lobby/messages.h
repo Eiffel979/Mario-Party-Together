@@ -52,6 +52,7 @@ enum class MsgType : std::uint16_t {
   set_ready = 0x010A,
   claim_seats = 0x010B,
   start_cancelled = 0x010C,
+  rejoin_key = 0x010D,  // host -> peer, just before Go: the key that proves a returning player (#168)
   kicked = 0x0501,
 };
 
@@ -73,6 +74,15 @@ inline constexpr std::size_t kMaxLobbyPeers = kMaxPlayers;  // every lobby peer 
 using PeerId = std::uint16_t;  // 0 is the host
 using Sha256 = std::array<std::uint8_t, 32>;
 using PeerTag = std::array<std::uint8_t, 16>;  // BLAKE2b-128(local_secret, host static key), R15-12
+// 32 random bytes the host gives each peer for one session (P2-34 amendment item 17).
+using RejoinKey = std::array<std::uint8_t, 32>;
+
+// A returning player's claim in its Hello: the peer it was, and that peer's RejoinKey.
+struct HelloRejoin {
+  PeerId peer = 0;  // 1-65535
+  RejoinKey key{};
+  friend bool operator==(const HelloRejoin&, const HelloRejoin&) = default;
+};
 
 enum class Role : std::uint8_t { player = 0, spectator = 1 };
 
@@ -91,6 +101,8 @@ struct Hello {
   // 1-64 bytes of UTF-8, which the app normalises to NFC before it gets here. Sent only inside the
   // encrypted channel; never logged or echoed.
   std::optional<std::string> room_password;
+  // Flag rejoin = 4: written after the password. Only the session gate reads it (item 17).
+  std::optional<HelloRejoin> rejoin;
 };
 std::vector<std::byte> encodeHello(const Hello& h);
 std::optional<Hello> decodeHello(std::span<const std::byte> body);
@@ -128,6 +140,9 @@ struct Refuse {
 };
 std::vector<std::byte> encodeRefuse(const Refuse& r);
 std::optional<Refuse> decodeRefuse(std::span<const std::byte> body);
+
+std::vector<std::byte> encodeRejoinKey(const RejoinKey& key);
+std::optional<RejoinKey> decodeRejoinKey(std::span<const std::byte> body);  // exactly 32 bytes
 
 std::vector<std::byte> encodeWelcome(PeerId peer_id);
 std::optional<PeerId> decodeWelcome(std::span<const std::byte> body);  // 1-65535

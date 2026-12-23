@@ -68,8 +68,39 @@ TEST_CASE("lobby messages round-trip and reject anything else") {
   CHECK_FALSE(decodeHello(std::span(body).first(body.size() - 1)));
   const std::size_t flags_at = 2 + 2 + 1 + h.app_version.size() + 4 + 1 + h.platform.size() + 1 + 32 + 32;
   auto flagged = body;
-  flagged[flags_at] = std::byte{0x06};
+  flagged[flags_at] = std::byte{0x0A};  // password and an unknown flag
   CHECK_FALSE(decodeHello(flagged));
+
+  // A returning player's claim (#168): after the password, peer then key; peer 0 is the host.
+  Hello j = helloFor(identity());
+  j.room_password = std::string("pw");
+  j.rejoin = HelloRejoin{513, {}};
+  j.rejoin->key[0] = 1;
+  j.rejoin->key[31] = 0xFE;
+  const auto jb = encodeHello(j);
+  REQUIRE(jb.size() == encodeHello(helloFor(identity())).size() + 1 + 2 + 2 + 32);
+  const auto jback = decodeHello(jb);
+  REQUIRE(jback);
+  CHECK(jback->rejoin == j.rejoin);
+  CHECK(jback->room_password == j.room_password);
+  CHECK_FALSE(decodeHello(std::span(jb).first(jb.size() - 1)));
+  j.rejoin->peer = 0;
+  CHECK_FALSE(decodeHello(encodeHello(j)));
+  j.room_password.reset();
+  j.rejoin->peer = 1;
+  const auto jn = decodeHello(encodeHello(j));
+  REQUIRE(jn);
+  CHECK(jn->rejoin == j.rejoin);
+  CHECK_FALSE(jn->room_password);
+
+  RejoinKey key{};
+  key[7] = 7;
+  CHECK(decodeRejoinKey(encodeRejoinKey(key)) == key);
+  auto kb = encodeRejoinKey(key);
+  CHECK(kb.size() == 32);
+  kb.push_back(std::byte{0});
+  CHECK_FALSE(decodeRejoinKey(kb));
+  CHECK_FALSE(decodeRejoinKey(std::span(kb).first(31)));
 
   // Invalid UTF-8 in the password, an app version outside its alphabet, an unknown title.
   Hello bad = helloFor(identity());

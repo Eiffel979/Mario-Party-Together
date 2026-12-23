@@ -144,6 +144,7 @@ bool allZero(const Sha256& h) {
 namespace {
 constexpr std::uint8_t kHelloFlagUnpinned = 1;
 constexpr std::uint8_t kHelloFlagPassword = 2;
+constexpr std::uint8_t kHelloFlagRejoin = 4;
 }  // namespace
 
 std::vector<std::byte> encodeHello(const Hello& h) {
@@ -157,10 +158,15 @@ std::vector<std::byte> encodeHello(const Hello& h) {
   w.u8(static_cast<std::uint8_t>(h.title));
   writeArray(w, h.dump_sha256);
   writeArray(w, h.build_id);
-  w.u8(static_cast<std::uint8_t>((h.unpinned ? kHelloFlagUnpinned : 0) | (h.room_password ? kHelloFlagPassword : 0)));
+  w.u8(static_cast<std::uint8_t>((h.unpinned ? kHelloFlagUnpinned : 0) | (h.room_password ? kHelloFlagPassword : 0) |
+                                  (h.rejoin ? kHelloFlagRejoin : 0)));
   w.u8(static_cast<std::uint8_t>(h.role));
   writeArray(w, h.peer_tag);
   if (h.room_password) writeStr8(w, *h.room_password);
+  if (h.rejoin) {
+    w.u16(h.rejoin->peer);
+    writeArray(w, h.rejoin->key);
+  }
   return finished(std::move(out), w);
 }
 
@@ -186,7 +192,7 @@ std::optional<Hello> decodeHello(std::span<const std::byte> body) {
         if (app->empty() || !allOf(*app, appVersionChar)) return std::nullopt;
         if (platform->empty() || !allOf(*platform, platformChar)) return std::nullopt;
         if (title > static_cast<std::uint8_t>(TitleId::mp10)) return std::nullopt;
-        if ((flags & ~(kHelloFlagUnpinned | kHelloFlagPassword)) != 0) return std::nullopt;
+        if ((flags & ~(kHelloFlagUnpinned | kHelloFlagPassword | kHelloFlagRejoin)) != 0) return std::nullopt;
         if (role > static_cast<std::uint8_t>(Role::spectator)) return std::nullopt;
         h.app_version = std::move(*app);
         h.platform = std::move(*platform);
@@ -197,6 +203,13 @@ std::optional<Hello> decodeHello(std::span<const std::byte> body) {
           auto pw = readStr8(r, kMaxPassword);
           if (!pw || pw->empty() || !validUtf8(*pw)) return std::nullopt;
           h.room_password = std::move(*pw);
+        }
+        if (flags & kHelloFlagRejoin) {
+          HelloRejoin j;
+          j.peer = r.u16();
+          j.key = readArray<32>(r);
+          if (!r.ok() || j.peer == 0) return std::nullopt;  // 0 is the host
+          h.rejoin = j;
         }
         return h;
       },
@@ -246,6 +259,19 @@ std::optional<Refuse> decodeRefuse(std::span<const std::byte> body) {
         return f;
       },
       encodeRefuse);
+}
+
+std::vector<std::byte> encodeRejoinKey(const RejoinKey& key) {
+  std::vector<std::byte> out;
+  ByteWriter w(out, key.size());
+  writeArray(w, key);
+  return out;
+}
+
+std::optional<RejoinKey> decodeRejoinKey(std::span<const std::byte> body) {
+  if (body.size() != 32) return std::nullopt;
+  ByteReader r(body);
+  return readArray<32>(r);
 }
 
 std::vector<std::byte> encodeWelcome(PeerId peer_id) {

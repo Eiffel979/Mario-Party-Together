@@ -46,6 +46,9 @@ struct StartedSession {
   std::uint8_t input_delay = 0;
   std::vector<std::byte> ruleset;  // canonical bytes (ADR 0016)
   std::optional<std::vector<std::byte>> save_media;  // the image, or nullopt for blank media
+  // Peer side: the key the host gave this peer for the session. A returning player puts it in its
+  // Hello's rejoin field (amendment item 17). Keep it secret; it is not written anywhere by net/.
+  std::optional<RejoinKey> rejoin_key;
 };
 
 // Converts the wire seat table; nullopt unless it is valid.
@@ -118,12 +121,13 @@ class HostLobby {
 
   // After Go, what SessionGate takes over: connections still waiting for Hello (and since when),
   // connections still closing after a refusal (and their deadline), the bans, and each peer's
-  // peer_tag. The lobby is not ticked after this.
+  // RejoinKey (amendment item 17), which the lobby no longer keeps. The lobby is not ticked after
+  // this.
   struct Handoff {
     std::vector<std::pair<ConnectionId, std::uint64_t>> awaiting;
     std::map<ConnectionId, std::uint64_t> closing;
     std::vector<std::pair<PeerTag, NetAddress>> bans;
-    std::map<lockstep::PeerId, PeerTag> tags;
+    std::map<lockstep::PeerId, RejoinKey> keys;
   };
   Handoff handOff();
 
@@ -175,6 +179,7 @@ class HostLobby {
   std::map<PeerId, Member> members_;
   std::map<ConnectionId, PeerId> by_conn_;
   std::map<ConnectionId, PeerTag> tags_;
+  std::map<lockstep::PeerId, RejoinKey> keys_;  // drawn at Go, moved out by handOff()
   std::uint32_t next_peer_id_ = 1;
   std::vector<std::byte> offer_;
   Sha256 offer_hash_{};
@@ -255,6 +260,7 @@ class PeerLobby {
   std::optional<StartSession> start_;
   StartId last_start_id_ = 0;  // the highest StartSession id seen
   bool media_wanted_ = false;
+  std::optional<RejoinKey> rejoin_key_;  // this start's, from RejoinKey before Go
   std::optional<std::vector<std::byte>> media_;
   std::optional<StartedSession> started_;
   std::vector<EndpointEvent> leftover_;

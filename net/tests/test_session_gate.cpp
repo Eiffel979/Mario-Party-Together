@@ -103,9 +103,10 @@ struct Raw {
       }
     }
   }
-  void hello(std::uint8_t tag) {
-    REQUIRE(proc.endpoint.sendReliable(conn, static_cast<std::uint16_t>(lb::MsgType::hello), lb::encodeHello(helloFor(tag)),
-                                       true));
+  void hello(std::uint8_t tag, std::optional<lb::HelloRejoin> rejoin = std::nullopt) {
+    auto h = helloFor(tag);
+    h.rejoin = rejoin;
+    REQUIRE(proc.endpoint.sendReliable(conn, static_cast<std::uint16_t>(lb::MsgType::hello), lb::encodeHello(h), true));
   }
   Proc proc;
   ConnectionId conn = 0;
@@ -154,7 +155,7 @@ struct GateRoom {
   }
 
   // Start, then hand over to lockstep and the gate.
-  void go(bool with_identify) {
+  void go() {
     REQUIRE(lobby->start());
     lobbyTicks(120);
     REQUIRE(lobby->started());
@@ -169,21 +170,10 @@ struct GateRoom {
     for (const auto& [peer, conn] : hs.peers) hr.join_kinds[peer] = ls::JoinKind::private_room;
     hd->enableRecovery(hr);
     auto handoff = lobby->handOff();
-    tags = handoff.tags;
     lb::SessionGate::Config gc;
     gc.identity = hostIdentity();
     gc.rejoin_kind = ls::JoinKind::private_room;
-    lb::SessionGate::Identify identify;
-    if (with_identify) {
-      // By peer_tag alone: the test stands in for #168's check here.
-      identify = [this](const lb::Hello& h, ConnectionId) -> std::optional<ls::PeerId> {
-        for (const auto& [peer, tag] : tags) {
-          if (tag == h.peer_tag) return peer;
-        }
-        return std::nullopt;
-      };
-    }
-    gate = std::make_unique<lb::SessionGate>(host.endpoint, *hd, gc, std::move(handoff), identify);
+    gate = std::make_unique<lb::SessionGate>(host.endpoint, *hd, gc, std::move(handoff));
     for (const auto& e : lobby->takeLeftover()) hd->deliver(e);
     for (std::size_t i = 0; i < peers.size(); ++i) {
       const auto& s = *pls[i]->started();
@@ -239,14 +229,17 @@ struct GateRoom {
   std::vector<std::unique_ptr<ls::PeerDriver>> pds;
   ls::StateIdentity identity;
   ls::IdentityCompressor compressor;
-  std::map<ls::PeerId, lb::PeerTag> tags;
+  // Peer i's claim to its own seat, with the key the host gave it.
+  lb::HelloRejoin claim(std::size_t i) const {
+    return lb::HelloRejoin{*pls[i]->self(), *pls[i]->started()->rejoin_key};
+  }
 };
 
 }  // namespace
 
 TEST_CASE("after Go a new joiner is refused with in_session") {
   GateRoom s;
-  s.go(false);
+  s.go();
   s.ticks(60);
   auto p = std::make_unique<Proc>(s.net);
   const ConnectionId c = p->endpoint.connect(s.host.socket.address(), s.keys.public_key, s.net.now());
@@ -264,7 +257,7 @@ TEST_CASE("after Go a new joiner is refused with in_session") {
 
 TEST_CASE("after Go a connection gets 5 s for Hello, and at most 8 wait") {
   GateRoom s;
-  s.go(false);
+  s.go();
   std::vector<Raw*> silent;
   for (int i = 0; i < 10; ++i) silent.push_back(&s.raw());
   REQUIRE(s.until(120, [&] { return std::all_of(silent.begin(), silent.end(), [](Raw* r) { return r->connected; }); }));
@@ -286,7 +279,7 @@ TEST_CASE("a connection the lobby left waiting for Hello is the gate's after Go"
   s.lobbyTicks(30);
   REQUIRE(early.connected);
   REQUIRE(s.lobby->awaitingHello() == 1);
-  s.go(false);
+  s.go();
   CHECK(s.gate->awaitingHello() == 1);
   early.hello(5);
   s.ticks(60);
@@ -296,7 +289,7 @@ TEST_CASE("a connection the lobby left waiting for Hello is the gate's after Go"
 
 TEST_CASE("after Go a joiner's other first message closes it, and a bad Hello is refused as in the lobby") {
   GateRoom s;
-  s.go(false);
+  s.go();
   Raw& rude = s.raw();
   Raw& wrong = s.raw();
   REQUIRE(s.until(120, [&] { return rude.connected && wrong.connected; }));
@@ -314,7 +307,7 @@ TEST_CASE("after Go a joiner's other first message closes it, and a bad Hello is
 
 TEST_CASE("after Go at most 16 refused connections wait to close") {
   GateRoom s;
-  s.go(false);
+  s.go();
   std::size_t most = 0;
   for (int batch = 0; batch < 3; ++batch) {
     std::vector<Raw*> group;
@@ -336,9 +329,9 @@ TEST_CASE("after Go at most 16 refused connections wait to close") {
   CHECK(s.hd->state() == ls::SessionState::running);
 }
 
-TEST_CASE("a returning player the app identifies is passed to rejoin, and play resumes") {
+TEST_CASE("a returning player with its seat's RejoinKey is passed to rejoin, and play resumes") {
   GateRoom s;
-  s.go(true);
+  s.go();
   s.ticks(300);
   // Peer 1 leaves; its seat is lost and the session pauses.
   const auto id1 = static_cast<ls::PeerId>(*s.pls[0]->self());
@@ -346,10 +339,11 @@ TEST_CASE("a returning player the app identifies is passed to rejoin, and play r
   REQUIRE(s.until(120, [&] { return s.hd->state() == ls::SessionState::paused; }));
   const std::uint64_t pause_frame = s.hd->core().nextFrame();
   s.ticks(30);
-  // It comes back as a new process: Hello with its peer_tag, then a rejoining driver.
+  // It comes back as a new process: Hello with its seat's key, then a rejoining driver.
+  const lb::HelloRejoin claim = s.claim(0);
   Raw& back = s.raw();
   REQUIRE(s.until(120, [&] { return back.connected; }));
-  back.hello(1);
+  back.hello(1, claim);
   back.polled = false;  // from here its driver reads the connection
   back.proc.boot(0xFEED);
   auto d = std::make_unique<ls::PeerDriver>(back.proc.endpoint, back.conn, s.seats, id1, s.hd->core().schedule().current(),
@@ -372,16 +366,68 @@ TEST_CASE("a returning player the app identifies is passed to rejoin, and play r
   }
 }
 
-TEST_CASE("a Hello naming a player who is still connected is refused with in_session") {
+TEST_CASE("a Hello with the key of a player who is still connected is refused with in_session") {
   GateRoom s;
-  s.go(true);
+  s.go();
   s.ticks(120);
   Raw& twin = s.raw();
   REQUIRE(s.until(120, [&] { return twin.connected; }));
-  twin.hello(2);  // peer 2's tag, while peer 2 plays on
+  twin.hello(2, s.claim(1));  // peer 2's own key, while peer 2 plays on
   s.ticks(60);
   REQUIRE(twin.refused);
   CHECK(twin.refused->reason == lb::RefuseReason::in_session);
   CHECK(s.gate->rejoined().empty());
   CHECK(s.hd->state() == ls::SessionState::running);
+}
+
+TEST_CASE("each peer gets its own RejoinKey at Go (#168)") {
+  GateRoom s;
+  s.go();
+  REQUIRE(s.pls[0]->started()->rejoin_key);
+  REQUIRE(s.pls[1]->started()->rejoin_key);
+  CHECK(*s.pls[0]->started()->rejoin_key != *s.pls[1]->started()->rejoin_key);
+  CHECK(*s.pls[0]->started()->rejoin_key != lb::RejoinKey{});
+}
+
+TEST_CASE("a returning Hello without the lost seat's key is refused with in_session (#168)") {
+  GateRoom s;
+  s.go();
+  s.ticks(300);
+  const lb::HelloRejoin own = s.claim(0);
+  const lb::HelloRejoin other = s.claim(1);
+  s.pds[0]->leave();
+  REQUIRE(s.until(120, [&] { return s.hd->state() == ls::SessionState::paused; }));
+  s.ticks(30);
+  SUBCASE("no rejoin field, with the player's peer_tag") {
+    Raw& r = s.raw();
+    REQUIRE(s.until(120, [&] { return r.connected; }));
+    r.hello(1);
+    REQUIRE(s.until(120, [&] { return r.refused.has_value(); }));
+    CHECK(r.refused->reason == lb::RefuseReason::in_session);
+  }
+  SUBCASE("the seat's peer with a wrong key") {
+    lb::HelloRejoin wrong = own;
+    wrong.key[31] ^= 1;
+    Raw& r = s.raw();
+    REQUIRE(s.until(120, [&] { return r.connected; }));
+    r.hello(1, wrong);
+    REQUIRE(s.until(120, [&] { return r.refused.has_value(); }));
+    CHECK(r.refused->reason == lb::RefuseReason::in_session);
+  }
+  SUBCASE("the seat's peer with another player's key") {
+    Raw& r = s.raw();
+    REQUIRE(s.until(120, [&] { return r.connected; }));
+    r.hello(1, lb::HelloRejoin{own.peer, other.key});
+    REQUIRE(s.until(120, [&] { return r.refused.has_value(); }));
+    CHECK(r.refused->reason == lb::RefuseReason::in_session);
+  }
+  SUBCASE("a peer id the session never had, with a real key") {
+    Raw& r = s.raw();
+    REQUIRE(s.until(120, [&] { return r.connected; }));
+    r.hello(1, lb::HelloRejoin{static_cast<lb::PeerId>(own.peer + 50), own.key});
+    REQUIRE(s.until(120, [&] { return r.refused.has_value(); }));
+    CHECK(r.refused->reason == lb::RefuseReason::in_session);
+  }
+  CHECK(s.gate->rejoined().empty());
+  CHECK(s.hd->state() == ls::SessionState::paused);
 }

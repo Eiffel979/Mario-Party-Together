@@ -121,6 +121,14 @@ std::vector<Bytes> seeds() {
   hello.unpinned = true;
   hello.room_password = std::string("pa\xC3\xA9ss");
   out.push_back(toU8(lb::encodeHello(hello)));
+  hello.rejoin = lb::HelloRejoin{2, {}};  // a returning player (#168)
+  hello.rejoin->key[0] = 0x5A;
+  out.push_back(toU8(lb::encodeHello(hello)));
+  hello.room_password.reset();
+  out.push_back(toU8(lb::encodeHello(hello)));
+  lb::RejoinKey rk{};
+  rk[31] = 0xC3;
+  out.push_back(toU8(lb::encodeRejoinKey(rk)));
   out.push_back(toU8(lb::encodeRefuse(lb::Refuse{lb::RefuseReason::dump, std::string(64, 'a')})));
   out.push_back(toU8(lb::encodeWelcome(300)));
   lb::LobbyState state;

@@ -325,6 +325,7 @@ void HostLobby::onHello(ConnectionId conn, std::span<const std::byte> body) {
   rules.full = !hasEmptySeat() || next_peer_id_ > 0xFFFF;
   auto refusal = checkHello(*hello, config_.identity, rules);
   if (hello->room_password) wipeString(*hello->room_password);  // never kept or logged
+  if (hello->rejoin) crypto::wipe(hello->rejoin->key.data(), hello->rejoin->key.size());  // before Go: ignored
   if (refusal) return refuseAndClose(conn, *refusal);
 
   const auto id = static_cast<PeerId>(next_peer_id_++);
@@ -429,8 +430,16 @@ void HostLobby::onReady(PeerId peer, const Ready& r) {
   s.input_delay = start_->input_delay;
   s.ruleset = offer_;
   s.save_media = media_;
+  // Each peer's RejoinKey, then Go on the same reliable stream, so a peer has its key at Go.
   const auto go = encodeGo(Go{start_->start_id, 0});
-  for (const auto& [id, member] : s.peers) (void)send(member, MsgType::go, go);
+  for (const auto& [id, member] : s.peers) {
+    RejoinKey& key = keys_[id];
+    crypto::randomBytes(key);
+    auto body = encodeRejoinKey(key);
+    (void)send(member, MsgType::rejoin_key, body);
+    crypto::wipe(body.data(), body.size());
+    (void)send(member, MsgType::go, go);
+  }
   started_ = std::move(s);
   by_conn_.clear();  // lockstep owns the connections from here
   phase_ = LobbyPhase::started;
@@ -542,9 +551,7 @@ HostLobby::Handoff HostLobby::handOff() {
   for (const Awaiting& a : awaiting_) h.awaiting.emplace_back(a.conn, a.since_us);
   h.closing = closing_;
   for (const Ban& b : bans_) h.bans.emplace_back(b.tag, b.source);
-  for (const auto& [peer, m] : members_) {
-    if (const auto it = tags_.find(m.conn); it != tags_.end()) h.tags[static_cast<lockstep::PeerId>(peer)] = it->second;
-  }
+  h.keys = std::exchange(keys_, {});
   awaiting_.clear();
   closing_.clear();
   return h;
@@ -715,16 +722,25 @@ void PeerLobby::onMessage(const DeliveredMessage& m) {
       start_.reset();
       media_.reset();
       media_in_.reset();
+      rejoin_key_.reset();
       media_wanted_ = false;
       phase_ = LobbyPhase::lobby;
+      return;
+    }
+    case MsgType::rejoin_key: {
+      // Once per start, between StartSession and Go (amendment item 17).
+      const auto key = decodeRejoinKey(m.body);
+      if (!key || phase_ != LobbyPhase::starting || rejoin_key_) return malformed();
+      rejoin_key_ = *key;
       return;
     }
     case MsgType::go: {
       const auto g = decodeGo(m.body);
       if (!g || g->start_id > last_start_id_) return malformed();
       if (phase_ != LobbyPhase::starting || g->start_id != start_->start_id) return;  // an earlier attempt
-      // Go only after this peer sent Ready, which needs its media.
+      // Go only after this peer sent Ready, which needs its media, and after its RejoinKey.
       if (media_wanted_ && !media_) return malformed();
+      if (!rejoin_key_) return malformed();
       StartedSession s;
       s.seats = *toSeatTable(start_->seats);
       s.peers[lockstep::kHostPeer] = host_;
@@ -732,6 +748,7 @@ void PeerLobby::onMessage(const DeliveredMessage& m) {
       s.input_delay = start_->input_delay;
       s.ruleset = offer_;
       s.save_media = media_;
+      s.rejoin_key = std::exchange(rejoin_key_, std::nullopt);
       started_ = std::move(s);
       phase_ = LobbyPhase::started;
       return;

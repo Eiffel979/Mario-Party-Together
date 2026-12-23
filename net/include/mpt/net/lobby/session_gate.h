@@ -6,9 +6,10 @@
 // Hello, 8 waiting, and 16 closing.
 //
 // A Hello is checked as the lobby checks it (bans, password, build, then the rest). A joiner that
-// passes is refused with in_session, unless `identify` names it as a returning player. Then the
-// gate offers it to HostDriver::rejoin(), which applies ADR 0014's rules (paused, recovery on,
-// the seat lost, the transfer frame cap). If the driver refuses, the joiner gets in_session.
+// passes is refused with in_session, unless its Hello's rejoin field names a peer of this session
+// and carries that peer's RejoinKey (item 17; compared in constant time). Then the gate offers it
+// to HostDriver::rejoin(), which applies ADR 0014's rules (paused, recovery on, the seat lost, the
+// transfer frame cap). A missing or wrong key, or a refusal by the driver, gets in_session.
 //
 // Use: build the HostDriver from HostLobby::started(), then this gate from HostLobby::handOff(),
 // then hand the lobby's leftover events to HostDriver::deliver. Tick the gate after the driver
@@ -17,7 +18,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <deque>
-#include <functional>
 #include <map>
 #include <optional>
 #include <string>
@@ -47,13 +47,8 @@ class SessionGate {
     // listed publicly.
     lockstep::JoinKind rejoin_kind = lockstep::JoinKind::public_room;
   };
-  // Which seated player a Hello that passed the checks comes from, or nullopt for a newcomer.
-  // The connection is given so the identification can run on it (#168).
-  using Identify = std::function<std::optional<lockstep::PeerId>(const Hello& hello, ConnectionId conn)>;
-
   // Sets itself as the driver's unclaimed sink; both must outlive this gate.
-  SessionGate(Endpoint& endpoint, lockstep::HostDriver& driver, Config config, HostLobby::Handoff handoff,
-              Identify identify = {});
+  SessionGate(Endpoint& endpoint, lockstep::HostDriver& driver, Config config, HostLobby::Handoff handoff);
   ~SessionGate();
   SessionGate(const SessionGate&) = delete;
   SessionGate& operator=(const SessionGate&) = delete;
@@ -76,11 +71,12 @@ class SessionGate {
   void refuseAndClose(ConnectionId conn, Refuse r);
   void finishClosing();
   bool banned(const PeerTag& tag, const NetAddress& from) const;
+  bool keyMatches(const HelloRejoin& claim) const;
 
   Endpoint& endpoint_;
   lockstep::HostDriver& driver_;
   Config config_;
-  Identify identify_;
+  std::map<lockstep::PeerId, RejoinKey> keys_;  // wiped by the destructor
   std::vector<std::pair<PeerTag, NetAddress>> bans_;
   std::deque<Awaiting> awaiting_;
   std::map<ConnectionId, std::uint64_t> closing_;  // connection -> close deadline
