@@ -214,8 +214,10 @@ void HostDriver::tryResume() {
     if (s.kind == SeatKind::human && s.peer != kHostPeer && peers_.count(s.peer) == 0) return;  // a seat is away
   }
   // Every connected peer that did not sync in this pause must hold every Pause sent to it first
-  // (delivery tags, so other reliable traffic does not hold the resume back). A peer that never
-  // acknowledges is lost through its link's timeout.
+  // (delivery tags, so other reliable traffic does not hold the resume back). A dead link ends the
+  // wait through its timeout. A peer that keeps its link alive but never acknowledges the Pause is
+  // not lost: it holds the pause until the host ends the session or the app closes its connection
+  // (#171). A limit on that wait comes with #168.
   for (const auto& [peer, conn] : peers_) {
     if (synced_.count(peer) == 0 && pause_undelivered_.count(peer) != 0) return;
   }
