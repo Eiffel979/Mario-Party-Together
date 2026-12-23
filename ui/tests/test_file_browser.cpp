@@ -70,3 +70,19 @@ TEST_CASE("dump candidates by extension") {
   CHECK_FALSE(FileBrowser::is_dump_candidate("x.txt"));
   CHECK_FALSE(FileBrowser::is_dump_candidate("iso"));
 }
+
+#ifdef _WIN32
+TEST_CASE("names that are not valid Unicode are skipped") {
+  const fs::path root = make_tree();
+  std::ofstream(root / "Games" / L"bad\xD800.iso").put('x');
+  std::ofstream(root / "Games" / L"bad.\xD800").put('x');
+  fs::create_directories(root / "Games" / L"\xDC00");
+  FileBrowser browser([root] { return std::vector<fs::path>{root}; });
+  browser.open(root / "Games");
+  CHECK(browser.entries().size() == 5);
+  CHECK_FALSE(FileBrowser::is_dump_candidate(L"x.\xD800"));
+  CHECK(to_utf8(L"a\xD800z\xD83C\xDFB2") == "a\xEF\xBF\xBDz\xF0\x9F\x8E\xB2");
+  CHECK(from_utf8("a\xED\xA0\x80z\xC3") == fs::path(L"a\xFFFD\xFFFD\xFFFDz\xFFFD"));
+  CHECK(from_utf8("\xC3\xA9.iso") == fs::path(L"\u00E9.iso"));
+}
+#endif

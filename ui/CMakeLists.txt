@@ -17,6 +17,7 @@ add_library(mpt_ui_model
   model/src/launcher_flow.cpp
   model/src/library.cpp
   model/src/nav_repeat.cpp
+  model/src/path_text.cpp
   model/src/ruleset_editor.cpp
   model/src/ruleset_store.cpp
   model/src/ruleset_text.cpp

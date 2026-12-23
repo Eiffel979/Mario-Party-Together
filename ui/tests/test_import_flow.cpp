@@ -211,3 +211,17 @@ TEST_CASE("destroying the flow mid-build stops and joins the worker") {
   }
   CHECK(backend.builds == 1);  // reaching here means the destructor cancelled and joined
 }
+
+#ifdef _WIN32
+TEST_CASE("a dump whose path is not valid Unicode is refused before asset-import sees it") {
+  FakeBackend backend;
+  backend.report = matched();
+  backend.build_dir = fake_build_dir();
+  ImportFlow flow(backend, true);
+  flow.start(L"bad\xD800.iso");
+  flow.poll();
+  REQUIRE(flow.rejection());
+  CHECK(flow.rejection()->message.find("Rename") != std::string::npos);
+  CHECK(backend.builds == 0);
+}
+#endif
