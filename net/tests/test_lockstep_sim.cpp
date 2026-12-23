@@ -1109,6 +1109,41 @@ TEST_CASE("net_sim_fake lan (#167 B1): the host resumes only once every bystande
   checkInStepFrom(party, pause_frame);
 }
 
+TEST_CASE("net_sim_fake lan (#171): a delivered delay change does not stand in for the Pause after it") {
+  PartyOptions opts;
+  opts.recovery = true;
+  Party party(105, "lan", 2, opts);
+  party.runFrames(300);
+  PeerDriver& bystander = *party.peer_drivers[2];
+  // Peer 3's acks reach the host only after 0.5 s, so its acknowledgement of the delay change is
+  // still on its way when the Pause goes out.
+  const SimTime start = party.net.now();
+  party.net.addLinkOutage(party.peers[2]->ep, party.host->ep, start, start + kSecond / 2);
+  REQUIRE(party.host_driver->changeInputDelay(4));
+  REQUIRE(runUntil(party, 30, [&] { return bystander.core().schedule().pending(); }));
+  // From now the host's datagrams to peer 3 are lost for 3 s: it holds the change, not the Pause.
+  party.net.addLinkOutage(party.host->ep, party.peers[2]->ep, party.net.now(), party.net.now() + 3 * kSecond);
+  party.peer_drivers[0]->leave();
+  REQUIRE(runUntil(party, 120, [&] { return party.host_driver->state() == SessionState::paused; }));
+  const std::uint64_t pause_frame = party.host_driver->core().nextFrame();
+  REQUIRE(party.rejoin(0, JoinKind::private_room));
+  REQUIRE(runUntil(party, 120, [&] { return party.host_driver->syncing() == 0; }));
+  REQUIRE(runUntil(party, 60, [&] { return party.net.now() >= start + kSecond; }));
+  // The change's tag was delivered (the gate is gone), and the Pause's was not.
+  CHECK_FALSE(party.host_driver->core().delayGate());
+  CHECK_FALSE(party.host_driver->lastResume());
+  REQUIRE(runUntil(party, 600, [&] { return party.host_driver->lastResume().has_value(); }));
+  CHECK(*party.host_driver->lastResume() == pause_frame);
+  REQUIRE(runUntil(party, 3000, [&] {
+    for (const auto& d : party.peer_drivers) {
+      if (d->trail().size() < pause_frame + 600) return false;
+    }
+    return true;
+  }));
+  for (const auto& d : party.peer_drivers) CHECK(d->state() == SessionState::running);
+  checkInStepFrom(party, pause_frame);
+}
+
 TEST_CASE("net_sim_fake lan (#167 B3): a rejoin on a closed connection is refused") {
   PartyOptions opts;
   opts.recovery = true;
