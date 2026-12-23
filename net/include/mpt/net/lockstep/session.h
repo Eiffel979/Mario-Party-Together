@@ -12,6 +12,8 @@
 #include <functional>
 #include <map>
 #include <optional>
+#include <set>
+#include <utility>
 #include <vector>
 
 #include "mpt/core/input.h"
@@ -20,6 +22,7 @@
 #include "mpt/net/endpoint.h"
 #include "mpt/net/lockstep/core.h"
 #include "mpt/net/lockstep/input_sender.h"
+#include "mpt/net/lockstep/transfer.h"
 
 namespace mpt::net::lockstep {
 
@@ -29,6 +32,13 @@ class IStepper {
   // Steps one frame; false if the title halted or faulted (the session then ends).
   virtual bool step(const InputFrame& inputs) = 0;
   virtual std::uint64_t stateHash() = 0;
+  // ADR 0014 rules 7-9: the state at the current frame, and loading one. A stepper that cannot
+  // (the defaults) takes part in no recovery or private rejoin.
+  virtual std::optional<SaveState> saveState() { return std::nullopt; }
+  virtual bool loadState(const SaveState&) { return false; }
+  // The Party Director's digest (ADR 0006 point 5), read at checkpoint frames for the trail a
+  // re-simulating peer checks. 0 without a Director.
+  virtual std::uint64_t partyDigest() { return 0; }
 };
 
 class RuntimeStepper final : public IStepper {
@@ -36,6 +46,8 @@ class RuntimeStepper final : public IStepper {
   explicit RuntimeStepper(ITitleRuntime& runtime) : runtime_(runtime) {}
   bool step(const InputFrame& inputs) override;
   std::uint64_t stateHash() override { return runtime_.stateHash(); }
+  std::optional<SaveState> saveState() override { return runtime_.saveState(); }
+  bool loadState(const SaveState& s) override { return runtime_.loadState(s).ok(); }
 
  private:
   ITitleRuntime& runtime_;
@@ -46,6 +58,10 @@ class SessionStepper final : public IStepper {
   explicit SessionStepper(Session& session) : session_(session) {}
   bool step(const InputFrame& inputs) override { return session_.step(inputs).ok(); }
   std::uint64_t stateHash() override { return session_.runtime().stateHash(); }
+  std::optional<SaveState> saveState() override { return session_.runtime().saveState(); }
+  // Session::loadState resyncs the Director to the state's frame (ADR 0005 rule 5).
+  bool loadState(const SaveState& s) override { return session_.loadState(s).ok(); }
+  std::uint64_t partyDigest() override;
 
  private:
   Session& session_;
@@ -54,8 +70,8 @@ class SessionStepper final : public IStepper {
 // The local pads sampled when this process steps local frame t (only its own seats are used).
 using PadSource = std::function<Pads(std::uint64_t t)>;
 
-// §3.6: running ⇄ paused(reason) ─▶ ended(reason). Nothing resumes a pause before ADR 0014
-// (rejoin, resync), so in Phase 2 a pause ends with the host's End.
+// §3.6: running ⇄ paused(reason) ─▶ ended(reason). A pause resumes after a desync recovery or
+// once every lost peer has rejoined (ADR 0014, enableRecovery); otherwise it ends with End.
 enum class SessionState : std::uint8_t { running, paused, ended };
 enum class PauseCause : std::uint8_t {
   none,
@@ -71,6 +87,28 @@ enum class EndReason : std::uint8_t {
   malformed,    // peer: the host broke the protocol
   halted,       // the title halted or faulted (the host's, when a peer gets End{halted})
   left,         // peer: it left with Leave
+  resim_failed,  // peer: re-simulation missed one of the host's checkpoints (ADR 0014 rule 9)
+};
+
+// ADR 0014 on the host: how each peer joined (rule 6; a peer not listed is public), what a state
+// must match (rule 10), and the compressor. Not owned: they outlive the driver.
+struct HostRecovery {
+  StateIdentity identity;
+  ICompressor* compressor = nullptr;
+  std::map<PeerId, JoinKind> join_kinds;
+  // The latest frame the host offers a transfer for; the smaller of this and kMaxTransferFrame
+  // applies. Past it a rejoin is refused and a desync ends the session (rule 8).
+  std::uint64_t max_transfer_frame = kMaxTransferFrame;
+};
+
+// ADR 0014 on a peer: how it joined this time, and whether it is a returning peer that waits for
+// the host's state (private) or input log and trail (public).
+struct PeerRecovery {
+  StateIdentity identity;
+  ICompressor* compressor = nullptr;
+  JoinKind self = JoinKind::public_room;
+  bool rejoining = false;
+  std::size_t resim_frames_per_tick = 600;  // rule 9: unpaced, but a tick still ends
 };
 
 struct DriverStats {
@@ -78,6 +116,7 @@ struct DriverStats {
   std::uint64_t wait_ticks = 0;     // ticks that stepped nothing because the next frame was missing
   std::uint64_t catchup_ticks = 0;  // ticks that stepped two frames
   std::uint64_t stepped = 0;
+  std::uint64_t stalled_peers = 0;  // host: peers dropped for withholding acks (#156 A3)
   double waitShare() const { return ticks == 0 ? 0.0 : static_cast<double>(wait_ticks) / static_cast<double>(ticks); }
 };
 
@@ -98,6 +137,34 @@ class HostDriver {
   // After End, how long the host keeps sending confirmed frames for peers to reach End.frame.
   static constexpr std::uint64_t kEndLingerUs = 5'000'000;
 
+  // ADR 0014 rule 8: at most two recoveries; the third desync ends the session.
+  static constexpr std::uint32_t kMaxRecoveries = 2;
+  // Bulk chunks go out while the link holds less than this (rule 10's chunked channel).
+  static constexpr std::size_t kBulkQueueBudget = 256 * 1024;
+  // Turns on desync recovery and rejoin. Without it a desync or a lost peer waits for End.
+  void enableRecovery(const HostRecovery& recovery);
+  // Rule 9: a lost peer is back on a new connection, as `kind`. The host sends it the state at its
+  // pause frame (private) or the input log and trail (public). False unless the session is paused,
+  // recovery is on, `peer` holds seats and is not connected, `connection` is open, and the pause
+  // frame is within the transfer frame cap.
+  //
+  // It trusts its caller: nothing here checks that the connection belongs to the player who held
+  // `peer`'s seats. Identifying a returning player is the app's (#168).
+  // The app must start the rejoiner's PeerDriver with core().schedule().current() as its input
+  // delay, the delay in force now, not the one the session started with.
+  bool rejoin(PeerId peer, ConnectionId connection, JoinKind kind);
+  std::uint32_t recoveries() const { return recoveries_; }
+  // The frame of the last Resume.
+  std::optional<std::uint64_t> lastResume() const { return last_resume_; }
+  // Peers still loading or re-simulating.
+  std::size_t syncing() const { return syncing_.size(); }
+  // Connections that arrived since the last call (a returning peer's, for rejoin()). The driver
+  // polls the endpoint, so it hands these on instead of dropping them. At most kMaxIncoming wait:
+  // past that the oldest is closed, so an app that never calls this cannot grow the list.
+  static constexpr std::size_t kMaxIncoming = 8;
+  std::vector<EvConnected> takeIncoming() { return std::exchange(incoming_, {}); }
+  std::size_t incomingCount() const { return incoming_.size(); }
+
   SessionState state() const { return state_; }
   PauseCause pauseCause() const { return pause_cause_; }
   EndReason endReason() const { return end_reason_; }
@@ -113,9 +180,22 @@ class HostDriver {
   void handle(const EndpointEvent& e);
   bool stepOne();
   void broadcastReliable(MsgType type, const std::vector<std::byte>& body);
+  void broadcastReliable(std::uint16_t type, const std::vector<std::byte>& body);
   void loseDesync(const FrameHash& d);
+  // Rule 8: every connected peer private and fewer than kMaxRecoveries so far.
+  bool canRecover() const;
+  void startRecovery();
+  // The frame everyone syncs to (the pause frame) and the host's hash there.
+  void beginSync();
+  void sendTransfer(PeerId peer, OutgoingTransfer t);
+  void pumpTransfers();
+  void onSynced(PeerId peer, const FrameHash& s);
+  // Resume once nobody is syncing and every seat's peer is connected.
+  void tryResume();
+  std::uint64_t maxTransferFrame() const;
   // Drops a peer (Leave, timeout or a protocol break) and pauses everyone (§3.6).
   void losePeer(PeerId peer, std::optional<CloseReason> close);
+  void dropStalledPeers();
   void end(EndReason reason);
   std::optional<PeerId> peerOf(ConnectionId id) const;
 
@@ -133,18 +213,41 @@ class HostDriver {
   std::uint8_t lost_seats_ = 0;
   std::optional<std::uint64_t> ended_at_us_;
   DriverStats stats_;
+  std::map<std::uint64_t, std::uint64_t> party_digests_;  // at checkpoint frames
+  std::uint64_t delay_change_tag_ = 0;  // the delivery tag of the last SetInputDelay
+  // Pause tags have the top bit set, so they never meet a SetInputDelay tag.
+  static constexpr std::uint64_t kPauseTagBit = std::uint64_t{1} << 63;
+  std::uint64_t pause_tag_ = kPauseTagBit;
+  // A peer's last Pause until it holds it (and so every Pause before it): resuming earlier would
+  // let confirmed inputs carry it past a pause frame it has not heard of yet.
+  std::map<PeerId, std::uint64_t> pause_undelivered_;
   std::vector<std::uint64_t> trail_;
+  std::optional<HostRecovery> recovery_;
+  std::uint32_t recoveries_ = 0;
+  std::uint32_t next_transfer_id_ = 1;
+  std::optional<std::uint64_t> sync_frame_;  // set from the first transfer of a pause to Resume
+  std::uint64_t sync_hash_ = 0;
+  struct Sync {
+    std::vector<OutgoingTransfer> out;  // in order
+  };
+  std::map<PeerId, Sync> syncing_;  // peers that have not sent Synced yet
+  std::set<PeerId> synced_;          // peers that loaded or re-simulated during this pause
+  std::vector<EvConnected> incoming_;
+  std::optional<std::uint64_t> last_resume_;
 };
 
 // A peer paces itself behind the host's stream (R15-14 catch-up, O9 waits). Its target is one
 // frame per tick since frame 0 arrived, minus a playout lag. A tick that waits for a missing frame
 // moves the target back one frame (up to kMaxPlayoutLag), so a peer whose start happened to land
 // at the leading edge of arrivals builds a small jitter buffer instead of waiting again and again.
+// The lag decays (#156 A7): after kLagDecayTicks running ticks in a row that each ended with the
+// next frame already confirmed and never waited, the peer plays out one frame earlier.
 // Catch-up (2 frames per tick) only makes up for ticks the peer itself fell behind, as after a
 // stall. Pacing changes when frames are stepped, never their inputs.
 class PeerDriver {
  public:
   static constexpr std::uint64_t kMaxPlayoutLag = 8;
+  static constexpr std::uint64_t kLagDecayTicks = 600;  // 10 s at 60 ticks per second
 
   PeerDriver(Endpoint& endpoint, ConnectionId host, const SeatTable& seats, PeerId self, std::uint8_t input_delay,
              IStepper& stepper, PadSource local_pads);
@@ -155,6 +258,10 @@ class PeerDriver {
   // §3.6: leave cleanly. Sends Leave and goes to ended(left); later ticks close the connection
   // once Leave is acknowledged (or the host closes it first).
   void leave();
+  // ADR 0014. With `rejoining`, the driver starts paused and waits for the host's transfers.
+  void enableRecovery(const PeerRecovery& recovery);
+  // The frame this peer loaded or re-simulated to and now waits to resume from.
+  std::optional<std::uint64_t> awaitingResume() const { return awaiting_resume_; }
 
   SessionState state() const { return state_; }
   PauseCause pauseCause() const { return pause_cause_; }
@@ -167,7 +274,8 @@ class PeerDriver {
   std::optional<CloseReason> hostClose() const { return host_close_; }
   const DriverStats& stats() const { return stats_; }
   const std::vector<std::uint64_t>& trail() const { return trail_; }
-  // The host's checkpoint hashes received so far, by frame.
+  // The host's checkpoint hashes, by frame, from 120 frames before this peer's next frame to
+  // D + 64 + 120 after it (#156 A4).
   const std::map<std::uint64_t, std::uint64_t>& hostCheckpoints() const { return host_checkpoints_; }
   const PeerCore& core() const { return core_; }
   std::uint64_t playoutLag() const { return lag_; }
@@ -183,10 +291,19 @@ class PeerDriver {
   void finishEndIfReached();
   // The largest End.frame this peer accepts: next + D + 64 + 120.
   std::uint64_t maxEndFrame() const;
+  void onTransferBegin(const TransferBegin& h);
+  void onObject(const TransferBegin& h, std::vector<std::byte> raw);
+  // Re-simulation (rule 9): up to resim_frames_per_tick frames of the host's log.
+  void resimulate();
+  // After loading or re-simulating to `frame`: send pads for frames from `frame` on that the
+  // skipped local frames would have sampled, report the hash, and wait for Resume.
+  void synced(std::uint64_t old_next, std::uint64_t frame);
+  void onResume(std::uint64_t frame);
 
   Endpoint& endpoint_;
   ConnectionId host_;
   std::uint64_t lag_ = 0;
+  std::uint64_t headroom_ticks_ = 0;  // running ticks in a row with the next frame already here
   PeerCore core_;
   IStepper& stepper_;
   PadSource local_pads_;
@@ -205,6 +322,12 @@ class PeerDriver {
   DriverStats stats_;
   std::vector<std::uint64_t> trail_;
   std::map<std::uint64_t, std::uint64_t> host_checkpoints_;
+  std::optional<PeerRecovery> recovery_;
+  std::optional<IncomingTransfer> incoming_;
+  std::optional<std::vector<InputFrame>> resim_log_;
+  std::optional<std::map<std::uint64_t, TrailEntry>> resim_trail_;
+  std::uint64_t resim_frame_ = 0;  // the frame both objects are for
+  std::optional<std::uint64_t> awaiting_resume_;
 };
 
 }  // namespace mpt::net::lockstep

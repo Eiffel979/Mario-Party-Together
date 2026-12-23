@@ -18,8 +18,8 @@
 
 namespace mpt::rules::test {
 
-// A made-up title: three boards (one not for parties), eight minigames, every option supported
-// except the ones `unsupported` names.
+// A made-up title: four boards (one not for parties), eight minigames, three title options (one of
+// each type), every option supported except the ones `unsupported` names.
 inline std::string synthetic_title_json(std::string_view title = "mp5", std::string_view unit = "turns",
                                         const std::vector<std::string>& unsupported = {}) {
   std::string caps;
@@ -38,17 +38,23 @@ inline std::string synthetic_title_json(std::string_view title = "mp5", std::str
     "bonus_star_awards":["most_coins","most_wins","lucky"],
     "pool_required_types":["4p","1v3"],
     "capabilities":{)" + caps + R"(},
-    "boards":[{"id":")" + t + R"(.board.north","party":true},{"id":")" + t + R"(.board.south","party":true},
-              {"id":")" + t + R"(.board.east","party":true,"unlock_required":true},{"id":")" + t + R"(.board.practice","party":false}],
+    "boards":[{"id":")" + t + R"(.board.north","name":"North Board","party":true},{"id":")" + t + R"(.board.south","name":"South Board","party":true},
+              {"id":")" + t + R"(.board.east","name":"East Board","party":true,"unlock_required":true},{"id":")" + t + R"(.board.practice","name":"Practice Board","party":false}],
     "minigames":[
-      {"id":")" + t + R"(.minigame.alpha","type":"4p","party_eligible":true,"tags":["quick"]},
-      {"id":")" + t + R"(.minigame.bravo","type":"4p","party_eligible":true,"tags":["mash"]},
-      {"id":")" + t + R"(.minigame.charlie","type":"1v3","party_eligible":true,"tags":[]},
-      {"id":")" + t + R"(.minigame.delta","type":"1v3","party_eligible":true,"tags":["mash","quick"]},
-      {"id":")" + t + R"(.minigame.echo","type":"2v2","party_eligible":true,"tags":[]},
-      {"id":")" + t + R"(.minigame.foxtrot","type":"special","party_eligible":true,"tags":[],"excludable":false},
-      {"id":")" + t + R"(.minigame.golf","type":"special","party_eligible":false,"tags":["solo"]},
-      {"id":")" + t + R"(.minigame.hotel","type":"battle","party_eligible":true,"tags":[]}
+      {"id":")" + t + R"(.minigame.alpha","name":"Alpha Game","type":"4p","party_eligible":true,"tags":["quick"]},
+      {"id":")" + t + R"(.minigame.bravo","name":"Bravo Game","type":"4p","party_eligible":true,"tags":["mash"]},
+      {"id":")" + t + R"(.minigame.charlie","name":"Charlie Game","type":"1v3","party_eligible":true,"tags":[]},
+      {"id":")" + t + R"(.minigame.delta","name":"Delta Game","type":"1v3","party_eligible":true,"tags":["mash","quick"]},
+      {"id":")" + t + R"(.minigame.echo","name":"Echo Game","type":"2v2","party_eligible":true,"tags":[]},
+      {"id":")" + t + R"(.minigame.foxtrot","name":"Foxtrot Game","type":"special","party_eligible":true,"tags":[],"excludable":false},
+      {"id":")" + t + R"(.minigame.golf","name":"Golf Game","type":"special","party_eligible":false,"tags":["solo"]},
+      {"id":")" + t + R"(.minigame.hotel","name":"Hotel Game","type":"battle","party_eligible":true,"tags":[]}
+    ],
+    "options":[
+      {"key":")" + t + R"(.option.turbo","name":"Turbo","type":"bool","hook":"synthetic hook"},
+      {"key":")" + t + R"(.option.offset","name":"Offset","type":"int","min":-999999999999999999,"max":999999999999999999,"hook":"synthetic hook"},
+      {"key":")" + t + R"(.option.dice","name":"Dice","type":"int","min":-3,"max":3,"hook":"synthetic hook"},
+      {"key":")" + t + R"(.option.camera","name":"Camera","type":"string","values":["near","far.v2"],"hook":"synthetic hook"}
     ]})";
 }
 

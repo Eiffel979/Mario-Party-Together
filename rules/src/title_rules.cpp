@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <set>
 #include <stdexcept>
+#include <utility>
 
 #include "embedded.h"
 
@@ -49,6 +50,16 @@ std::string string_of(const json& j, std::string_view where) {
   return j.get<std::string>();
 }
 
+// Text players see: non-empty, at most `max_bytes` bytes, no control characters.
+std::string display_text(const json& j, std::string_view where, std::size_t max_bytes) {
+  std::string s = string_of(j, where);
+  if (s.empty() || s.size() > max_bytes)
+    throw Bad(std::string(where) + " must be 1 to " + std::to_string(max_bytes) + " bytes");
+  for (const char c : s)
+    if (static_cast<unsigned char>(c) < 0x20 || c == 0x7f) throw Bad(std::string(where) + " has a control character");
+  return s;
+}
+
 IntRange range_of(const json& j, std::string_view where) {
   only_keys(j, {"min", "max"}, where);
   IntRange r{int_of(need(j, "min", where), std::string(where) + ".min"), int_of(need(j, "max", where), std::string(where) + ".max")};
@@ -67,7 +78,7 @@ ContentId id_of(const json& j, TitleId title, std::string_view kind, std::string
 
 TitleRules parse(const json& j) {
   only_keys(j, {"format", "version", "title", "frame_rate", "unconfirmed", "length", "defaults", "limits", "bonus_star_awards",
-                "pool_required_types", "capabilities", "boards", "minigames"},
+                "pool_required_types", "capabilities", "boards", "minigames", "options"},
             "title rules");
   if (need(j, "format", "title rules") != "mpt.title_rules") throw Bad("format must be mpt.title_rules");
   if (need(j, "version", "title rules") != 1) throw Bad("version must be 1");
@@ -84,7 +95,7 @@ TitleRules parse(const json& j) {
     t.unconfirmed_owner = string_of(need(u, "owner", "unconfirmed"), "unconfirmed.owner");
     static constexpr std::string_view kKnown[] = {"frame_rate", "length", "defaults", "limits", "bonus_star_awards",
                                                   "pool_required_types", "capabilities", "excludable", "unlock_required",
-                                                  "party_eligible", "type", "tags"};
+                                                  "party_eligible", "type", "tags", "name"};
     for (const json& f : need(u, "fields", "unconfirmed")) {
       const std::string field = string_of(f, "unconfirmed.fields");
       if (std::find(std::begin(kKnown), std::end(kKnown), field) == std::end(kKnown))
@@ -132,20 +143,22 @@ TitleRules parse(const json& j) {
     if (std::find(kRuleOptions.begin(), kRuleOptions.end(), option) == kRuleOptions.end())
       throw Bad("capabilities has an unknown option '" + option + "'");
     const std::string where = "capabilities." + option;
-    only_keys(row, {"status", "hook", "reason"}, where);
+    only_keys(row, {"status", "hook", "reason", "note"}, where);
     const std::string status = string_of(need(row, "status", where), std::string(where) + ".status");
     Capability c;
     if (status == "supported") {
       c.supported = true;
-      if (row.contains("reason")) throw Bad(std::string(where) + " is supported, so it has a hook, not a reason");
+      if (row.contains("reason") || row.contains("note"))
+        throw Bad(std::string(where) + " is supported, so it has a hook, not a reason or a note");
       c.note = string_of(need(row, "hook", where), std::string(where) + ".hook");
+      if (c.note.empty()) throw Bad(std::string(where) + " needs a non-empty hook");
     } else if (status == "unsupported") {
       if (row.contains("hook")) throw Bad(std::string(where) + " is unsupported, so it has a reason, not a hook");
-      c.note = string_of(need(row, "reason", where), std::string(where) + ".reason");
+      c.reason = display_text(need(row, "reason", where), std::string(where) + ".reason", 160);
+      if (row.contains("note")) c.note = string_of(row["note"], std::string(where) + ".note");
     } else {
       throw Bad(std::string(where) + ".status must be supported or unsupported");
     }
-    if (c.note.empty()) throw Bad(std::string(where) + " needs a non-empty hook or reason");
     t.capabilities.emplace(option, std::move(c));
   }
   for (std::string_view option : kRuleOptions) {
@@ -155,16 +168,18 @@ TitleRules parse(const json& j) {
 
   std::set<std::string> seen;
   for (const json& b : need(j, "boards", "title rules")) {
-    only_keys(b, {"id", "party", "unlock_required"}, "board");
+    only_keys(b, {"id", "name", "party", "unlock_required"}, "board");
     BoardRule rule{id_of(need(b, "id", "board"), t.title, "board", "board id")};
+    rule.name = display_text(need(b, "name", rule.id.str()), rule.id.str() + ".name", 64);
     rule.party = bool_of(need(b, "party", "board"), "board.party");
     if (b.contains("unlock_required")) rule.unlock_required = bool_of(b["unlock_required"], "board.unlock_required");
     if (!seen.insert(rule.id.str()).second) throw Bad("board " + rule.id.str() + " is listed twice");
     t.boards.push_back(std::move(rule));
   }
   for (const json& m : need(j, "minigames", "title rules")) {
-    only_keys(m, {"id", "type", "party_eligible", "tags", "excludable"}, "minigame");
+    only_keys(m, {"id", "name", "type", "party_eligible", "tags", "excludable"}, "minigame");
     MinigameRule rule{id_of(need(m, "id", "minigame"), t.title, "minigame", "minigame id")};
+    rule.name = display_text(need(m, "name", rule.id.str()), rule.id.str() + ".name", 64);
     const std::optional<MinigameType> type = parse_minigame_type(string_of(need(m, "type", "minigame"), "minigame.type"));
     if (!type) throw Bad(rule.id.str() + " has an unknown type");
     rule.type = *type;
@@ -174,10 +189,72 @@ TitleRules parse(const json& j) {
     if (!seen.insert(rule.id.str()).second) throw Bad("minigame " + rule.id.str() + " is listed twice");
     t.minigames.push_back(std::move(rule));
   }
+  if (j.contains("options")) {
+    for (const json& o : j["options"]) {
+      only_keys(o, {"key", "name", "type", "min", "max", "values", "hook"}, "option");
+      TitleOptionRule rule;
+      rule.key = id_of(need(o, "key", "option"), t.title, "option", "option key").str();
+      if (rule.key.size() > kMaxTitleOptionKeyChars) throw Bad(rule.key + " is longer than 128 characters");
+      const std::string where = "option " + rule.key;
+      rule.name = display_text(need(o, "name", where), where + ".name", 64);
+      rule.hook = string_of(need(o, "hook", where), where + ".hook");
+      if (rule.hook.empty()) throw Bad(where + " needs a non-empty hook");
+      const std::string type = string_of(need(o, "type", where), where + ".type");
+      if (type == "bool") {
+        rule.kind = TitleOptionRule::Kind::boolean;
+        only_keys(o, {"key", "name", "type", "hook"}, where);
+      } else if (type == "int") {
+        rule.kind = TitleOptionRule::Kind::integer;
+        only_keys(o, {"key", "name", "type", "min", "max", "hook"}, where);
+        for (auto [key, out] : {std::pair{"min", &rule.min}, std::pair{"max", &rule.max}}) {
+          const json& v = need(o, key, where);
+          if (!v.is_number_integer() || (v.is_number_unsigned() && v.get<std::uint64_t>() > std::uint64_t(kMaxTitleOptionInt)))
+            throw Bad(where + "." + key + " must be an integer of at most 18 digits");
+          *out = v.get<std::int64_t>();
+          if (*out < -kMaxTitleOptionInt || *out > kMaxTitleOptionInt)
+            throw Bad(where + "." + key + " must be an integer of at most 18 digits");
+        }
+        if (rule.min > rule.max) throw Bad(where + " has min above max");
+      } else if (type == "string") {
+        rule.kind = TitleOptionRule::Kind::string;
+        only_keys(o, {"key", "name", "type", "values", "hook"}, where);
+        for (const json& v : need(o, "values", where)) {
+          std::string value = string_of(v, where + ".values");
+          if (!title_option_value_ok(value)) throw Bad(where + " has a value that is not [a-z0-9_.]{1,64}");
+          if (std::find(rule.values.begin(), rule.values.end(), value) != rule.values.end())
+            throw Bad(where + " lists '" + value + "' twice");
+          rule.values.push_back(std::move(value));
+        }
+        if (rule.values.empty()) throw Bad(where + " needs at least one value");
+      } else {
+        throw Bad(where + ".type must be bool, int or string");
+      }
+      if (!seen.insert(rule.key).second) throw Bad("option " + rule.key + " is listed twice");
+      t.options.push_back(std::move(rule));
+    }
+    std::sort(t.options.begin(), t.options.end(),
+              [](const TitleOptionRule& a, const TitleOptionRule& b) { return a.key < b.key; });
+  }
   return t;
 }
 
 }  // namespace
+
+std::string_view title_name(TitleId title) {
+  switch (title) {
+    case TitleId::mp1: return "Mario Party";
+    case TitleId::mp2: return "Mario Party 2";
+    case TitleId::mp3: return "Mario Party 3";
+    case TitleId::mp4: return "Mario Party 4";
+    case TitleId::mp5: return "Mario Party 5";
+    case TitleId::mp6: return "Mario Party 6";
+    case TitleId::mp7: return "Mario Party 7";
+    case TitleId::mp8: return "Mario Party 8";
+    case TitleId::mp9: return "Mario Party 9";
+    case TitleId::mp10: return "Mario Party 10";
+  }
+  return "this game";
+}
 
 const Capability& TitleRules::capability(std::string_view option) const {
   auto it = capabilities.find(option);
@@ -194,6 +271,12 @@ const BoardRule* TitleRules::board(std::string_view id) const {
 const MinigameRule* TitleRules::minigame(std::string_view id) const {
   for (const MinigameRule& m : minigames)
     if (m.id.str() == id) return &m;
+  return nullptr;
+}
+
+const TitleOptionRule* TitleRules::option(std::string_view key) const {
+  for (const TitleOptionRule& o : options)
+    if (o.key == key) return &o;
   return nullptr;
 }
 

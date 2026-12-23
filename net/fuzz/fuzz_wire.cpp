@@ -32,9 +32,12 @@
 #include "mpt/net/lobby/messages.h"
 #include "mpt/net/lockstep/core.h"
 #include "mpt/net/lockstep/messages.h"
+#include "mpt/net/lockstep/transfer.h"
+#include "mpt/net/lockstep/zstd_compressor.h"
 #include "mpt/net/reliable.h"
 #include "mpt/net/wire/messages.h"
 #include "mpt/net/wire/packet.h"
+#include "mpt/net/wire/stun.h"
 
 // Set by mpt_net_fuzz_replay to the index of the mutation being run (UINT64_MAX for seeds and
 // corpus files), so a failed check names the case that broke it.
@@ -43,6 +46,7 @@ std::uint64_t g_mpt_fuzz_case = UINT64_MAX;
 namespace {
 
 using namespace mpt::net::wire;
+namespace stun = mpt::net::wire::stun;
 
 std::span<const std::uint8_t> g_input;  // the input being run, printed when a check fails
 
@@ -562,6 +566,34 @@ void fuzzLobby(std::span<const std::byte> in) {
   (void)roundTrip<lb::StartId>(in, lb::decodeStartCancelled, lb::encodeStartCancelled);
 }
 
+// Recovery transfers (ADR 0014 rule 10): the bulk-transfer decoders, and zstd decompression of
+// whatever arrives. Output is only ever the declared size, and memory stays bounded by it.
+void fuzzTransfer(std::span<const std::byte> in) {
+  namespace ls = mpt::net::lockstep;
+  if (const auto h = ls::decodeTransferBegin(in)) {
+    const auto again = ls::encodeTransferBegin(*h);
+    require(again.size() == in.size() && std::equal(again.begin(), again.end(), in.begin()));
+  }
+  if (const auto c = ls::decodeTransferChunk(in)) {
+    const auto again = ls::encodeTransferChunk(c->transfer_id, c->offset, c->bytes);
+    require(again.size() == in.size() && std::equal(again.begin(), again.end(), in.begin()));
+  }
+  (void)ls::decodeResume(in);
+
+  static ls::ZstdCompressor zstd;
+  // The declared sizes a receiver might hold: none, the input's own, a small and a 1 MiB buffer.
+  constexpr std::size_t kRawCap = 1 << 20;
+  for (const std::size_t raw : {std::size_t{0}, std::min(in.size(), kRawCap), std::size_t{4096}, kRawCap}) {
+    if (const auto out = zstd.decompress(in, raw)) require(out->size() == raw);
+  }
+  // Compression round-trips whatever it is given.
+  if (in.size() <= kRawCap) {
+    const auto c = zstd.compress(in);
+    const auto back = zstd.decompress(c, in.size());
+    require(back.has_value() && back->size() == in.size() && std::equal(back->begin(), back->end(), in.begin()));
+  }
+}
+
 }  // namespace
 
 // The peer's ruleset decoder (core's decode_canonical_ruleset; a peer decodes the host's bytes and
@@ -600,5 +632,14 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
   if ((u64At(in, 0) & 0xC0) == 0xC0) fuzzEstablished(in);
   fuzzLobby(in);
   fuzzRuleset(in);
+  fuzzTransfer(in);
+  // A STUN Binding response (P2-37): a mapped address is IPv4 or IPv6, an error code 300-699.
+  if (const auto r = stun::parseBindingResponse(in)) {
+    if (r->mapped) {
+      require(r->mapped->family == mpt::net::NetAddress::Family::ipv4 ||
+              r->mapped->family == mpt::net::NetAddress::Family::ipv6);
+    }
+    require(r->error_code == 0 || (r->error_code >= 300 && r->error_code <= 699));
+  }
   return 0;
 }

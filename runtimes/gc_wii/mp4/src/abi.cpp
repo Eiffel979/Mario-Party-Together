@@ -31,6 +31,10 @@
 #include "mpt_mp4_reads.h"
 #include "mpt_mp4_rel.h"
 
+#if defined(MPT_HUMEM_ASAN)
+#include <sanitizer/asan_interface.h>
+#endif
+
 #ifndef MPT_MP4_BUILD_ID
 #error "MPT_MP4_BUILD_ID must be defined by runtimes/gc_wii/mp4/CMakeLists.txt"
 #endif
@@ -486,6 +490,46 @@ std::string aramAlias(const MptMp4Game& game) {
                                   game.sdk->aramInUse().size(), game.sdk->aram().size());
 }
 
+#if defined(MPT_HUMEM_ASAN)
+// AddressSanitizer builds (issue #111): HuMem's redzones are live only while game code runs. They are
+// rebuilt from the heaps' block chains when a step starts, which also covers a load_state since the
+// last step, and lifted from every heap when it ends. Everything between steps (state hash, save and
+// load, reset, the reads and the lane's own arena access) handles game memory as plain bytes.
+class HumemRedzones {
+ public:
+  // The walk reads headers, so the ranges are collected first and applied after it.
+  HumemRedzones() {
+    struct Range {
+      void* lo;
+      std::size_t size;
+      int poison;
+    };
+    std::vector<Range> ranges;
+    mpt_mp4_humem_asan_layout(
+        [](void* user, void* lo, std::size_t size, int poison) {
+          static_cast<std::vector<Range>*>(user)->push_back(Range{lo, size, poison});
+        },
+        &ranges);
+    for (const Range& r : ranges) {
+      if (r.poison) {
+        __asan_poison_memory_region(r.lo, r.size);
+      } else {
+        __asan_unpoison_memory_region(r.lo, r.size);
+      }
+    }
+  }
+  ~HumemRedzones() {
+    void* lo = nullptr;
+    std::size_t size = 0;
+    for (int heap = 0; mpt_mp4_heap_extent(heap, &lo, &size) != 0; ++heap) {
+      if (lo != nullptr && size != 0) __asan_unpoison_memory_region(lo, size);
+    }
+  }
+  HumemRedzones(const HumemRedzones&) = delete;
+  HumemRedzones& operator=(const HumemRedzones&) = delete;
+};
+#endif
+
 MptMp4StepResult step(MptMp4Game* game, const MptMp4InputFrame* input) {
   if (game == nullptr || input == nullptr) return MPT_MP4_STEP_FAULTED;
   game->audio.clear();
@@ -506,7 +550,13 @@ MptMp4StepResult step(MptMp4Game* game, const MptMp4InputFrame* input) {
   }
   game->renderer->begin_frame();
   if (game->copy_trap) mpt::mp4::copy_trap_arm();
+#if defined(MPT_HUMEM_ASAN)
+  std::optional<HumemRedzones> redzones(std::in_place);
+#endif
   const mpt::gc::StepStatus status = game->sdk->stepFrame(frame);
+#if defined(MPT_HUMEM_ASAN)
+  redzones.reset();
+#endif
   std::string violation;
   if (game->copy_trap) {
     mpt::mp4::copy_trap_disarm();

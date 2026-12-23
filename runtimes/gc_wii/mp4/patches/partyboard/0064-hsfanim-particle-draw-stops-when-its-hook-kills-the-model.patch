@@ -1,0 +1,35 @@
+Apply order 0064 against mariopartyrd/partyboard 98ac07fd1e8f7ab938bbb6fe75789fad99419010 (CC0-1.0; ADR 0009 section 5).
+hsfanim: particleFunc stops when the particle hook kills its own model, on MPT_PC
+Applied in order by runtimes/gc_wii/mp4/CMakeLists.txt with `git apply`.
+
+Issue #111 (ASan sweep, SR-6). particleFunc, a particle model's draw hook, calls the particle's own
+hook first, and a hook may end its effect with Hu3DModelKill on that model. Hu3DModelKill frees every
+block under the model's mallocNo: the particle record, its data and its vertex buffer. particleFunc
+then went on reading the record and the data, filling the vertex buffer and drawing from it, all in
+freed blocks (the ASan sweep caught the reads and the 4-byte vertex stores in Booksquirm, m403, during
+its boot sequence; ASan's poison history named Hu3DModelKill called from particleFunc). Nothing
+allocates in between, so the stores landed in free bytes, never hashed and cleared on allocation
+(patch 0026). On PC particleFunc returns after the hook when the model was killed (hsf NULL) or its
+slot now holds another record. The only difference: a particle effect that ends itself is not drawn
+on its last frame. Drawing is not game state; GX projection state, which the hash reads back, is not
+touched here.
+
+diff --git a/src/game/hsfanim.c b/src/game/hsfanim.c
+index d246a5c..fb87a3d 100644
+--- a/src/game/hsfanim.c
++++ b/src/game/hsfanim.c
+@@ -700,6 +700,14 @@ static void particleFunc(HU3DMODEL *arg0, Mtx arg1)
+     if ((Hu3DPauseF == 0 || (arg0->attr & HU3D_ATTR_NOPAUSE)) && particleP->hook && particleP->prevCounter != GlobalCounter) {
+         HU3DPARTICLEHOOK hook = particleP->hook;
+         hook(arg0, particleP, arg1);
++#ifdef MPT_PC
++        /* A hook may kill its own model (Hu3DModelKill frees the record, its data and its vertex
++         * buffer); the rest would read, fill and draw freed blocks, so a killed model stops here
++         * (patch 0064). */
++        if (arg0->hsf == NULL || arg0->hookData != particleP) {
++            return;
++        }
++#endif
+     }
+     particleDataP = particleP->data;
+     vtxBuf = particleP->vtxBuf;

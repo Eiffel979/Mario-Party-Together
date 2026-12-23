@@ -1,0 +1,29 @@
+Apply order 0066 against mariopartyrd/partyboard 98ac07fd1e8f7ab938bbb6fe75789fad99419010 (CC0-1.0; ADR 0009 section 5).
+m409: the cursor animation update stops once it has freed its own entries, on MPT_PC
+Applied in order by runtimes/gc_wii/mp4/CMakeLists.txt with `git apply`.
+
+Issue #111 (ASan sweep, SR-6). fn_1_D430 (cursor.c), a draw hook, walks a set's entries (unk3C) and
+each entry's frames (unk54). When a frame ends and the entry asks to be removed (bit 31 of unk34),
+it calls fn_1_DDB8, which frees unk3C, every unk54 and their buffers and clears the set's unk8. The
+loops then went on reading and updating the freed entries (the ASan sweep caught a 1-byte read in
+m409; ASan's poison history named fn_1_DDB8 called from fn_1_D430). After the loops the function
+only acts on unk8 bits, and unk8 is now 0, so on PC it returns right after that call. Nothing
+allocates in between, so the skipped accesses only touched free bytes (never hashed, cleared on
+allocation by patch 0026).
+
+diff --git a/src/REL/m409Dll/cursor.c b/src/REL/m409Dll/cursor.c
+index 116ad2a..c0b3ea4 100644
+--- a/src/REL/m409Dll/cursor.c
++++ b/src/REL/m409Dll/cursor.c
+@@ -508,6 +508,11 @@ void fn_1_D430(unkStruct8 *arg0)
+                     }
+                     else if ((var_r28->unk34 & 0x80000000) != 0) {
+                         fn_1_DDB8(arg0->unk0);
++#ifdef MPT_PC
++                        /* fn_1_DDB8 freed the entries these loops walk and cleared unk8, so the
++                         * check after the loops does nothing: stop here (patch 0066). */
++                        return;
++#endif
+                     }
+                     var_r27++;
+                 }

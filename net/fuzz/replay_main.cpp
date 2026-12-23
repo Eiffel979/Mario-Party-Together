@@ -24,9 +24,12 @@
 #include "mpt/core/ruleset.h"
 #include "mpt/net/lobby/messages.h"
 #include "mpt/net/lockstep/messages.h"
+#include "mpt/net/lockstep/transfer.h"
+#include "mpt/net/lockstep/zstd_compressor.h"
 #include "mpt/net/sim/sim_rng.h"
 #include "mpt/net/wire/messages.h"
 #include "mpt/net/wire/packet.h"
+#include "mpt/net/wire/stun.h"
 
 extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size);
 extern std::uint64_t g_mpt_fuzz_case;  // fuzz_wire.cpp
@@ -143,6 +146,39 @@ std::vector<Bytes> seeds() {
   out.push_back(toU8(lb::encodeReady(lb::Ready{3, {}, {}})));
   out.push_back(toU8(lb::encodeGo(lb::Go{3, 0})));
   out.push_back(toU8(lb::encodeStartCancelled(3)));
+  // Recovery transfers: a TransferBegin, a chunk, and zstd frames to mutate (ADR 0014 rule 10).
+  namespace ls = mpt::net::lockstep;
+  mpt::net::lockstep::ZstdCompressor zstd;
+  std::vector<std::byte> transfer_body(3000);
+  for (std::size_t i = 0; i < transfer_body.size(); ++i) transfer_body[i] = static_cast<std::byte>((i / 64) * 5);
+  const auto frame = zstd.compress(transfer_body);
+  out.push_back(toU8(frame));
+  out.push_back(toU8(zstd.compress(std::vector<std::byte>(4096, std::byte{7}))));
+  out.push_back(toU8(zstd.compress({})));
+  ls::TransferBegin begin;
+  begin.transfer_id = 5;
+  begin.raw_size = transfer_body.size();
+  begin.compressed_size = frame.size();
+  out.push_back(toU8(ls::encodeTransferBegin(begin)));
+  out.push_back(toU8(ls::encodeTransferChunk(5, 0, frame)));
+  // A STUN Binding success: XOR-MAPPED-ADDRESS, an optional attribute, MESSAGE-INTEGRITY and
+  // FINGERPRINT (P2-37).
+  {
+    Bytes stun = {0x01, 0x01, 0x00, 0x00, 0x21, 0x12, 0xA4, 0x42, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12,
+                  0x00, 0x20, 0x00, 0x08, 0x00, 0x01, 0xA1, 0x47, 0xE1, 0x12, 0xA6, 0x43,
+                  0x80, 0x22, 0x00, 0x03, 'm', 'p', 't', 0x00,
+                  0x00, 0x08, 0x00, 0x14};
+    stun.resize(stun.size() + 20, 0x5A);
+    const std::size_t len = stun.size() + 8 - 20;
+    stun[2] = static_cast<std::uint8_t>(len >> 8);
+    stun[3] = static_cast<std::uint8_t>(len & 0xFF);
+    std::vector<std::byte> head(stun.size());
+    for (std::size_t i = 0; i < stun.size(); ++i) head[i] = std::byte{stun[i]};
+    const std::uint32_t fp = mpt::net::wire::stun::crc32(head) ^ 0x5354554Eu;
+    for (int b : {0x80, 0x28, 0x00, 0x04}) stun.push_back(static_cast<std::uint8_t>(b));
+    for (int shift = 24; shift >= 0; shift -= 8) stun.push_back(static_cast<std::uint8_t>(fp >> shift));
+    out.push_back(stun);
+  }
   out.push_back({});
 
   // Canonical rulesets for the ruleset decoder: one with every field, and the smallest.

@@ -15,7 +15,9 @@ namespace {
 // Separates the board draw from every other use of the session seed ("rulesbrd").
 constexpr std::uint64_t kBoardStream = 0x72756c6573627264ull;
 
-std::string name_of(TitleId t) { return std::string(to_string(t)); }
+// Diagnostic messages are shown to players (the ruleset editor): plain words, display names, and
+// no task, phase, ADR or hook references (tests/test_player_text.cpp).
+std::string name_of(TitleId t) { return std::string(title_name(t)); }
 
 template <typename T>
 bool contains(const std::vector<T>& v, const T& x) {
@@ -55,12 +57,14 @@ class Resolver {
     items_and_spaces();
     cpu();
     minigames();
+    title_options();
     if (has_errors(d_)) return std::nullopt;
     // Whatever is resolved must encode (ADR 0016 ruling D-1); a failure here is a bug in a title's
     // data or in the resolver, and is refused rather than sent to peers.
     std::variant<std::string, Result> bytes = encode_canonical_ruleset(res_);
-    if (const Result* bad = std::get_if<Result>(&bytes)) {
-      error("contract", "", "the resolved ruleset cannot be encoded: " + bad->error());
+    if (std::holds_alternative<Result>(bytes)) {
+      // A bug in a title's data or in the resolver. The core text names internals, so it stays out.
+      error("contract", "", "this ruleset cannot be shared with the other players because of an internal error; please report it");
       return std::nullopt;
     }
     return res_;
@@ -143,18 +147,68 @@ class Resolver {
     };
     seats(r_.handicap_starting_stars, 99, "/handicaps/starting_stars");
     seats(r_.handicap_starting_coins, 999, "/handicaps/starting_coins");
+    for (std::size_t i = 0; i < r_.title_options.size(); ++i) {
+      const TitleOption& o = r_.title_options[i];
+      const std::string path = "/title_options/" + o.key;
+      if (i > 0 && !(r_.title_options[i - 1].key < o.key)) error("schema", path, "keys must be sorted and unique");
+      const std::optional<ContentId> id = ContentId::parse(o.key);
+      if (!id || id->kind() != "option" || o.key.size() > kMaxTitleOptionKeyChars)
+        error("schema", path, "is not a <title>.option.<snake_name> key");
+      if (!title_option_value_ok(o.value))
+        error("schema", path, "must be true, false, an integer of at most 18 digits or a [a-z0-9_.] string");
+    }
   }
 
   bool capable(std::string_view option, const std::string& path) {
     const Capability& c = t_->capability(option);
     if (c.supported) return true;
-    error("unsupported", path, name_of(t_->title) + " cannot honour " + std::string(option) + ": " + c.note);
+    error("unsupported", path, c.reason);
     return false;
   }
 
   void contract(std::string_view option, const std::string& path) {
-    error("contract", path,
-          std::string(option) + " has no field in ResolvedRuleset v0, so no title can receive it yet (proposed for v1 in ADR 0016)");
+    // No ResolvedRuleset v1 field carries `option` (deferred, ADR 0016 ruling E-2).
+    static_cast<void>(option);
+    error("contract", path, "this version of Mario Party Together cannot apply this option to any game");
+  }
+
+  // ADR 0016 option 2: each key must be one the title declares, with a value of its type and range.
+  void title_options() {
+    for (const TitleOption& o : r_.title_options) {
+      const std::string path = "/title_options/" + o.key;
+      if (!content(o.key, path)) continue;
+      const TitleOptionRule* rule = t_->option(o.key);
+      if (rule == nullptr) {
+        error("unsupported", path, name_of(t_->title) + " has no option called " + o.key);
+        continue;
+      }
+      switch (rule->kind) {
+        case TitleOptionRule::Kind::boolean:
+          if (!std::holds_alternative<bool>(o.value)) error("option_type", path, rule->name + " must be on or off");
+          break;
+        case TitleOptionRule::Kind::integer:
+          if (const std::int64_t* v = std::get_if<std::int64_t>(&o.value)) {
+            if (*v < rule->min || *v > rule->max)
+              error("out_of_range", path,
+                    name_of(t_->title) + " allows " + rule->name + " from " + std::to_string(rule->min) + " to " + std::to_string(rule->max));
+          } else {
+            error("option_type", path, rule->name + " must be a whole number");
+          }
+          break;
+        case TitleOptionRule::Kind::string:
+          if (const std::string* v = std::get_if<std::string>(&o.value)) {
+            if (!contains(rule->values, *v)) {
+              std::string allowed;
+              for (const std::string& a : rule->values) allowed += (allowed.empty() ? "" : ", ") + a;
+              error("out_of_range", path, name_of(t_->title) + " allows " + rule->name + " to be one of " + allowed);
+            }
+          } else {
+            error("option_type", path, rule->name + " must be one of its listed values");
+          }
+          break;
+      }
+      res_.rules.title_options.push_back(o);  // sorted: the ruleset's keys are
+    }
   }
 
   bool pick_title() {
@@ -166,7 +220,7 @@ class Resolver {
         continue;
       }
       if (rules_for(titles_, t) == nullptr) {
-        error("no_title_rules", at("/titles", i), "this version has no rules for " + name_of(t) + ", so it cannot be played yet");
+        error("no_title_rules", at("/titles", i), "this version of Mario Party Together cannot play " + name_of(t));
         continue;
       }
       active.push_back(t);
@@ -178,7 +232,7 @@ class Resolver {
     }
     if (active.size() > 1) {
       error("cross_title", "/titles",
-            "a party with content from more than one title needs cross-title parties (capability cross_title, Phase 5)");
+            "a party cannot mix content from more than one game in this version of Mario Party Together");
       return false;
     }
     t_ = rules_for(titles_, active[0]);
@@ -193,7 +247,7 @@ class Resolver {
       return std::nullopt;
     }
     if (!contains(r_.titles, id->title())) {
-      error("wrong_title", path, text + " belongs to " + name_of(id->title()) + ", which is not in titles");
+      error("wrong_title", path, text + " belongs to " + name_of(id->title()) + ", which is not one of the ruleset's games");
       return std::nullopt;
     }
     if (id->title() != t_->title) {
@@ -223,7 +277,7 @@ class Resolver {
       if (b == nullptr) {
         error("unknown_content", at("/boards/pool", i), name_of(t_->title) + " has no board " + text);
       } else if (!b->party) {
-        error("board", at("/boards/pool", i), text + " cannot host a regular party");
+        error("board", at("/boards/pool", i), b->name + " cannot host a regular party");
       } else {
         usable.push_back(text);
       }
@@ -256,7 +310,7 @@ class Resolver {
                   (l.step > 1 ? " in steps of " + std::to_string(l.step) : std::string()));
         return;
       }
-      res_.rules.turn_count = v;  // the field counts the title's own unit (ADR 0016 draft)
+      res_.rules.turn_count = v;  // the field counts the title's own unit (ADR 0016)
     };
     if (r_.turns) check(*r_.turns, "turn_count", "turns", "/length/turns");
     if (r_.rounds) check(*r_.rounds, "rounds", "rounds", "/length/rounds");
@@ -268,43 +322,55 @@ class Resolver {
         static_cast<std::uint32_t>(*r_.minigame_time_limit_seconds) * static_cast<std::uint32_t>(t_->frame_rate);
   }
 
-  // A per-seat handicap whose four values are equal is the plain option; otherwise it needs the
-  // per-seat capability and a ResolvedRuleset v1 field.
-  std::optional<std::int32_t> merge_per_seat(const std::optional<std::int32_t>& plain, const std::optional<PerSeat>& seats,
-                                             const char* plain_path, const char* seats_path, const char* per_seat_option,
-                                             std::string& path_out) {
-    path_out = plain_path;
-    if (!seats) return plain;
-    if (plain) {
-      error("conflict", seats_path, std::string("set ") + plain_path + " or " + seats_path + ", not both");
-      return std::nullopt;
+  // One option that a ruleset sets either for every player (`plain`) or per seat (`seats`). Four
+  // equal seats are the plain option; unequal seats go to the per-seat field, which needs the
+  // per-seat capability. ResolvedRuleset never holds both (ADR 0016 option 1, ruling E-1).
+  struct SeatedOption {
+    const std::optional<std::int32_t>& plain;
+    const std::optional<PerSeat>& seats;
+    const char* plain_path;
+    const char* seats_path;
+    const char* plain_option;     // capability key of the plain option
+    const char* per_seat_option;  // capability key of the per-seat option
+    IntRange limits;
+    const char* what;
+    std::optional<std::int32_t>& plain_out;
+    std::optional<PerSeat>& seats_out;
+  };
+
+  void seated(const SeatedOption& o) {
+    if (o.seats && o.plain) {
+      error("conflict", o.seats_path, std::string("set ") + o.plain_path + " or " + o.seats_path + ", not both");
+      return;
     }
-    const PerSeat& s = *seats;
-    if (std::all_of(s.begin(), s.end(), [&](std::int32_t v) { return v == s[0]; })) {
-      path_out = seats_path;
-      return s[0];
+    if (o.seats) {
+      const PerSeat& s = *o.seats;
+      if (std::all_of(s.begin(), s.end(), [&](std::int32_t v) { return v == s[0]; })) {
+        if (!capable(o.plain_option, o.seats_path)) return;
+        range(s[0], o.limits, o.what, o.seats_path);
+        o.plain_out = s[0];
+        return;
+      }
+      if (!capable(o.per_seat_option, o.seats_path)) return;
+      for (std::size_t i = 0; i < s.size(); ++i) range(s[i], o.limits, o.what, at(o.seats_path, i));
+      o.seats_out = s;
+      return;
     }
-    if (capable(per_seat_option, seats_path)) contract(per_seat_option, seats_path);
-    return std::nullopt;
+    if (!o.plain || !capable(o.plain_option, o.plain_path)) return;
+    range(*o.plain, o.limits, o.what, o.plain_path);
+    o.plain_out = *o.plain;
   }
 
   void coins() {
-    std::string path;
-    const std::optional<std::int32_t> v = merge_per_seat(r_.starting_coins, r_.handicap_starting_coins, "/coins/starting",
-                                                         "/handicaps/starting_coins", "per_seat_starting_coins", path);
-    if (!v || !capable("starting_coins", path)) return;
-    range(*v, t_->starting_coins, "starting coins", path);
-    res_.rules.starting_coins = *v;
+    seated({r_.starting_coins, r_.handicap_starting_coins, "/coins/starting", "/handicaps/starting_coins", "starting_coins",
+            "per_seat_starting_coins", t_->starting_coins, "starting coins", res_.rules.starting_coins,
+            res_.rules.starting_coins_per_seat});
   }
 
   void stars() {
-    std::string path;
-    const std::optional<std::int32_t> v = merge_per_seat(r_.starting_stars, r_.handicap_starting_stars, "/stars/starting",
-                                                         "/handicaps/starting_stars", "per_seat_starting_stars", path);
-    if (v && capable("starting_stars", path)) {
-      range(*v, t_->starting_stars, "starting stars", path);
-      res_.rules.starting_stars = *v;
-    }
+    seated({r_.starting_stars, r_.handicap_starting_stars, "/stars/starting", "/handicaps/starting_stars", "starting_stars",
+            "per_seat_starting_stars", t_->starting_stars, "starting stars", res_.rules.starting_stars,
+            res_.rules.starting_stars_per_seat});
     if (r_.star_cost && capable("star_cost", "/stars/cost")) {
       range(*r_.star_cost, t_->star_cost, "a star cost", "/stars/cost");
       res_.rules.star_cost = *r_.star_cost;
@@ -368,7 +434,7 @@ class Resolver {
     }
     for (std::size_t i = 0; i < f.titles.size(); ++i)
       if (!contains(r_.titles, f.titles[i]))
-        error("wrong_title", at(path + "/titles", i), name_of(f.titles[i]) + " is not in titles");
+        error("wrong_title", at(path + "/titles", i), name_of(f.titles[i]) + " is not one of the ruleset's games");
     for (std::size_t i = 0; i < f.tags.size(); ++i)
       if (!known_tag(f.tags[i])) error("unknown_tag", at(path + "/tags", i), "no minigame of these titles has the tag '" + f.tags[i] + "'");
     for (std::size_t i = 0; i < f.ids.size(); ++i) {
@@ -378,7 +444,7 @@ class Resolver {
       if (m == nullptr) {
         error("unknown_content", at(path + "/ids", i), name_of(t_->title) + " has no minigame " + f.ids[i]);
       } else if (include && !m->party_eligible) {
-        error("not_eligible", at(path + "/ids", i), f.ids[i] + " cannot be launched in a regular party");
+        error("not_eligible", at(path + "/ids", i), m->name + " cannot be played in a regular party");
       }
     }
   }
@@ -413,7 +479,7 @@ class Resolver {
     for (const MinigameRule* m : eligible) {
       if (!m->excludable && !contains(pool, m))
         error("not_excludable", "/minigames",
-              m->id.str() + " is launched by a board event by name, so " + name_of(t_->title) + " cannot leave it out of the pool");
+              m->name + " is started by a board event, so " + name_of(t_->title) + " cannot leave it out of the pool");
     }
     if (pool.empty()) {
       error("pool", "/minigames", "no minigame is left in the pool");
@@ -460,7 +526,7 @@ Diagnostics validate_ruleset(const Ruleset& ruleset, std::span<const TitleRules>
     if (d.severity == Severity::warning && d.code == "not_installed") {
       d.severity = Severity::error;
       d.code = "no_title_rules";
-      d.message = "this version has no rules for it: " + d.message;
+      d.message = "this version of Mario Party Together cannot play the game this belongs to";
     }
   }
   return out.diagnostics;

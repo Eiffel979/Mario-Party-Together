@@ -51,6 +51,51 @@ TEST_CASE("title rules are strict") {
   CHECK(parse_error(replace(good, R"("frame_rate":60,)", R"("frame_rate":60,"unconfirmed":{"owner":"x","fields":["speed"]},)"))
             .find("unknown member") != std::string::npos);
   CHECK(synthetic_title().unconfirmed.empty());
+  // Display names: required, non-empty, no control characters.
+  CHECK(parse_error(replace(good, R"(,"name":"Alpha Game")", "")).find("needs 'name'") != std::string::npos);
+  CHECK(parse_error(replace(good, R"("name":"North Board")", R"("name":"")")).find("name") != std::string::npos);
+  CHECK(parse_error(replace(good, R"("name":"North Board")", R"("name":"North
+Board")")).find("control") != std::string::npos);
+  // Reasons are player text; notes are optional and for developers.
+  const std::string off = synthetic_title_json("mp5", "turns", {"items"});
+  CHECK(parse_error(replace(off, R"("reason":"synthetic reason")", R"("reason":"")")).find("reason") != std::string::npos);
+  auto noted = parse_title_rules(replace(off, R"("reason":"synthetic reason")", R"("reason":"synthetic reason","note":"dev")"));
+  REQUIRE(std::holds_alternative<TitleRules>(noted));
+  CHECK(std::get<TitleRules>(noted).capability("items").note == "dev");
+  CHECK(std::get<TitleRules>(noted).capability("items").reason == "synthetic reason");
+}
+
+TEST_CASE("title rules declare their title options") {
+  TitleRules t = synthetic_title();
+  REQUIRE(t.options.size() == 4);
+  CHECK(t.options[0].key == "mp5.option.camera");  // sorted by key
+  const TitleOptionRule* dice = t.option("mp5.option.dice");
+  REQUIRE(dice != nullptr);
+  CHECK(dice->kind == TitleOptionRule::Kind::integer);
+  CHECK(dice->min == -3);
+  CHECK(dice->max == 3);
+  CHECK(t.option("mp5.option.camera")->values == std::vector<std::string>{"near", "far.v2"});
+  CHECK(t.option("mp5.option.turbo")->kind == TitleOptionRule::Kind::boolean);
+  CHECK(t.option("mp5.option.nitro") == nullptr);
+
+  const std::string good = synthetic_title_json();
+  const std::string turbo = R"({"key":"mp5.option.turbo","name":"Turbo","type":"bool","hook":"synthetic hook"})";
+  auto with = [&](std::string_view option) { return replace(good, turbo, option); };
+  CHECK(parse_error(with(R"({"key":"mp6.option.turbo","name":"T","type":"bool","hook":"h"})")).find("not a mp5.option ID") != std::string::npos);
+  CHECK(parse_error(with(R"({"key":"mp5.board.turbo","name":"T","type":"bool","hook":"h"})")).find("not a mp5.option ID") != std::string::npos);
+  CHECK(parse_error(with(R"({"key":"mp5.option.dice","name":"T","type":"bool","hook":"h"})")).find("twice") != std::string::npos);
+  CHECK(parse_error(with(R"({"key":"mp5.option.turbo","name":"T","type":"bool","hook":""})")).find("hook") != std::string::npos);
+  CHECK(parse_error(with(R"({"key":"mp5.option.turbo","name":"T","type":"float","hook":"h"})")).find("type") != std::string::npos);
+  CHECK(parse_error(with(R"({"key":"mp5.option.turbo","name":"T","type":"bool","min":0,"hook":"h"})")).find("unknown key") != std::string::npos);
+  CHECK(parse_error(with(R"({"key":"mp5.option.turbo","name":"T","type":"int","min":2,"max":1,"hook":"h"})")).find("min above max") != std::string::npos);
+  CHECK(parse_error(with(R"({"key":"mp5.option.turbo","name":"T","type":"int","min":0,"max":1000000000000000000,"hook":"h"})"))
+            .find("18 digits") != std::string::npos);
+  CHECK(parse_error(with(R"({"key":"mp5.option.turbo","name":"T","type":"int","min":0,"hook":"h"})")).find("needs 'max'") != std::string::npos);
+  CHECK(parse_error(with(R"({"key":"mp5.option.turbo","name":"T","type":"string","values":[],"hook":"h"})")).find("at least one") != std::string::npos);
+  CHECK(parse_error(with(R"({"key":"mp5.option.turbo","name":"T","type":"string","values":["A"],"hook":"h"})")).find("[a-z0-9_.]") != std::string::npos);
+  CHECK(parse_error(with(R"({"key":"mp5.option.turbo","name":"T","type":"string","values":["a","a"],"hook":"h"})")).find("twice") != std::string::npos);
+  CHECK(parse_error(with(R"({"key":"mp5.option.turbo","type":"bool","hook":"h"})")).find("needs 'name'") != std::string::npos);
+  CHECK(parse_error(with(R"({"key":"mp5.option.turbo","name":"","type":"bool","hook":"h"})")).find("name") != std::string::npos);
 }
 
 TEST_CASE("the built-in title rules") {

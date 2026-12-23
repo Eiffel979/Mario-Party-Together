@@ -1,5 +1,7 @@
 #include "mpt/net/lockstep/core.h"
 
+#include <algorithm>
+
 namespace mpt::net::lockstep {
 
 std::uint8_t seatMaskOf(const SeatTable& seats, PeerId peer) {
@@ -87,7 +89,11 @@ void HostCore::onLocalSample(std::uint64_t t, const Pads& pads) {
 }
 
 bool HostCore::complete(const Checkpoint& c) const {
-  return c.host_hash.has_value() && c.peer_hashes.size() >= peers_.size();
+  if (!c.host_hash) return false;
+  for (PeerId p : peers_) {
+    if (c.peer_hashes.count(p) == 0) return false;
+  }
+  return true;
 }
 
 void HostCore::advanceCheckpoints() {
@@ -108,6 +114,7 @@ std::optional<InputFrame> HostCore::confirmable() const {
   // R15-14: never more than 120 frames past a checkpoint some hash is missing for. A checkpoint
   // frame the host has confirmed but nobody has reported yet counts as missing too.
   if (next_ > first_open_ + kCheckpointHoldFrames) return std::nullopt;
+  if (delay_gate_ && next_ >= *delay_gate_) return std::nullopt;  // #156 A2
   InputFrame in;
   in.frame = next_;
   const Pads idle = idlePads(seats_);
@@ -129,6 +136,39 @@ void HostCore::confirm() {
   for (auto& p : pending_) p.erase(next_);
   ++next_;
   schedule_.retire(next_);
+}
+
+void HostCore::awaitDelayAcks(const SetInputDelay& change, std::set<PeerId> peers) {
+  delay_unacked_ = std::move(peers);
+  delay_unacked_.erase(kHostPeer);
+  // From local frame E - max(D_old, D_new) on, samples go to other frames than before the change
+  // (a growing delay re-targets them from E - D_new, a shrinking one from E - D_old), so nothing
+  // from there is confirmed until every peer holds the change (#167 B2). D_old is the delay in
+  // force just before E under the schedule, a change still pending included.
+  const std::uint8_t old_delay = schedule_.delayFor(change.effective_frame - 1);
+  delay_gate_ = change.effective_frame - std::max(old_delay, change.new_delay);
+  if (delay_unacked_.empty()) delay_gate_.reset();
+}
+
+void HostCore::onDelayAck(PeerId peer) {
+  delay_unacked_.erase(peer);
+  if (delay_unacked_.empty()) delay_gate_.reset();
+}
+
+void HostCore::removePeer(PeerId peer) {
+  onDelayAck(peer);  // a lost peer holds nothing back
+  peers_.erase(peer);
+  for (auto& [frame, c] : checkpoints_) c.peer_hashes.erase(peer);
+  advanceCheckpoints();
+}
+
+void HostCore::addPeer(PeerId peer) {
+  if (peer != kHostPeer && seatMaskOf(seats_, peer) != 0) peers_.insert(peer);
+}
+
+void HostCore::resumeAtNext() {
+  checkpoints_.clear();
+  first_open_ = (next_ + kCheckpointInterval - 1) / kCheckpointInterval * kCheckpointInterval;
 }
 
 std::optional<FrameHash> HostCore::compare(std::uint64_t frame, Checkpoint& c) {
@@ -177,6 +217,13 @@ std::optional<SetInputDelay> HostCore::changeDelay(std::uint8_t new_delay) {
 
 PeerCore::PeerCore(const SeatTable& seats, PeerId self, std::uint8_t input_delay)
     : seats_(seats), mask_(seatMaskOf(seats, self)), schedule_(input_delay) {}
+
+void PeerCore::jumpTo(std::uint64_t frame) {
+  if (frame < next_) return;
+  next_ = frame;
+  held_.erase(held_.begin(), held_.lower_bound(frame));
+  schedule_.retire(next_);
+}
 
 void PeerCore::onConfirmed(const InputBlock& block) {
   if (block.seat_mask != kAllSeats) return;  // the host always sends every seat

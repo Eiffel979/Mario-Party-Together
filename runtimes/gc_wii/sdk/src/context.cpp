@@ -9,6 +9,17 @@
 
 #include <cstring>
 
+// AddressSanitizer builds (issue #111's sweep; Windows only so far) annotate every stack switch.
+#if defined(_WIN32) && defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define MPT_GC_ASAN_FIBERS 1
+#include <sanitizer/common_interface_defs.h>
+#endif
+#endif
+#ifndef MPT_GC_ASAN_FIBERS
+#define MPT_GC_ASAN_FIBERS 0
+#endif
+
 #if !defined(__clang__)
 #error "The GameCube SDK layer must be built with Clang (ADR 0008 §4)"
 #endif
@@ -22,6 +33,15 @@ extern "C" void mpt_gc_context_trampoline();
 
 #if defined(_WIN32)
 
+#if MPT_GC_ASAN_FIBERS
+// Under AddressSanitizer (issue #111) the naked switch is mpt_gc_switch_context_raw, and
+// mpt_gc_switch_context (below) tells ASan about each stack change.
+#define MPT_GC_SWITCH_NAKED mpt_gc_switch_context_raw
+extern "C" void mpt_gc_switch_context_raw(void** save_sp, void* load_sp);
+#else
+#define MPT_GC_SWITCH_NAKED mpt_gc_switch_context
+#endif
+
 // Win64 frame, from the saved stack pointer upwards (272 bytes):
 //   0..159   xmm6..xmm15
 //   160      MXCSR (4) + x87 control word (2) + pad
@@ -31,7 +51,7 @@ extern "C" void mpt_gc_context_trampoline();
 //   192      TIB GuaranteedStackBytes gs:[0x1748]
 //   200..256 r15 r14 r13 r12 rsi rdi rbx rbp
 //   264      return address
-extern "C" __attribute__((naked)) void mpt_gc_switch_context(void** /*save_sp*/, void* /*load_sp*/) {
+extern "C" __attribute__((naked)) void MPT_GC_SWITCH_NAKED(void** /*save_sp*/, void* /*load_sp*/) {
   __asm__(
       "pushq %rbp\n\t"
       "pushq %rbx\n\t"
@@ -96,11 +116,15 @@ extern "C" __attribute__((naked)) void mpt_gc_switch_context(void** /*save_sp*/,
       "retq\n\t");
 }
 
-// Entered by `ret` with rsp 16-byte aligned, rbx = entry, r12 = arg.
+// Entered by `ret` with rsp 16-byte aligned, rbx = entry, r12 = arg. Under ASan, rbx is the shim below
+// and r13 the real entry, passed as its second argument.
 extern "C" __attribute__((naked)) void mpt_gc_context_trampoline() {
   __asm__(
       "subq $32, %rsp\n\t"
       "movq %r12, %rcx\n\t"
+#if MPT_GC_ASAN_FIBERS
+      "movq %r13, %rdx\n\t"
+#endif
       "callq *%rbx\n\t"
       "ud2\n\t");
 }
@@ -109,6 +133,28 @@ namespace {
 constexpr std::size_t kFrameBytes = 272;
 constexpr std::uint16_t kX87ControlWord = 0x027F;  // Windows x64 default
 }  // namespace
+
+#if MPT_GC_ASAN_FIBERS
+namespace {
+// A context's first entry: the switch that started it ends here, not after a call to
+// mpt_gc_switch_context, so the fiber switch is finished here.
+void asan_first_entry(void* arg, ContextEntry entry) {
+  __sanitizer_finish_switch_fiber(nullptr, nullptr, nullptr);
+  entry(arg);
+}
+}  // namespace
+
+// The target's stack bounds are in its saved frame: TIB StackBase at +168, StackLimit at +176.
+extern "C" void mpt_gc_switch_context(void** save_sp, void* load_sp) {
+  std::uint64_t base = 0, limit = 0;
+  std::memcpy(&base, static_cast<unsigned char*>(load_sp) + 168, 8);
+  std::memcpy(&limit, static_cast<unsigned char*>(load_sp) + 176, 8);
+  void* fake_stack = nullptr;
+  __sanitizer_start_switch_fiber(&fake_stack, reinterpret_cast<void*>(limit), static_cast<std::size_t>(base - limit));
+  mpt_gc_switch_context_raw(save_sp, load_sp);
+  __sanitizer_finish_switch_fiber(fake_stack, nullptr, nullptr);
+}
+#endif
 
 void* make_context(void* stack_lo, std::size_t stack_size, ContextEntry entry, void* arg) {
   auto lo = reinterpret_cast<std::uintptr_t>(stack_lo);
@@ -126,7 +172,13 @@ void* make_context(void* stack_lo, std::size_t stack_size, ContextEntry entry, v
   std::memcpy(frame + 184, &dealloc, 8);
   std::memcpy(frame + 192, &guaranteed, 8);
   const std::uint64_t r12 = reinterpret_cast<std::uintptr_t>(arg);
+#if MPT_GC_ASAN_FIBERS
+  const std::uint64_t r13 = reinterpret_cast<std::uintptr_t>(entry);
+  const std::uint64_t rbx = reinterpret_cast<std::uintptr_t>(&asan_first_entry);
+  std::memcpy(frame + 216, &r13, 8);
+#else
   const std::uint64_t rbx = reinterpret_cast<std::uintptr_t>(entry);
+#endif
   const std::uint64_t ret = reinterpret_cast<std::uintptr_t>(&mpt_gc_context_trampoline);
   std::memcpy(frame + 224, &r12, 8);
   std::memcpy(frame + 248, &rbx, 8);

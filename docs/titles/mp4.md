@@ -1946,3 +1946,48 @@ Found by #111's sweep: patches 0060 and 0063 change only `process.c`, yet the M4
   | Gate lane seed 2 (`--party --every 10`), final | `final frame 272240 hash f72ce878cd2170de` | `final frame 272240 hash 2fcbdfb7b0116a98` |
 
   The course doesn't change. The seed 1 party still finishes at frame 233,769 and the seed 2 party at 272,239. The new R1 has the old one's 233,820 frames, 39,039 input runs, 3,897 checkpoints and 5,246,785 bytes. Each round trip at the end of a party reports `hash unchanged`, and the state stays 148,974,577 bytes.
+
+## 30. ASan and bounds sweep of the party minigames (#111, gate G2c, 2026-12-16 to 12-22, `p2-asan`)
+
+Every party-eligible minigame (the 51 E2 rows) and a full seed 1 party, under AddressSanitizer, with real memory errors patched under SR-6. The sweep found 11 game bugs (patches 0059 to 0069) and ends clean.
+
+### 30.1 The ASan build
+
+`-DMPT_MP4_RECIPE_SANITIZE=address`, Windows and clang-cl only (the CMake block refuses other compilers). `/MD` release CRT, the dynamic runtime plus its `/wholearchive` thunk, and `-fsanitize-recover=address`. The run uses `halt_on_error=0`, so each site reports once. The lane needs clang's `lib/windows` directory on PATH (`tests/dump_lane/README.md`, "AddressSanitizer builds"). The build differs from a normal build only in these points, none of them in game logic:
+- **HuMem redzones (patch 0058; `abi.cpp` `HumemRedzones`; `game_reads.c` `mpt_mp4_humem_asan_layout`).** During each step, every HuMem heap is poisoned except the data of its allocated blocks, process heaps included. `HuMemMemoryAlloc2` unpoisons and `HuMemMemoryFree` poisons as the game runs. memory.c itself is built without instrumentation, as an allocator's internals are. Between steps the heaps are unpoisoned, so host code (the hash, save states) reads them freely.
+- **Coroutine stacks.** The SDK's context switch tells ASan about every stack change (`context.cpp`, fiber annotations). `co_delete` and `Sdk::create` unpoison stacks and the arena that an earlier coroutine left redzones in. `saveState` copies the arena uninstrumented, and `loadState` unpoisons it first.
+- **Off.** GX is built without ASan: aurora inlines abseil's SwissTable headers, whose layout changes under ASan while the prebuilt abseil has none. So is global instrumentation (`-asan-globals=0`): MusyX copies whole sections as byte images.
+- **The lane's crash handler** steps aside under ASan, so ASan's own shadow faults reach it (`tests/dump_lane/crash_report.h`, a commit of its own in qa's lane).
+
+### 30.2 Findings and patches
+
+All were deterministic. In every case found, the freed block had not been handed out again when it was accessed. For 0063, 0067 and 0068 other allocations may have happened in between. The skipped accesses touched free bytes, which are never hashed and are cleared on allocation by patch 0026, or a stack array outside its scope. For 0067 and 0068 the old code also followed stale pointers from the freed anim to separate blocks (`bank`, `pat`, `bmp`) and freed them; had one been handed out again, it would have freed another owner's block:
+
+| Patch | Site | What it did |
+|---|---|---|
+| 0059 | objmain, objman destructor | stored into its own freed block |
+| 0060 | process, `HuPrcCall` | read the ended process's record after freeing its heap |
+| 0061 | hsfman, `Hu3DModelKill` | read a particle model's anim after freeing the model's blocks |
+| 0062 | hsfanim, `Hu3DParManKill` | touched a killed model's particles |
+| 0063 | process, `HuPrcChildUnlink` | stored into an ended process's record |
+| 0064 | hsfanim, `particleFunc` | went on drawing after its hook killed its own model |
+| 0065 | m418, m435, m436, m437 | an object cleared `func` after `omOvlReturnEx` had freed it |
+| 0066 | m409, cursor update | went on updating entries it had just freed |
+| 0067 | `Hu3DAnimKill` (m410), `Hu3DModelKill`'s particle path (m456), its link path's `KillHSF` (party result screen) | read anim or model data freed in an earlier frame |
+| 0068 | `HuSprAnimKill` (mstory3's final results) | killed an anim that the particle model's own kill had already freed |
+| 0069 | m457, Bowser's itemhook name | read a stack array after its block closed (stack-use-after-scope) |
+
+- **0067 and 0068 share one cause.** `HuSprAnimRead` starts `useNum` at 0, so a game that kills its own reference to an anim it handed to a model frees the anim early. On the console the later kill decrements the count in free memory, and HuMem refuses the frees ("HuMem>memory free error": the seed 1 party printed 12 of these before the patches and prints 4 now, at addresses that were among the 12). On PC each site first asks `mptHuMemLive` (malloc.c, through memory.c's header walk `mpt_humem_block_state`) whether the data lies in a free heap block, and if so leaves it alone. A block handed out again counts as live, so in that case the code runs as on the console.
+- **0064 (ruling).** The particle effect isn't drawn on its last frame. Drawing isn't game state, so this was accepted (the patch header says so too).
+
+### 30.3 ASan's 25-site limit
+
+Three runs stopped with `EXCEPTION_BREAKPOINT` inside the ASan runtime right after their 25th report (shard 4, the seed 1 party, and the m410/m411/m456 diagnosis). That is ASan's own limit, not a game crash. In recover mode compiler-rt keeps a 25-entry pool of the distinct pcs that have reported (`kAsanBuggyPcPoolSize` in `asan_report.cpp`), and the 26th distinct site calls `Die()`. With `suppress_equal_pcs=0` that path is skipped. A capped run hides every later site: the party's mstory3 and m457 findings only appeared once 0067 had removed the earlier ones.
+
+**Reused blocks are not seen.** ASan reports a stale access only while the block is still free. Once the block has been handed out again, the access looks valid. One known case remains: `HuPrcChildUnlink` (0063) still stores into a new process that reuses an ended process's address, as the original code does. This is the same on every PC, so it is not a desync by itself.
+
+### 30.4 Results
+
+- **Final pass** (the module with patches 0058 to 0069; four shards of `--supervise --boot mp4 --e2 --e2-ports 0 --e2-quick`, plus `--party --seed 1 --every 1000`): all 51 rows ran with 0 ASan reports. The seed 1 party: 0 reports, finished at frame 233,769, exit 0, and its save/load round trip reports `hash unchanged` (148,974,577 bytes).
+- **Control FAILs.** The only FAIL rows are the §18 partly-proven controls, not memory findings: m405 L-click, m414 A, m417 L-click, m430 B, m432 B, m437 L-click, m448 L-click and m457 L-click.
+- **R1** (non-ASan, null): `--verify-replay` of the §29 reference replay on this branch's non-ASan module, in a fresh process: 233,820 of 233,820 frames, 3,897 of 3,897 checkpoints, last hash `c8ab2d7b0b11e6f2` (unchanged), Director `finished`, PASS. The eleven patches don't change the course of the reference party or any checkpoint hash, so no reference was re-recorded.

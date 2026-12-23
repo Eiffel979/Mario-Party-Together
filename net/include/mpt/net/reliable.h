@@ -67,8 +67,11 @@ class ReliableLink {
 
   // Queues a reliable, ordered message. Bodies too large for one datagram are fragmented.
   // Returns false (and queues nothing) if the body is over kMaxMessage, the queue is full, the
-  // type is in the transport range, or the link is closed.
-  bool sendReliable(std::uint16_t type, std::span<const std::byte> body, bool critical = false);
+  // type is in the transport range, or the link is closed. `tag`, if set, is reported by
+  // takeDeliveredTags() once this message and every reliable message before it are acknowledged:
+  // the peer then holds it in order (local only, nothing on the wire).
+  bool sendReliable(std::uint16_t type, std::span<const std::byte> body, bool critical = false,
+                    std::optional<std::uint64_t> tag = std::nullopt);
   // Queues an unreliable message for the next flush only. `tag`, if set, is reported by
   // takeAckedTags() once a packet carrying it is acknowledged. Returns false if the body does
   // not fit one datagram, the type is in the transport range, or the link is closed.
@@ -91,6 +94,7 @@ class ReliableLink {
 
   std::deque<DeliveredMessage> takeDelivered();
   std::vector<std::uint64_t> takeAckedTags();
+  std::vector<std::uint64_t> takeDeliveredTags();
 
   bool closed() const { return close_reason_.has_value(); }
   std::optional<CloseReason> closeReason() const { return close_reason_; }
@@ -116,6 +120,7 @@ class ReliableLink {
     std::uint64_t last_sent_us = 0;
     std::uint32_t sends = 0;
     bool acked = false;
+    std::optional<std::uint64_t> tag;  // on a message's last fragment
   };
   struct OutUnreliable {
     std::uint16_t type = 0;
@@ -157,6 +162,7 @@ class ReliableLink {
   std::vector<OutUnreliable> unreliable_;
   std::deque<SentPacket> sent_;  // the last kTrackedPackets packets, in seq order
   std::vector<std::uint64_t> acked_tags_;
+  std::vector<std::uint64_t> delivered_tags_;
   std::uint64_t last_send_us_ = 0;
   bool sent_any_ = false;
   std::uint64_t created_us_ = 0;  // Ping tokens count from here (qa A8)

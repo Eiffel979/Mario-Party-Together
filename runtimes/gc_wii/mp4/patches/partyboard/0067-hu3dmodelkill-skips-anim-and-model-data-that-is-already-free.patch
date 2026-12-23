@@ -1,0 +1,149 @@
+Apply order 0067 against mariopartyrd/partyboard 98ac07fd1e8f7ab938bbb6fe75789fad99419010 (CC0-1.0; ADR 0009 section 5).
+Hu3DModelKill: texture animations, particles and link models skip anim and model data that is already free, on MPT_PC
+Applied in order by runtimes/gc_wii/mp4/CMakeLists.txt with `git apply`.
+
+Issue #111 (ASan sweep, SR-6). Hu3DAllKill, at an overlay's end (omOvlKill) and in the result
+screen (ResultMain), read and wrote data that was freed in an earlier frame:
+- Hu3DAnimKill (inlined into Hu3DAnimModelKill) decremented the useNum of a texture animation's
+  ANIMDATA (m410's teardown);
+- Hu3DModelKill's particle path called HuSprAnimKill on the particles' ANIMDATA (m456, 24 reports);
+- the link-model path called KillHSF on the model's HSFDATA (the seed 1 party's result screen).
+HuSprAnimRead starts useNum at 0, so a minigame that calls HuSprAnimKill on its own anim after
+handing it to Hu3DParticleCreate or a texture animation drops the count to 0 and frees the anim
+while they still point at it. On the console the later kill decrements the count in free memory
+and its frees are refused ("HuMem>memory free error", which the seed 1 party log prints four
+times). On PC each site now checks first, through mptHuMemLive (malloc.c), whether the data lies in
+a free block of a game heap, and if so leaves it alone. The check walks the heaps' block lists and
+reads headers only (mpt_humem_block_state, memory.c). A block that was handed out again counts as
+live, so in that case the code runs as on the console. Skipping only drops writes to free bytes
+(never hashed, cleared on allocation by patch 0026), refused frees, and KillHSF's host-side
+teardown of freed data.
+
+diff --git a/src/game/hsfanim.c b/src/game/hsfanim.c
+index fb87a3d..c4e3522 100644
+--- a/src/game/hsfanim.c
++++ b/src/game/hsfanim.c
+@@ -3,6 +3,10 @@
+ #include "dolphin/gx/GXVert.h"
+ #include "game/init.h"
+ #include "game/memory.h"
++
++#ifdef MPT_PC
++BOOL mptHuMemLive(const void *ptr); /* malloc.c, patch 0067 */
++#endif
+ #include "game/process.h"
+ #include "game/sprite.h"
+ 
+@@ -171,6 +175,15 @@ void Hu3DAnimKill(HU3DANIMID animId)
+         }
+     }
+     texAnimP->modelId = HU3D_MODELID_NONE;
++#ifdef MPT_PC
++    /* A minigame can free the anim itself while a texture animation still points at it (its own
++     * HuSprAnimKill after HuSprAnimRead, which starts the count at 0). On the console the count is
++     * then decremented in free memory and the free is refused ("memory free error"); here a freed anim
++     * is left alone (patch 0067). */
++    if (!mptHuMemLive(texAnimP->anim)) {
++        return;
++    }
++#endif
+     if (--texAnimP->anim->useNum <= 0) {
+         HuMemDirectFree(texAnimP->anim);
+     }
+diff --git a/src/game/hsfman.c b/src/game/hsfman.c
+index 8c81d21..e045d29 100644
+--- a/src/game/hsfman.c
++++ b/src/game/hsfman.c
+@@ -5,6 +5,10 @@
+ #include "game/hsfload.h"
+ #include "game/init.h"
+ #include "game/memory.h"
++
++#ifdef MPT_PC
++BOOL mptHuMemLive(const void *ptr); /* malloc.c, patch 0067 */
++#endif
+ #include "game/perf.h"
+ #include "game/ShapeExec.h"
+ #include "game/sprite.h"
+@@ -603,7 +607,9 @@ void Hu3DModelKill(s16 arg0) {
+                     anim = copy->anim;
+                 }
+                 HuMemDirectFreeNum(HEAP_DATA, temp_r31->mallocNo);
+-                if ((temp_r31->attr & HU3D_ATTR_PARTICLE_KILL) != 0) {
++                /* A minigame can free the particles' anim itself while they still point at it (patch
++                 * 0067, as in Hu3DAnimKill): a freed anim is left alone. */
++                if ((temp_r31->attr & HU3D_ATTR_PARTICLE_KILL) != 0 && mptHuMemLive(anim)) {
+                     HuSprAnimKill(anim);
+                 }
+             }
+@@ -631,6 +637,12 @@ void Hu3DModelKill(s16 arg0) {
+         Hu3DAnimModelKill(arg0);
+         if (temp_r31->linkMdlId != -1) {
+ #ifdef TARGET_PC
++#ifdef MPT_PC
++            /* The model's own data can already be free when an earlier kill or the overlay freed it
++             * (patch 0067): KillHSF reads it, so a freed one is skipped. HuMemDirectFree below
++             * refuses a freed block, as on the console. */
++            if (mptHuMemLive(temp_r31->hsf))
++#endif
+             KillHSF(temp_r31->hsf);
+ #endif
+             HuMemDirectFree(temp_r31->hsf);
+diff --git a/src/game/malloc.c b/src/game/malloc.c
+index 6879009..365445f 100644
+--- a/src/game/malloc.c
++++ b/src/game/malloc.c
+@@ -83,6 +83,25 @@ void *HuMemDirectMallocNum(HeapID heap, size_t size, uintptr_t num)
+     return HuMemMemoryAllocNum(HeapTbl[heap], size, num, retaddr);
+ }
+ 
++#ifdef MPT_PC
++s32 mpt_humem_block_state(void *heap_ptr, const void *ptr);
++/* FALSE only when ptr lies in a free block of a game heap: data that was freed and not handed out
++ * again. Memory outside the heaps, and a block handed out again, count as live (patch 0067). */
++BOOL mptHuMemLive(const void *ptr)
++{
++    s32 i;
++    for (i = 0; i < HEAP_MAX; i++) {
++        if (HeapTbl[i] != NULL) {
++            s32 state = mpt_humem_block_state(HeapTbl[i], ptr);
++            if (state >= 0) {
++                return state == 1;
++            }
++        }
++    }
++    return TRUE;
++}
++#endif
++
+ void HuMemDirectFree(void *ptr)
+ {
+ #ifdef TARGET_PC
+diff --git a/src/game/memory.c b/src/game/memory.c
+index 3dfac18..b9d7f91 100644
+--- a/src/game/memory.c
++++ b/src/game/memory.c
+@@ -121,6 +121,23 @@ static void *HuMemMemoryAlloc2(void *heap_ptr, size_t size, uintptr_t num, uintp
+     return NULL;
+ }
+ 
++#ifdef MPT_PC
++/* Whether ptr lies in an allocated block of the heap at heap_ptr: 1 if so, 0 if it lies in a free
++ * block, -1 if in no block of this heap (patch 0067). Reads headers only. */
++s32 mpt_humem_block_state(void *heap_ptr, const void *ptr)
++{
++    struct memory_block *block = heap_ptr;
++    const char *p = ptr;
++    do {
++        if (p >= (const char *)block && p < (const char *)block + block->size) {
++            return (block->flag && block->magic == 165) ? 1 : 0;
++        }
++        block = block->next;
++    } while (block != heap_ptr);
++    return -1;
++}
++#endif
++
+ void HuMemMemoryFreeNum(void *heap_ptr, uintptr_t num, uintptr_t retaddr)
+ {
+     struct memory_block *block = heap_ptr;

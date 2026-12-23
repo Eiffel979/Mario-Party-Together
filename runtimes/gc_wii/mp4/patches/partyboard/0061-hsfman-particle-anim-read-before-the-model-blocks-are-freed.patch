@@ -1,0 +1,43 @@
+Apply order 0061 against mariopartyrd/partyboard 98ac07fd1e8f7ab938bbb6fe75789fad99419010 (CC0-1.0; ADR 0009 section 5).
+hsfman: Hu3DModelKill reads a particle model's anim before freeing its blocks, on MPT_PC
+Applied in order by runtimes/gc_wii/mp4/CMakeLists.txt with `git apply`.
+
+Issue #111 (ASan sweep, SR-6). For a hook model (a particle system), Hu3DModelKill frees every
+HEAP_DATA block under the model's mallocNo and then, for HU3D_ATTR_PARTICLE_KILL, reads
+hookData->anim to kill the sprite animation. hookData is one of the blocks just freed, so the 8-byte
+pointer came from freed memory (the ASan sweep caught it in Manta Rings' teardown, through
+CharModelKill). Nothing allocates in between, so the pointer was still the record's; on PC it is now
+read first, then the blocks are freed and the animation killed as before.
+
+diff --git a/src/game/hsfman.c b/src/game/hsfman.c
+index 3af78cc..8c81d21 100644
+--- a/src/game/hsfman.c
++++ b/src/game/hsfman.c
+@@ -593,11 +593,27 @@ void Hu3DModelKill(s16 arg0) {
+         layerNum[temp_r31->layerNo] -= 1;
+ 
+         if ((temp_r31->attr & HU3D_ATTR_HOOKFUNC) != 0) {
++#ifdef MPT_PC
++            /* The particle record (hookData) is one of the blocks freed under mallocNo: take its
++             * anim before the free, not after (patch 0061). */
++            {
++                ANIMDATA *anim = NULL;
++                if ((temp_r31->attr & HU3D_ATTR_PARTICLE_KILL) != 0) {
++                    copy = temp_r31->hookData;
++                    anim = copy->anim;
++                }
++                HuMemDirectFreeNum(HEAP_DATA, temp_r31->mallocNo);
++                if ((temp_r31->attr & HU3D_ATTR_PARTICLE_KILL) != 0) {
++                    HuSprAnimKill(anim);
++                }
++            }
++#else
+             HuMemDirectFreeNum(HEAP_DATA, temp_r31->mallocNo);
+             if ((temp_r31->attr & HU3D_ATTR_PARTICLE_KILL) != 0) {
+                 copy = temp_r31->hookData;
+                 HuSprAnimKill(copy->anim);
+             }
++#endif
+             temp_r31->hsf = NULL;
+             if (modelKillAllF == 0) {
+                 HuMemDCFlush(HEAP_DATA);

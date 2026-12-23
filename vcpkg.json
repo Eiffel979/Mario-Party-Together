@@ -28,6 +28,14 @@
       "name": "json-schema-validator",
       "$comment": "rules/ validates ruleset files against rules/schema (JSON Schema draft-07, P2-40). MIT, built on nlohmann-json."
     },
+    {
+      "name": "miniupnpc",
+      "$comment": "UPnP-IGD port mapping for the netplay upnp candidate (ADR 0015 section 4, P2-37). BSD-3-Clause (ADR 0012 table). Download approved by the user, 2026-12-16."
+    },
+    {
+      "name": "zstd",
+      "$comment": "Compresses netplay recovery and rejoin transfers in net/ (ADR 0014 rule 10, P2-35), level 3. We take the BSD-3-Clause side of its dual licence (ADR 0012 table)."
+    },
     "doctest",
     {
       "name": "rmlui",

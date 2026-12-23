@@ -1,0 +1,32 @@
+Apply order 0059 against mariopartyrd/partyboard 98ac07fd1e8f7ab938bbb6fe75789fad99419010 (CC0-1.0; ADR 0009 section 5).
+objmain: the objman destructor no longer stores into its freed block, on MPT_PC
+Applied in order by runtimes/gc_wii/mp4/CMakeLists.txt with `git apply`.
+
+Issue #111 (ASan sweep, SR-6). omOvlKill marks the objman process killed (HuPrcChildKill) and then
+frees every default-numbered HEAP_SYSTEM block, objman's included. The process ends later, in
+HuPrcCall, and its destructor omDestroyObjMan stored obj_last = -1 into that freed block: a free
+block's data, or, if anything allocated in between, another owner's data (the ASan sweep caught the
+store as a write to a poisoned HuMem block in the first E2 row, Manta Rings). Only omMain reads
+obj_last, and it runs as the objman process itself, so nothing reads the value after the destructor.
+On PC the store is left out. Free block data is never hashed and is cleared when it is allocated
+(patch 0026), so with no allocation in between nothing observable changes.
+
+diff --git a/src/game/objmain.c b/src/game/objmain.c
+index fa609ba..ce0c576 100644
+--- a/src/game/objmain.c
++++ b/src/game/objmain.c
+@@ -262,7 +262,14 @@ void omDestroyObjMan(void)
+ {
+     Process *process = HuPrcCurrentGet();
+     omObjMan *objman = process->user_data;
++#ifdef MPT_PC
++    /* omOvlKill frees objman (HuMemDirectFreeNum) before this process ends and its destructor runs,
++     * so the store would land in a freed block, or in a block allocated since. Nothing reads obj_last
++     * after the process ends (only omMain, which runs as this process), so it is left out. */
++    (void)objman;
++#else
+     objman->obj_last = -1;
++#endif
+     OSReport("objman>Destory ObjMan\n");
+ }
+ 

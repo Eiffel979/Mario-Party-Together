@@ -35,6 +35,8 @@ class InputSender {
   std::vector<Block> build(std::size_t max_body) const;
   // A tag from takeAckedTags(). Tags of other senders are harmless: they are checked.
   void onAcked(std::uint64_t tag);
+  // Forgets every frame before `frame` and starts there (ADR 0014: the other side jumped to it).
+  void restartAt(std::uint64_t frame);
 
   std::uint64_t oldestUnacked() const { return oldest_; }
   // One past the last frame held without a gap from oldestUnacked().
