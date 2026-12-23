@@ -237,6 +237,20 @@ jobs:
       - name: Test
         run: ctest --preset ${{ matrix.preset }}
 
+      # P2-70 (O2, O3): the recovery model over 1000 seeds, in 4 processes. Each seed picks its link
+      # profile (perfect, lan, o2, o6 or bad), peers, joins and faults, so every profile gets about
+      # 200 seeds. The Test step above ran the model's 21 fixed seeds and the other net_sim_fake
+      # cases, one-way outages among them. A failure prints the seed and the command to repeat it.
+      # A step, not a job of its own: the test program is already built here.
+      - name: Recovery model, 1000 seeds
+        shell: bash
+        timeout-minutes: 10
+        run: |
+          py=$(command -v python3 || command -v python)
+          exe="build/${{ matrix.preset }}/net/mpt_net_lockstep_tests"
+          [ -f "$exe.exe" ] && exe="$exe.exe"
+          "$py" tests/net/recovery_seeds.py --exe "$exe" --seeds 0-1000
+
       # E10's record (docs/phases/phase-1.md section 4): which test and case covers each synthetic
       # SDK-layer item on this OS. The Test step above already ran the check; this prints its map.
       - name: E10 coverage map

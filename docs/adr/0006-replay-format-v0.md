@@ -137,5 +137,5 @@ No core contract changes (ruling M4-A). `FrameLoopHooks`, `ITitleRuntime`, `ITit
 3. **Reading.** The reader accepts v0 and v1 and refuses any other version.
    - v0: the slot must be empty, and no digest follows. Every rule of the P1-05 amendment still holds.
    - v1: the digest must match, the bytes must decode as a canonical ruleset, and its title must be the header's title. An empty slot must have an all-zero digest.
-4. **Fixtures.** A committed fixture in v1 must carry a ruleset. `tests/compliance/mptr.py` reads v0 only, so the scanner refuses every v1 fixture until qa-reviewer extends it.
+4. **Fixtures.** A committed fixture in v1 must carry a ruleset. `tests/compliance/mptr.py` reads v0 and v1 (since P2-70) and applies the same rules as the C++ reader, the canonical form of the ruleset included.
 5. **Playback.** `session_config_for` decodes the slot into `SessionConfig::rules`, so `--verify-replay` applies the recorded ruleset. This replaces "The rules stay nullopt" in point 7 of the P1-05 amendment.
