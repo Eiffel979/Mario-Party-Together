@@ -23,8 +23,8 @@ inline rules::TitleRules made_up_title(std::string_view title = "mp5", std::stri
   for (std::string_view option : rules::kRuleOptions) {
     const bool off = std::find(unsupported.begin(), unsupported.end(), option) != unsupported.end();
     caps += (caps.empty() ? "\"" : ",\"") + std::string(option) + "\":" +
-            (off ? R"({"status":"unsupported","reason":"the made-up reason for )" + std::string(option) + "\"}"
-                 : std::string(R"({"status":"supported","hook":"made-up hook"})"));
+            (off ? R"({"status":"unsupported","reason":"The made-up reason for )" + std::string(option) + R"(.","note":"DEVNOTE )" + std::string(option) + "\"}"
+                 : std::string(R"({"status":"supported","hook":"DEVNOTE hook"})"));
   }
   const std::string t(title);
   const std::string json = R"({"format":"mpt.title_rules","version":1,"title":")" + t + R"(","frame_rate":60,
@@ -34,19 +34,19 @@ inline rules::TitleRules made_up_title(std::string_view title = "mp5", std::stri
     "bonus_star_awards":["most_coins","lucky"],
     "pool_required_types":["4p","1v3"],
     "capabilities":{)" + caps + R"(},
-    "boards":[{"id":")" + t + R"(.board.north_pier","party":true},{"id":")" + t + R"(.board.south_pier","party":true,"unlock_required":true},
-              {"id":")" + t + R"(.board.practice","party":false}],
+    "boards":[{"id":")" + t + R"(.board.north_pier","name":"North Pier","party":true},{"id":")" + t + R"(.board.south_pier","name":"Sailor's South Pier","party":true,"unlock_required":true},
+              {"id":")" + t + R"(.board.practice","name":"Practice","party":false}],
     "minigames":[
-      {"id":")" + t + R"(.minigame.alpha","type":"4p","party_eligible":true,"tags":["quick"]},
-      {"id":")" + t + R"(.minigame.bravo","type":"4p","party_eligible":true,"tags":["mash"]},
-      {"id":")" + t + R"(.minigame.charlie","type":"1v3","party_eligible":true,"tags":["mash"]},
-      {"id":")" + t + R"(.minigame.delta","type":"special","party_eligible":true,"tags":[],"excludable":false},
-      {"id":")" + t + R"(.minigame.golf","type":"special","party_eligible":false,"tags":["solo"]}
+      {"id":")" + t + R"(.minigame.alpha","name":"Alpha!","type":"4p","party_eligible":true,"tags":["quick"]},
+      {"id":")" + t + R"(.minigame.bravo","name":"Bravo","type":"4p","party_eligible":true,"tags":["mash"]},
+      {"id":")" + t + R"(.minigame.charlie","name":"Charlie","type":"1v3","party_eligible":true,"tags":["mash"]},
+      {"id":")" + t + R"(.minigame.delta","name":"Delta","type":"special","party_eligible":true,"tags":[],"excludable":false},
+      {"id":")" + t + R"(.minigame.golf","name":"Golf","type":"special","party_eligible":false,"tags":["solo"]}
     ],
     "options":[
-      {"key":")" + t + R"(.option.turbo_dice","type":"bool","hook":"made-up hook"},
-      {"key":")" + t + R"(.option.wind","type":"int","min":-3,"max":3,"hook":"made-up hook"},
-      {"key":")" + t + R"(.option.camera","type":"string","values":["near","far"],"hook":"made-up hook"}
+      {"key":")" + t + R"(.option.turbo_dice","name":"Turbo-Dice","type":"bool","hook":"DEVNOTE hook"},
+      {"key":")" + t + R"(.option.wind","name":"Wind","type":"int","min":-3,"max":3,"hook":"DEVNOTE hook"},
+      {"key":")" + t + R"(.option.camera","name":"Camera","type":"string","values":["near","far"],"hook":"DEVNOTE hook"}
     ]})";
   auto parsed = rules::parse_title_rules(json);
   if (const Result* bad = std::get_if<Result>(&parsed)) FAIL(bad->error());

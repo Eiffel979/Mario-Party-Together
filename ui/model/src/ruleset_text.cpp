@@ -6,7 +6,6 @@
 #include <utility>
 #include <variant>
 
-#include "mpt/asset_import/known_dumps.h"
 #include "mpt/core/content_id.h"
 
 namespace mpt::ui {
@@ -21,6 +20,9 @@ using rules::TitleRules;
 // P2-12: remove mp4 here once Mp4Adapter::applyRuleset applies the rule hooks. The notices
 // in the ruleset picker and editor go away with it.
 constexpr std::array kNoRuleHooks = {TitleId::mp4};
+
+// The JSON and schema libraries quote the file in their messages, in any length.
+constexpr std::size_t kMaxDetail = 160;
 
 bool starts_with(std::string_view text, std::string_view prefix) { return text.substr(0, prefix.size()) == prefix; }
 
@@ -174,9 +176,14 @@ std::string not_applied_notice(const std::vector<TitleId>& titles) {
          " not apply custom rules yet. You can make, check and save rulesets now, but a party still uses the game's own rules.";
 }
 
-std::string title_name(TitleId title) { return std::string(asset_import::title_display_name(title)); }
+std::string title_name(TitleId title) { return std::string(rules::title_name(title)); }
 
-std::string content_name(std::string_view id, const TitleRules* /*title*/) {
+std::string content_name(std::string_view id, const TitleRules* title) {
+  if (title) {
+    if (const rules::BoardRule* b = title->board(id)) return b->name;
+    if (const rules::MinigameRule* m = title->minigame(id)) return m->name;
+    if (const TitleOptionRule* o = title->option(id)) return o->name;
+  }
   const std::optional<ContentId> parsed = ContentId::parse(id);
   const std::string_view name = parsed ? parsed->name() : id;
   std::string out;
@@ -204,6 +211,41 @@ std::string type_name(MinigameType type) {
     case MinigameType::special: return "board event";
   }
   return "other";
+}
+
+std::string one_line(std::string_view text, std::size_t max_chars) {
+  std::string out;
+  std::size_t count = 0;
+  bool gap = false;
+  for (std::size_t i = 0; i < text.size();) {
+    const auto lead = static_cast<unsigned char>(text[i]);
+    const std::size_t size = lead < 0x80 ? 1 : lead >= 0xC2 && lead < 0xE0 ? 2 : lead >= 0xE0 && lead < 0xF0 ? 3 : lead >= 0xF0 && lead < 0xF5 ? 4 : 0;
+    char32_t c = size < 2 ? lead : lead & (0x7Fu >> size);
+    bool ok = size > 0 && i + size <= text.size();
+    for (std::size_t k = 1; ok && k < size; ++k) {
+      const auto next = static_cast<unsigned char>(text[i + k]);
+      ok = (next & 0xC0) == 0x80;
+      c = (c << 6) | (next & 0x3Fu);
+    }
+    if (ok && ((size == 3 && c < 0x800) || (size == 4 && (c < 0x10000 || c > 0x10FFFF)) || (c >= 0xD800 && c < 0xE000))) ok = false;
+    const bool shown = ok && c > 0x20 && !(c >= 0x7F && c <= 0xA0) && c != 0x61C && !(c >= 0x200B && c <= 0x200F) &&
+                       !(c >= 0x2028 && c <= 0x202E) && !(c >= 0x2060 && c <= 0x206F) && c != 0xFEFF;
+    if (!shown) {
+      gap = !out.empty();
+      i += ok ? size : 1;
+      continue;
+    }
+    if (count + (gap ? 1 : 0) >= max_chars) return out + "...";
+    if (gap) {
+      out += ' ';
+      ++count;
+    }
+    gap = false;
+    out += text.substr(i, size);
+    ++count;
+    i += size;
+  }
+  return out;
 }
 
 std::string sentence(std::string_view text) {
@@ -249,7 +291,7 @@ std::string explain(const Diagnostic& d, const Ruleset* ruleset, const TitleRule
   const std::string entry = entry_at(ruleset, d.path);
   if (d.code == "unsupported" && title) {
     if (starts_with(d.path, "/title_options/")) return game + " has no such option.";
-    if (const rules::Capability* c = refusal(*title, d.path)) return game + " can't do this: " + sentence(with_names(c->note, title));
+    if (const rules::Capability* c = refusal(*title, d.path)) return sentence(c->reason);
     if (under(d.path, "/length")) return game + " counts a party in " + title->length.unit + ".";
   }
   if (d.code == "contract" && !d.path.empty()) return "This version of Mario Party Together can't apply this yet.";
@@ -309,7 +351,7 @@ std::string explain_bad_file(const rules::Diagnostics& diagnostics) {
   if (const std::size_t dash = detail.rfind(" - "); starts_with(detail, "At least one subschema") && dash != std::string_view::npos)
     detail.remove_prefix(dash + 3);
   if (detail == "unexpected instance type") detail = "it holds the wrong kind of value";
-  return text + " Details: " + sentence(detail);
+  return text + " Details: " + sentence(one_line(detail, kMaxDetail));
 }
 
 }  // namespace mpt::ui

@@ -4,6 +4,7 @@
 // means, and why an option is not available. Everything about a title comes from its
 // rules::TitleRules, never from a list in ui/.
 
+#include <cstddef>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -25,11 +26,15 @@ std::string not_applied_notice(const std::vector<TitleId>& titles);
 
 std::string title_name(TitleId title);
 // The player's name for a board, minigame, title option, tag or option value of `title` (null
-// when unknown). The only place that names content: when the title data carries display
-// names, look them up here first. Until then, and for what has none, the name is made from
-// the ID: "Example Board" for "mp5.board.example_board".
+// when unknown). The only place that names content: the title data's display name, or, for what
+// has none (tags, values, content the title does not know), one made from the ID: "Example
+// Board" for "mp5.board.example_board".
 std::string content_name(std::string_view id, const rules::TitleRules* title);
 std::string type_name(rules::MinigameType type);  // "4-player", "1 vs 3", ...
+
+// Text of unknown origin on one line: control and direction characters and broken UTF-8 become
+// spaces, and after `max_chars` characters it ends in "...".
+std::string one_line(std::string_view text, std::size_t max_chars);
 
 // First letter up, full stop at the end.
 std::string sentence(std::string_view text);

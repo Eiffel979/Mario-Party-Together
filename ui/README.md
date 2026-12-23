@@ -40,7 +40,8 @@ the next choice, and Start or Ctrl+S saves.
 
 - **Everything comes from `rules::TitleRules`**: ranges, defaults, boards, minigames, title
   options and which options are supported. `ui/` names no title's options. Content is
-  named by `content_name()` (`ruleset_text`) alone, for now from the content ID.
+  named by `content_name()` (`ruleset_text`) alone: the title data's name, else the content ID.
+  Only `Capability::reason` is shown, never `note` or a hook; the screen tests check every screen.
 - **An option the title cannot honour** is a disabled row with the reason from
   `rules/titles/<id>.json`, in the last section, "Not available in <title>", which is folded
   until selected. If a file sets it anyway, the row stays in its usual place with the error,

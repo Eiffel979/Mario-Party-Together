@@ -120,7 +120,7 @@ TEST_CASE("an unsupported option that a file sets shows its reason at its row an
   CHECK(limit.disabled);
   CHECK(limit.value == "30 seconds");
   REQUIRE(limit.errors.size() == 1);
-  CHECK(limit.errors[0] == "Mario Party 5 can't do this: The made-up reason for minigame_time_limit.");
+  CHECK(limit.errors[0] == "The made-up reason for minigame_time_limit.");
   REQUIRE(row(e, "coins.starting.per_seat").errors.size() == 1);
   press(e, "time_limit");
   press(e, "coins.starting.per_seat");
@@ -206,7 +206,7 @@ TEST_CASE("boards: the game's choice, one, or a random draw") {
   CHECK(e.ruleset().boards->pool == std::vector<std::string>{"mp5.board.north_pier"});
   CHECK(row(e, "board").value == "North Pier");
   turn(e, "board", -1);
-  CHECK(row(e, "board").value == "South Pier");  // wraps, and skips the board no party can use
+  CHECK(row(e, "board").value == "Sailor's South Pier");  // wraps, and skips the board no party can use
   CHECK(row(e, "board").hint.find("unlocked") != std::string::npos);
   press(e, "boards");
   CHECK(e.ruleset().boards->pool.size() == 2);
@@ -237,7 +237,7 @@ TEST_CASE("title options: each type, from the title's declaration") {
   const std::string turbo = "option:mp5.option.turbo_dice";
   const std::string wind = "option:mp5.option.wind";
   const std::string camera = "option:mp5.option.camera";
-  CHECK(row(e, turbo).label == "Turbo Dice");
+  CHECK(row(e, turbo).label == "Turbo-Dice");
   press(e, turbo);
   turn(e, wind, -2);
   press(e, camera);
@@ -354,11 +354,72 @@ TEST_CASE("a filter by type or tag is kept exactly until the pool itself is chan
   CHECK(e.pool_note().empty());
 }
 
-TEST_CASE("names of content come from the ID when the title data has none") {
+TEST_CASE("names come from the title data, and from the ID for what it does not name") {
   const rules::TitleRules title = made_up_title();
-  CHECK(content_name("mp5.board.north_pier", &title) == "North Pier");
-  CHECK(content_name("mp5.board.north_pier", nullptr) == "North Pier");
+  CHECK(content_name("mp5.board.south_pier", &title) == "Sailor's South Pier");
+  CHECK(content_name("mp5.minigame.alpha", &title) == "Alpha!");
+  CHECK(content_name("mp5.option.turbo_dice", &title) == "Turbo-Dice");
+  CHECK(content_name("mp5.board.atlantis_deep", &title) == "Atlantis Deep");
+  CHECK(content_name("mp5.board.south_pier", nullptr) == "South Pier");
   CHECK(content_name("rapid_press", &title) == "Rapid Press");
+  CHECK(title_name(TitleId::mp5) == rules::title_name(TitleId::mp5));
+  RulesetEditor e({title});
+  e.open(parsed(file_text("Shared", R"(,"minigames":{"include":{"ids":["mp5.minigame.alpha"]}})")), "file:x");
+  CHECK(e.pool_rows()[index_of(e.pool_rows(), "mp5.minigame.alpha")].label == "Alpha!");
+}
+
+TEST_CASE("developer notes and hooks are never in the editor's text") {
+  std::vector<std::string> all;
+  for (std::string_view option : rules::kRuleOptions) all.emplace_back(option);
+  for (const std::vector<std::string>& unsupported : {all, std::vector<std::string>{}}) {
+    RulesetEditor e({made_up_title("mp5", "turns", unsupported)});
+    e.open(parsed(file_text("A", R"(,"boards":{"selection":"fixed","pool":["mp5.board.north_pier"]},"length":{"turns":7},
+        "coins":{"starting":400},"stars":{"cost":1,"starting":90,"to_win":5},"bonus_stars":{"enabled":true,"awards":["lucky"]},
+        "items":{"exclude":["mp5.item.key"]},"spaces":{"exclude":["mp5.space.blue"]},"cpu":{"difficulty":"hard"},
+        "minigames":{"exclude":{"types":["4p"]}},"minigame_time_limit_seconds":30,"title_options":{"mp5.option.wind":9})")),
+           "file:x");
+    for (int round = 0; round < 2; ++round) {  // as the file sets it, then with nothing set
+      if (has_row(e, "unavailable")) press(e, "unavailable");
+      std::vector<std::string> text = messages(e);
+      for (const std::vector<EditorRow>* rows : {&e.rows(), &e.pool_rows()})
+        for (const EditorRow& r : *rows) text.insert(text.end(), {r.label, r.value, r.hint});
+      for (const std::string& line : text) {
+        INFO(line);
+        CHECK(line.find("DEVNOTE") == std::string::npos);
+        CHECK(line.find("EVNOTE") == std::string::npos);
+      }
+      e.open_defaults(TitleId::mp5, "Mine");
+    }
+  }
+}
+
+TEST_CASE("the pool starts at the first single minigame, right below \"Every minigame\"") {
+  RulesetEditor e({made_up_title()});
+  e.open_defaults(TitleId::mp5, "Mine");
+  const std::size_t start = index_of(e.pool_rows(), "mp5.minigame.alpha");
+  for (std::size_t i = 0; i < e.pool_rows().size(); ++i) CHECK(e.pool_rows()[i].start == (i == start));
+  CHECK(e.pool_rows()[start - 1].section);
+  CHECK(e.pool_rows()[start - 2].id == "pool.all");
+}
+
+TEST_CASE("text of unknown origin becomes one short line") {
+  CHECK(one_line("plain text", 160) == "plain text");
+  CHECK(one_line(std::string_view("\x1b[31mred\r\n\t\0x", 13), 160) == "[31mred x");
+  CHECK(one_line("a\xE2\x80\xAE" "b\xC2\x85" "c\xEF\xBB\xBF", 160) == "a b c");
+  CHECK(one_line("a\xFF\xC3", 160) == "a");
+  CHECK(one_line("\xC3\xA9t\xC3\xA9 \xF0\x9F\x8E\xB2", 160) == "\xC3\xA9t\xC3\xA9 \xF0\x9F\x8E\xB2");
+  CHECK(one_line("\xC3\xA9\xC3\xA9\xC3\xA9\xC3\xA9", 3) == "\xC3\xA9\xC3\xA9\xC3\xA9...");
+  CHECK(one_line("abc", 3) == "abc");
+
+  rules::Diagnostic d;
+  d.severity = rules::Severity::error;
+  d.code = "schema";
+  d.path = "/stars/cost";
+  d.message = "bad value \n\x07" + std::string(1000, 'x');
+  const std::string shown = explain_bad_file({d});
+  CHECK(shown.size() < 260);
+  CHECK(std::none_of(shown.begin(), shown.end(), [](char c) { return static_cast<unsigned char>(c) < 0x20; }));
+  CHECK(shown.find("Details: Bad value xxx") != std::string::npos);
 }
 
 TEST_CASE("errors and warnings are apart") {

@@ -314,6 +314,7 @@ void RulesetScreens::bind(Rml::DataModelConstructor& c) {
     s.RegisterMember("disabled", &Row::disabled);
     s.RegisterMember("adjustable", &Row::adjustable);
     s.RegisterMember("set", &Row::set);
+    s.RegisterMember("start", &Row::start);
   }
   c.RegisterArray<std::vector<Card>>();
   c.RegisterArray<std::vector<Row>>();
@@ -437,6 +438,7 @@ RulesetScreens::Row RulesetScreens::row_of(const EditorRow& r) {
   row.disabled = r.disabled;
   row.adjustable = static_cast<bool>(r.adjust);
   row.set = r.set;
+  row.start = r.start;
   return row;
 }
 

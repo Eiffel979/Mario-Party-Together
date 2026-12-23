@@ -21,6 +21,7 @@
 
 #include "focus_rml.h"
 #include "mpt/input/sdl_input.h"
+#include "mpt/rules/title_rules.h"
 #include "mpt/ui/launcher.h"
 #include "mpt/ui/model/ruleset_store.h"
 #include "overlay.h"
@@ -124,6 +125,29 @@ struct App {
   void send(const SDL_Event& e) {
     overlay->handleEvent(e);
     frames();
+    check_no_notes();
+  }
+  // Nothing written for developers may be on any screen, after any step of any test here.
+  void check_no_notes() const {
+    static const std::vector<std::string> kNotes = [] {
+      std::vector<std::string> out = {"P2-", "ADR", "Phase 2", "phase-2", "hook"};
+      // Without the first letter, which a sentence would turn into a capital.
+      const auto add = [&](const std::string& note) {
+        if (note.size() > 1) out.push_back(note.substr(1));
+      };
+      for (const rules::TitleRules& t : rules::builtin_title_rules()) {
+        for (const auto& [option, c] : t.capabilities) add(c.note);
+        for (const rules::TitleOptionRule& o : t.options) add(o.hook);
+      }
+      return out;
+    }();
+    REQUIRE(kNotes.size() > 10);
+    const std::string now = text();
+    for (const std::string& note : kNotes) {
+      if (now.find(note) == std::string::npos) continue;
+      INFO(title() << " shows: " << note);
+      FAIL_CHECK("developer text on screen");
+    }
   }
   void pad_event(SDL_GamepadButton button, bool down) {
     SDL_Event e{};
@@ -487,7 +511,7 @@ TEST_CASE("a draft from a file: messages at their fields, not for a room, and fi
   app.down_to("Party length in turns");
   CHECK(app.on("Problem: Choose 10 to 50 turns, in steps of 5."));
   app.down_to("Minigame time limit");
-  CHECK(app.on("Problem: Mario Party 4 can't do this:"));
+  CHECK(app.on("Problem: Mario Party 4 can't limit minigame time yet."));
   app.shot("11-validation-errors");
   app.confirm();  // removes it: the focus goes on to the next option, not back to the top
   CHECK(app.on("Starting coins"));
@@ -504,7 +528,16 @@ TEST_CASE("a draft from a file: messages at their fields, not for a room, and fi
   app.confirm();
   REQUIRE(app.title() == "Minigames");
   app.check_all_reachable();
-  app.down_to("All battle minigames");
+  CHECK(app.on("Manta Rings"));  // one minigame, not a whole group
+  app.shot("20-minigames-start");
+  app.pad(SDL_GAMEPAD_BUTTON_DPAD_UP);
+  CHECK(app.on("Every minigame"));
+  app.pad(SDL_GAMEPAD_BUTTON_DPAD_DOWN);
+  app.confirm();  // a stray press takes out one
+  CHECK(app.on("Out"));
+  app.confirm();
+  CHECK(app.shows("Toad's Quick Draw"));  // the title data's name
+  app.up_to("All battle minigames");
   app.shot("13-minigames");
   app.confirm();
   CHECK_FALSE(app.shows("Problem:"));
@@ -708,6 +741,20 @@ TEST_CASE("a long list of problems can be read with a controller") {
   CHECK(box->GetScrollTop() == 0.0f);
   app.pad(SDL_GAMEPAD_BUTTON_DPAD_LEFT);
   CHECK_FALSE(app.focus()->GetId() == "read");
+  // Every option MP4 can't do, set and not set, passes check_no_notes() on the way down.
+  app.up_to("Edit");
+  app.confirm();
+  REQUIRE(app.title() == "Edit ruleset");
+  CHECK(app.shows("can't limit minigame time yet."));
+  app.down_to("Save as a draft");
+  app.pad(SDL_GAMEPAD_BUTTON_EAST);
+  app.pad(SDL_GAMEPAD_BUTTON_EAST);
+  app.go(SDL_GAMEPAD_BUTTON_DPAD_UP, "New for");
+  app.confirm();
+  app.down_to("Show ");
+  app.confirm();
+  CHECK(app.shows("Mario Party 4 can't leave out items."));
+  app.down_to("Computer player level");
 }
 
 #ifdef _WIN32

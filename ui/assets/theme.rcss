@@ -186,6 +186,8 @@ body.dense .menu .btn { width: auto; }
 .side.scrolls { tab-index: auto; focus: auto; }
 .side.scrolls:focus { border-color: #5ee0b5; }
 .side * { focus: none; }
+/* Names and messages may hold words of any length from a file. */
+body.dense h1, .side p, .card p, .row p, .row .value, .panel p, .error, .notice { word-break: break-word; }
 
 .row {
   tab-index: auto;

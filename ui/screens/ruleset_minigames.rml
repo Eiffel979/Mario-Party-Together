@@ -13,7 +13,7 @@
   <div class="group-bar">{{list_group}}</div>
   <div class="list rows snap">
     <div data-for="r, i : pool_rows">
-      <div class="row" data-attr-row="i" data-class-section="r.section" data-class-first="r.section &amp;&amp; i == 0" data-attr-group="r.label" data-class-off="r.disabled" data-class-set="r.set" data-event-click="pool_activate(i)" autofocus="">
+      <div class="row" data-attr-row="i" data-class-section="r.section" data-class-first="r.section &amp;&amp; i == 0" data-attr-group="r.label" data-class-off="r.disabled" data-class-set="r.set" data-event-click="pool_activate(i)" data-attrif-autofocus="r.start">
         <div class="line">
           <span class="label">{{r.label}}</span>
           <span class="value" data-if="!r.section">{{r.value}}</span>

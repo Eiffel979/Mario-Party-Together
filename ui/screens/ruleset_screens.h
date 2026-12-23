@@ -70,7 +70,7 @@ class RulesetScreens {
   };
   struct Row {
     Rml::String label, value, hint, error, warning;
-    bool section = false, disabled = false, adjustable = false, set = false;
+    bool section = false, disabled = false, adjustable = false, set = false, start = false;
     bool operator==(const Row&) const = default;
   };
   struct Option {  // a button of the confirm screen

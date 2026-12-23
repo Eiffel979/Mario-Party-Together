@@ -189,7 +189,7 @@ void RulesetEditor::add_blocked(std::string id, std::string label, std::string p
 std::optional<std::string> RulesetEditor::blocked(std::string_view option) const {
   const rules::Capability& c = title_->capability(option);
   if (c.supported) return std::nullopt;
-  return sentence(c.note);
+  return sentence(c.reason);  // never c.note: that is for developers
 }
 
 std::string RulesetEditor::not_yet(std::string_view option) const {
@@ -597,15 +597,22 @@ void RulesetEditor::build_pool() {
   };
 
   heading("Groups");
-  group("pool.all", "Every minigame", [](const MinigameRule&) { return true; });
   std::set<std::string> tags;
   for (const MinigameRule& m : title_->minigames)
     if (m.party_eligible) tags.insert(m.tags.begin(), m.tags.end());
   for (const std::string& tag : tags)
     group("pool.tag:" + tag, content_name(tag, title_), [&](const MinigameRule& m) { return contains(m.tags, tag); });
 
-  for (MinigameType type : {MinigameType::four_player, MinigameType::one_vs_three, MinigameType::two_vs_two, MinigameType::battle,
-                            MinigameType::duel, MinigameType::bowser, MinigameType::special}) {
+  constexpr MinigameType kTypes[] = {MinigameType::four_player, MinigameType::one_vs_three, MinigameType::two_vs_two,
+                                     MinigameType::battle,      MinigameType::duel,         MinigameType::bowser,
+                                     MinigameType::special};
+  for (MinigameType type : kTypes)
+    group("pool.type:" + std::string(rules::to_string(type)), "All " + type_name(type) + " minigames",
+          [&](const MinigameRule& m) { return m.type == type; });
+  group("pool.all", "Every minigame", [](const MinigameRule&) { return true; });
+
+  bool first = true;
+  for (MinigameType type : kTypes) {
     std::vector<const MinigameRule*> games;
     for (const MinigameRule& m : title_->minigames)
       if (m.party_eligible && m.type == type) games.push_back(&m);
@@ -613,14 +620,13 @@ void RulesetEditor::build_pool() {
     std::string name = type_name(type) + " minigames";
     name.front() = sentence(name).front();
     heading(name);
-    group("pool.type:" + std::string(rules::to_string(type)), "All " + type_name(type) + " minigames",
-          [&](const MinigameRule& m) { return m.type == type; });
     for (const MinigameRule* m : games) {
       EditorRow row;
       const std::string id = m->id.str();
       const bool in = !out.contains(id);
       row.id = id;
       row.label = content_name(id, title_);
+      row.start = std::exchange(first, false);
       row.value = in ? "In" : "Out";
       row.set = in;
       if (m->excludable || !in) {

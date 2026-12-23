@@ -34,6 +34,7 @@ struct EditorRow {
   bool section = false;   // a heading: cannot take focus
   bool disabled = false;  // cannot be set here; one that a file did set can only be removed
   bool set = false;       // the ruleset sets this option
+  bool start = false;     // where the focus starts, on a screen that marks a row
   bool summary = false;   // named in the short summary when set
   std::vector<std::string> pointers{};  // the JSON pointers whose messages belong here
   std::vector<std::string> errors{};
@@ -62,7 +63,8 @@ class RulesetEditor {
   void set_description(std::string description);
 
   const std::vector<EditorRow>& rows() const { return rows_; }
-  // The minigame pool, one row per minigame that a party can play, plus the groups.
+  // The minigame pool: the groups, "Every minigame" last, then one row per minigame that a
+  // party can play. The first of those is the start, so that one press can't empty the pool.
   const std::vector<EditorRow>& pool_rows() const { return pool_rows_; }
   // Messages that belong to no row.
   const std::vector<std::string>& general() const { return general_; }
