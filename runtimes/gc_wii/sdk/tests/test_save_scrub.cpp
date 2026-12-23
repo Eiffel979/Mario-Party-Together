@@ -1,0 +1,208 @@
+// ADR 0014 rules 2 and 3 on synthetic games: the save-state scrub of dead stack (written copy only)
+// and the switch check. No game code, no game data.
+#include <cstdlib>
+#include <cstring>
+
+#include "harness.h"
+#include "mpt_gc/coro.h"
+#include "mpt_gc/os.h"
+#include "mpt_gc/vi.h"
+
+using namespace mpt;
+using namespace mpt::gc;
+using namespace mpt::gc::test;
+
+namespace {
+
+// The arena's bytes in a state with no registered regions: the arena is its last part.
+std::span<const std::byte> arenaIn(const std::vector<std::byte>& state, const Sdk& sdk) {
+  return std::span<const std::byte>(state).subspan(state.size() - sdk.arenaSize(), sdk.arenaSize());
+}
+
+std::vector<std::byte> liveArena(const Sdk& sdk) {
+  return std::vector<std::byte>(sdk.arenaBase(), sdk.arenaBase() + sdk.arenaSize());
+}
+
+OSThread g_worker;
+void* g_worker_stack_mark = nullptr;
+
+// A deep call that returns: it leaves a dead frame below the worker's suspended one.
+__attribute__((noinline)) void dirtyBelow() {
+  volatile std::byte deep[8192];
+  for (std::size_t i = 0; i < sizeof deep; ++i) deep[i] = std::byte{0x3C};
+  g_worker_stack_mark = const_cast<std::byte*>(&deep[0]);
+}
+
+void* workerMain(void*) {
+  for (;;) {
+    dirtyBelow();
+    VIWaitForRetrace();
+  }
+}
+
+struct TitleCo {
+  std::byte* stack = nullptr;
+  std::size_t size = 0;
+  void* sp = nullptr;
+  void* back = nullptr;
+  int runs = 0;
+};
+TitleCo* g_co = nullptr;
+
+void coBody(void*) {
+  for (;;) {
+    dirtyBelow();
+    ++g_co->runs;
+    mpt_gc_coro_switch(&g_co->sp, g_co->back);
+  }
+}
+
+void scrubGameMain(void*) {
+  OSCreateThread(&g_worker, &workerMain, nullptr, nullptr, 0, 12, 0);
+  OSResumeThread(&g_worker);
+  // A title coroutine on an arena stack (as MP4's HuPrc processes are), entered once per frame.
+  auto* co = static_cast<TitleCo*>(OSAllocFromArenaLo(sizeof(TitleCo), 32));
+  co->size = 32 * 1024;
+  co->stack = static_cast<std::byte*>(OSAllocFromArenaLo(co->size, 32));
+  std::memset(co->stack, 0x11, co->size);
+  co->sp = mpt_gc_coro_make(co->stack, co->size, &coBody, nullptr);
+  co->back = nullptr;
+  co->runs = 0;
+  g_co = co;
+  for (;;) {
+    mpt_gc_coro_switch(&co->back, co->sp);
+    VIWaitForRetrace();
+  }
+}
+
+std::unique_ptr<Sdk> bootScrubGame() {
+  std::unique_ptr<Sdk> sdk;
+  REQUIRE(Sdk::create(SdkConfig{}, &scrubGameMain, nullptr, sdk).ok());
+  return sdk;
+}
+
+Sdk::TitleStacks titleStacks() {
+  Sdk::TitleStacks t;
+  t.stacks.push_back({g_co->stack, g_co->stack + g_co->size});
+  t.saved_sps.push_back(g_co->sp);
+  return t;
+}
+
+}  // namespace
+
+TEST_CASE("saveState scrubs dead stack in the written copy and never in the live arena") {
+  auto sdk = bootScrubGame();
+  stepN(*sdk, 5);
+  const std::vector<std::byte> before = liveArena(*sdk);
+  const std::uint64_t hash = sdk->stateHash();
+  const std::vector<std::byte> state = sdk->saveState(titleStacks());
+  CHECK(liveArena(*sdk) == before);  // rule 2: the live arena is never changed
+  CHECK(sdk->stateHash() == hash);
+
+  const Sdk::ScrubReport& r = sdk->lastScrub();
+  CHECK(r.unresolved == 0);
+  CHECK(r.stacks == 4);  // the root thread, the interrupt coroutine, the worker and the title coroutine
+  CHECK(r.whole == kMaxThreads - 2);  // every other SDK thread slot is free
+  CHECK(r.home_areas + r.fresh == r.stacks);
+  CHECK(r.bytes > 0);
+
+  // Every byte the scrub changed is paint in the copy, and the dead frames are gone.
+  const std::span<const std::byte> copy = arenaIn(state, *sdk);
+  std::uint64_t changed = 0;
+  for (std::size_t i = 0; i < before.size(); ++i) {
+    if (copy[i] == before[i]) continue;
+    ++changed;
+    REQUIRE(copy[i] == Sdk::kStackScrubPaint);
+  }
+  CHECK(changed > 4096);
+  REQUIRE(g_worker_stack_mark != nullptr);
+  const std::size_t mark = static_cast<std::size_t>(static_cast<std::byte*>(g_worker_stack_mark) - sdk->arenaBase());
+  CHECK(before[mark] == std::byte{0x3C});
+  CHECK(copy[mark] == Sdk::kStackScrubPaint);
+  // The title coroutine's stack below its saved stack pointer, and nothing in its saved frame.
+  const std::size_t co_lo = static_cast<std::size_t>(g_co->stack - sdk->arenaBase());
+  const std::size_t co_sp = static_cast<std::size_t>(static_cast<std::byte*>(g_co->sp) - sdk->arenaBase());
+  for (std::size_t i = co_lo; i < co_sp; ++i) REQUIRE(copy[i] == Sdk::kStackScrubPaint);
+  for (std::size_t i = co_sp; i < co_sp + 264; ++i) REQUIRE(copy[i] == before[i]);
+}
+
+TEST_CASE("a scrubbed state loads and runs on to the same hashes as the run that saved it") {
+  auto sdk = bootScrubGame();
+  stepN(*sdk, 7);
+  const std::vector<std::byte> state = sdk->saveState(titleStacks());
+  std::vector<std::uint64_t> first;
+  for (int i = 0; i < 20; ++i) {
+    REQUIRE(step(*sdk) == StepStatus::running);
+    first.push_back(sdk->stateHash());
+  }
+  const int runs = g_co->runs;
+  REQUIRE(sdk->loadState(state).ok());
+  std::vector<std::uint64_t> second;
+  for (int i = 0; i < 20; ++i) {
+    REQUIRE(step(*sdk) == StepStatus::running);
+    second.push_back(sdk->stateHash());
+  }
+  CHECK(first == second);
+  CHECK(g_co->runs == runs);  // the coroutine resumed from its scrubbed stack
+}
+
+TEST_CASE("a stack with no saved stack pointer in it is left as it is and reported") {
+  auto sdk = bootScrubGame();
+  stepN(*sdk, 3);
+  Sdk::TitleStacks t = titleStacks();
+  t.saved_sps.clear();
+  (void)sdk->saveState(t);
+  CHECK(sdk->lastScrub().unresolved == 1);
+  CHECK(sdk->lastScrub().stacks == 3);
+}
+
+namespace {
+int g_compares = 0;
+int compareAndWait(const void* a, const void* b) {
+  ++g_compares;
+  VIWaitForRetrace();  // an SDK call boundary that leaves the stack, under the CRT's qsort
+  return *static_cast<const int*>(a) - *static_cast<const int*>(b);
+}
+
+void qsortGameMain(void*) {
+  int values[4] = {3, 1, 2, 0};
+  VIWaitForRetrace();
+  std::qsort(values, 4, sizeof values[0], &compareAndWait);
+  for (;;) VIWaitForRetrace();
+}
+
+struct SwitchCheckOn {
+  bool was = switchCheck();
+  SwitchCheckOn() { setSwitchCheck(true); }
+  ~SwitchCheckOn() { setSwitchCheck(was); }
+};
+}  // namespace
+
+TEST_CASE("the switch check passes switches under game code only") {
+  const SwitchCheckOn on;
+  auto sdk = bootScrubGame();
+  stepN(*sdk, 30);
+  CHECK(sdk->fault().empty());
+}
+
+#if defined(_WIN32) && defined(_M_X64)
+TEST_CASE("the switch check faults a switch under the CRT") {
+  const SwitchCheckOn on;
+  std::unique_ptr<Sdk> sdk;
+  REQUIRE(Sdk::create(SdkConfig{}, &qsortGameMain, nullptr, sdk).ok());
+  REQUIRE(step(*sdk) == StepStatus::running);
+  CHECK(step(*sdk) == StepStatus::faulted);
+  CHECK(g_compares == 1);
+  CHECK(sdk->fault().find("switch check (ADR 0014 rule 3)") != std::string::npos);
+  MESSAGE(sdk->fault());
+}
+
+TEST_CASE("with the switch check off, the same switch runs") {
+  setSwitchCheck(false);
+  g_compares = 0;
+  std::unique_ptr<Sdk> sdk;
+  REQUIRE(Sdk::create(SdkConfig{}, &qsortGameMain, nullptr, sdk).ok());
+  for (int i = 0; i < 12; ++i) REQUIRE(step(*sdk) == StepStatus::running);
+  CHECK(g_compares > 1);
+}
+#endif

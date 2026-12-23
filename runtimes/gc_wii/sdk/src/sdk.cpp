@@ -234,6 +234,7 @@ void runDueOffStack() {
   if (I.irq_return_slot != nullptr) fatal("interrupts re-entered from a call boundary");
   void* caller_sp = nullptr;
   I.irq_return_slot = &caller_sp;
+  checkSwitch("an SDK call boundary (due interrupts)");
   mpt_gc_switch_context(&caller_sp, s.threads[kIrqSlot].ctx_sp);
   if (!stackCanaryIntact(I, kIrqSlot) && !s.faulted) {
     s.faulted = 1;
@@ -343,6 +344,7 @@ void switchToHost() {
   // On the interrupt stack inside runDueOffStack (a fault in a handler), save that coroutine's
   // context, not the interrupted thread's: the thread is still parked in runDueOffStack.
   const std::int32_t slot = I.irq_return_slot != nullptr ? static_cast<std::int32_t>(kIrqSlot) : s.current;
+  checkSwitch("an SDK call boundary");
   mpt_gc_switch_context(&s.threads[slot].ctx_sp, I.host_sp);
 }
 
@@ -920,7 +922,70 @@ void copyArenaOut(std::byte* out, const std::byte* arena, std::size_t size) { st
 #endif
 }  // namespace
 
-std::vector<std::byte> Sdk::saveState() const {
+namespace {
+// ADR 0014 rule 2, on the written copy `out` of the arena at `arena`. See Sdk::saveState in sdk.h.
+void scrubDeadStacks(const Sdk::Impl& I, std::byte* out, const Sdk::TitleStacks& title) {
+  Sdk::ScrubReport report;
+  const SdkState& s = *I.st;
+  const auto copy = [&](const void* p) { return out + (static_cast<const std::byte*>(p) - I.arena); };
+  const auto paint = [&](const std::byte* lo, const std::byte* hi) {
+    if (hi <= lo) return;
+    std::memset(copy(lo), static_cast<int>(Sdk::kStackScrubPaint), static_cast<std::size_t>(hi - lo));
+    report.bytes += static_cast<std::uint64_t>(hi - lo);
+  };
+  struct Range {
+    const std::byte* match_lo;  // a saved stack pointer in [match_lo, hi) belongs to this stack
+    const std::byte* lo;        // the scrub starts here (above the SDK canary)
+    const std::byte* hi;
+  };
+  std::vector<Range> live;
+  std::vector<const std::byte*> sps;
+  for (std::uint32_t i = 0; i < kSlotCount; ++i) {
+    const std::byte* base = I.arena + I.stacks_offset + std::size_t{i} * I.config.thread_stack_bytes;
+    const Range r{base, base + kCanaryBytes, base + I.config.thread_stack_bytes};
+    const ThreadSlot& t = s.threads[i];
+    if (i != kIrqSlot && (t.state == ThreadState::free || t.state == ThreadState::moribund)) {
+      paint(r.lo, r.hi);
+      ++report.whole;
+      continue;
+    }
+    live.push_back(r);
+    if (t.ctx_sp != nullptr) sps.push_back(static_cast<const std::byte*>(t.ctx_sp));
+  }
+  for (const Sdk::TitleStacks::Stack& st : title.stacks) live.push_back({st.lo, st.lo, st.hi});
+  for (const void* sp : title.saved_sps)
+    if (sp != nullptr) sps.push_back(static_cast<const std::byte*>(sp));
+  const std::size_t frame = detail::context_frame_bytes();
+  const std::size_t home = detail::context_home_area_bytes();
+  for (const Range& r : live) {
+    const std::byte* sp = nullptr;
+    std::size_t found = 0;
+    for (const std::byte* c : sps)
+      if (c >= r.match_lo && c < r.hi) {
+        sp = c;
+        ++found;
+      }
+    if (found != 1 || sp + frame > r.hi) {
+      ++report.unresolved;
+      continue;
+    }
+    ++report.stacks;
+    paint(r.lo, sp);
+    if (detail::context_is_fresh(sp)) {
+      ++report.fresh;
+      paint(sp + frame, r.hi);
+    } else if (home != 0) {
+      paint(sp + frame, std::min(sp + frame + home, r.hi));
+      ++report.home_areas;
+    }
+  }
+  I.scrub = report;
+}
+}  // namespace
+
+const Sdk::ScrubReport& Sdk::lastScrub() const { return impl_->scrub; }
+
+std::vector<std::byte> Sdk::saveState(const TitleStacks& title) const {
   SaveHeader h{kSaveMagic,
                sizeof(SdkState),
                impl_->arena_size,
@@ -933,6 +998,7 @@ std::vector<std::byte> Sdk::saveState() const {
   std::memcpy(out.data(), &h, sizeof h);
   std::byte* at = out.data() + sizeof h;
   copyArenaOut(at, impl_->arena, impl_->arena_size);
+  scrubDeadStacks(*impl_, at, title);
   at += impl_->arena_size;
   for (const auto& r : impl_->config.state_regions) {
     std::memcpy(at, r.data(), r.size());
