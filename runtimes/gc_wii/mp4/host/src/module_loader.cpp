@@ -1,6 +1,7 @@
 // See module_loader.h.
 #include "module_loader.h"
 
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 
@@ -204,6 +205,27 @@ bool shutdown_module(std::string& error) {
   unload(g_loaded.handle);
   g_loaded = {};
   return true;
+}
+
+std::optional<std::uint64_t> loaded_module_cookie() {
+#if defined(_WIN32)
+  if (g_loaded.handle == nullptr) return std::nullopt;
+  const auto base = reinterpret_cast<std::uintptr_t>(g_loaded.handle);
+  const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+  if (dos->e_magic != IMAGE_DOS_SIGNATURE) return std::nullopt;
+  const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(base + static_cast<std::uintptr_t>(dos->e_lfanew));
+  if (nt->Signature != IMAGE_NT_SIGNATURE || nt->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC)
+    return std::nullopt;
+  const IMAGE_DATA_DIRECTORY& dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_LOAD_CONFIG];
+  if (dir.VirtualAddress == 0 || dir.Size < offsetof(IMAGE_LOAD_CONFIG_DIRECTORY64, SecurityCookie) + 8)
+    return std::nullopt;
+  const auto* config = reinterpret_cast<const IMAGE_LOAD_CONFIG_DIRECTORY64*>(base + dir.VirtualAddress);
+  const std::uintptr_t at = static_cast<std::uintptr_t>(config->SecurityCookie);
+  if (at < base || at + 8 > imageEnd(base, nullptr)) return std::nullopt;
+  return *reinterpret_cast<const volatile std::uint64_t*>(at);
+#else
+  return std::nullopt;
+#endif
 }
 
 std::string loaded_module_build_id() {

@@ -84,7 +84,7 @@ if(TARGET mpt_mp4_runtime)
   # old_base: a v1.1 stub at the module base before ADR 0008's 2026-11-07 ruling. cross: a v1.1 stub
   # whose image crosses a 4 GiB boundary (linked 64 KiB below one, with a larger image).
   set(_mp4_stub_cross_base "0x5B97FFFF0000")
-  foreach(_stub v11 v10 no_export old_base cross)
+  foreach(_stub v11 v10 no_export old_base cross cookie)
     add_library(mpt_mp4_stub_${_stub} MODULE mp4_loader/stub_module.cpp)
     target_include_directories(mpt_mp4_stub_${_stub} PRIVATE "${PROJECT_SOURCE_DIR}/runtimes/gc_wii/mp4/include")
     set_target_properties(mpt_mp4_stub_${_stub} PROPERTIES PREFIX "" CXX_VISIBILITY_PRESET hidden)
@@ -102,8 +102,12 @@ if(TARGET mpt_mp4_runtime)
   target_compile_definitions(mpt_mp4_stub_no_export PRIVATE MPT_STUB_NO_EXPORT)
   target_compile_definitions(mpt_mp4_stub_old_base PRIVATE MPT_STUB_API_SIZE=MPT_MP4_API_SIZE_V1_1)
   target_compile_definitions(mpt_mp4_stub_cross PRIVATE MPT_STUB_API_SIZE=MPT_MP4_API_SIZE_V1_1 MPT_STUB_BIG_IMAGE)
+  # ADR 0014 rule 1: a stub with the game module's fixed cookie, for loaded_module_cookie().
+  set(_mp4_stub_cookie_id "mp4-0123456789abcdef")
+  target_compile_definitions(mpt_mp4_stub_cookie PRIVATE MPT_STUB_API_SIZE=MPT_MP4_API_SIZE_V1_1 MPT_STUB_FIXED_COOKIE
+                             "MPT_STUB_COOKIE_ID=\"${_mp4_stub_cookie_id}\"")
 
-  add_executable(mpt_mp4_loader_tests unit/main.cpp mp4_loader/test_module_loader.cpp)
+  add_executable(mpt_mp4_loader_tests unit/main.cpp mp4_loader/test_module_loader.cpp mp4_loader/test_state_header.cpp)
   target_link_libraries(mpt_mp4_loader_tests PRIVATE mpt::mp4_runtime doctest::doctest ${CMAKE_DL_LIBS})
   target_compile_definitions(mpt_mp4_loader_tests PRIVATE
     MPT_MP4_MODULE_BASE=${MPT_MP4_MODULE_BASE}ull
@@ -112,9 +116,11 @@ if(TARGET mpt_mp4_runtime)
     "MPT_STUB_NO_EXPORT=\"$<TARGET_FILE:mpt_mp4_stub_no_export>\""
     "MPT_STUB_OLD_BASE=\"$<TARGET_FILE:mpt_mp4_stub_old_base>\""
     "MPT_STUB_CROSS=\"$<TARGET_FILE:mpt_mp4_stub_cross>\""
+    "MPT_STUB_COOKIE=\"$<TARGET_FILE:mpt_mp4_stub_cookie>\""
+    "MPT_STUB_COOKIE_ID=\"${_mp4_stub_cookie_id}\""
     MPT_STUB_CROSS_BASE=${_mp4_stub_cross_base}ull)
   add_dependencies(mpt_mp4_loader_tests mpt_mp4_stub_v11 mpt_mp4_stub_v10 mpt_mp4_stub_no_export
-                   mpt_mp4_stub_old_base mpt_mp4_stub_cross)
+                   mpt_mp4_stub_old_base mpt_mp4_stub_cross mpt_mp4_stub_cookie)
   mpt_set_warnings(mpt_mp4_loader_tests)
   add_test(NAME mp4_module_loader COMMAND mpt_mp4_loader_tests)
 endif()

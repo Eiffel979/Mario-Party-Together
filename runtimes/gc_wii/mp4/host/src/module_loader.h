@@ -15,6 +15,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <optional>
 #include <string>
 
 #include "mpt/mp4/game_abi.h"
@@ -35,5 +36,9 @@ void release_module();
 bool shutdown_module(std::string& error);
 // The loaded module's build ID, or empty when none is loaded.
 std::string loaded_module_build_id();
+// The loaded module's /GS cookie, read with a volatile read through its load config directory
+// (SecurityCookie is the cookie's address; ADR 0014 rule 1). nullopt when no module is loaded, the image
+// has no load config or no cookie, or the platform has no /GS cookie (Linux, rule 11).
+std::optional<std::uint64_t> loaded_module_cookie();
 
 }  // namespace mpt::mp4
