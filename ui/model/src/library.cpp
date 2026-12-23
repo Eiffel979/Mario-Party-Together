@@ -8,21 +8,13 @@
 #include <nlohmann/json.hpp>
 
 #include "mpt/asset_import/known_dumps.h"
+#include "mpt/ui/model/path_text.h"
 
 namespace mpt::ui {
 namespace {
 
 constexpr std::string_view kFormat = "mpt.library";
 constexpr int kVersion = 1;
-
-std::string path_to_utf8(const std::filesystem::path& p) {
-  const std::u8string s = p.u8string();
-  return std::string(s.begin(), s.end());
-}
-
-std::filesystem::path path_from_utf8(const std::string& s) {
-  return std::filesystem::path(std::u8string(s.begin(), s.end()));
-}
 
 bool is_hex64(const std::string& s) {
   return s.size() == 64 && std::all_of(s.begin(), s.end(), [](char c) {
@@ -101,7 +93,7 @@ std::optional<Library> Library::parse(std::string_view json_text, std::string& e
       return std::nullopt;
     }
     entry.title = *title;
-    entry.dump_path = path_from_utf8(path);
+    entry.dump_path = from_utf8(path);
     library.entries_.push_back(std::move(entry));
   }
   std::sort(library.entries_.begin(), library.entries_.end(), entry_less);
@@ -140,7 +132,7 @@ std::string Library::to_json() const {
                       {"region", e.region},
                       {"revision", e.revision},
                       {"sha256", e.sha256},
-                      {"path", path_to_utf8(e.dump_path)}});
+                      {"path", to_utf8(e.dump_path)}});
   }
   const nlohmann::json doc = {{"format", std::string(kFormat)}, {"version", kVersion}, {"titles", titles}};
   return doc.dump(2) + "\n";

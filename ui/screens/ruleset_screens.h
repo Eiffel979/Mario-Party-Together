@@ -57,7 +57,12 @@ class RulesetScreens {
   void on_erase();
   // A file dropped on the picker. False when the screen does not take files.
   bool on_file(const std::filesystem::path& file);
-  void on_window_focus();  // the player may have put files into the folder meanwhile
+  void on_window_focus();  // files may have been added or changed meanwhile
+  // Before each update: reads the folder again when it may have changed and the picker or a
+  // ruleset is on screen, and leaves a ruleset whose file is gone.
+  void follow_files();
+  // Counts the questions, so that one after another on the same screen gets a fresh focus.
+  std::size_t questions() const { return questions_; }
   // The heading of the list part on screen, shown above the list (backend focus_rml.h).
   void set_group(const Rml::String& group) { set("list_group", view_.group, group); }
 
@@ -80,7 +85,7 @@ class RulesetScreens {
   struct View {
     std::vector<Card> cards;
     std::vector<Rml::String> new_titles;
-    Rml::String notice, message, error, lost, group;
+    Rml::String notice, message, error, lost, left_out, group;
     Rml::String name, description, status, state, problem;
     std::vector<Rml::String> lines, problems, notes;
     bool builtin = false, readable = false, ready = false, chosen = false;
@@ -101,16 +106,19 @@ class RulesetScreens {
   void clear_messages();
   void show_detail(const std::string& id, std::string message);
   void edit(rules::Ruleset ruleset, std::string saved_id);
-  void save();
+  void reload();
+  std::string edited_name() const;
+  void save(bool replace = false);  // asks first when the file was changed outside
   void save_new();  // asks for the name first
   void ask_text(std::string title, std::string_view text, std::size_t max_chars, std::function<std::string(const std::string&)> done);
   void submit_text();
-  void ask(std::string title, std::string text, std::vector<Option> options);
+  // The first option has the focus; `back` is the one that "back" means.
+  void ask(std::string title, std::string text, std::vector<Option> options, std::size_t back = 0);
   void answer(std::size_t option);
   void editor_row(std::size_t row);
   void rename_shown();
   void duplicate_shown();
-  void delete_shown();
+  void delete_shown(bool again = false);
   void open_folder();
 
   template <typename T>
@@ -126,6 +134,8 @@ class RulesetScreens {
   RulesetEditor editor_;
   TextEntry entry_;
   std::string shown_id_;
+  std::string shown_name_;  // to name it when it is gone
+  bool stale_ = false;      // the folder may have changed since it was read
   std::string message_;
   std::string error_;
   std::string text_title_;
@@ -134,7 +144,9 @@ class RulesetScreens {
   std::function<std::string(const std::string&)> text_done_;
   std::string ask_title_;
   std::string ask_text_;
-  std::vector<Option> ask_options_;  // the first is the safe one, and what "back" means
+  std::vector<Option> ask_options_;
+  std::size_t ask_back_ = 0;
+  std::size_t questions_ = 0;
   Rml::DataModelHandle model_;
   View view_;
 };

@@ -220,13 +220,15 @@ void RulesetEditor::build_rows() {
   EditorRow name;
   name.id = "name";
   name.label = "Name";
-  name.value = ruleset_.name;
+  name.value = one_line(ruleset_.name, 48);
+  if (name.value.empty()) name.value = "None";
   name.pointers = {"/name"};
   add(std::move(name));
   EditorRow description;
   description.id = "description";
   description.label = "Description";
-  description.value = ruleset_.description.empty() ? "None" : ruleset_.description;
+  description.value = one_line(ruleset_.description, 240);
+  if (description.value.empty()) description.value = "None";
   description.pointers = {"/description"};
   add(std::move(description));
 

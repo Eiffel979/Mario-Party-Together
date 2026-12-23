@@ -32,6 +32,7 @@
 #include "mpt/ui/model/launcher_flow.h"
 #include "mpt/ui/model/library.h"
 #include "mpt/ui/model/nav_repeat.h"
+#include "mpt/ui/model/path_text.h"
 #include "mpt/ui/model/seating.h"
 #include "render_sdl.h"
 #include "ruleset_screens.h"
@@ -214,7 +215,7 @@ class Launcher final : public shell::IOverlay {
     initialised_ = true;
     const fs::path font = root_ / "assets" / "fonts" / "LatoLatin-Regular.ttf";
     if (!Rml::LoadFontFace(to_utf8(font), /*fallback_face=*/true)) {
-      std::fprintf(stderr, "ui: could not load the font %s\n", shell::display_path(font).c_str());
+      std::fprintf(stderr, "ui: could not load the font %s\n", to_utf8(font).c_str());
       return false;
     }
     int w = 0;
@@ -229,7 +230,7 @@ class Launcher final : public shell::IOverlay {
       const fs::path file = root_ / "screens" / (std::string(name) + ".rml");
       Rml::ElementDocument* doc = context_->LoadDocument(to_utf8(file));
       if (!doc) {
-        std::fprintf(stderr, "ui: could not load %s\n", shell::display_path(file).c_str());
+        std::fprintf(stderr, "ui: could not load %s\n", to_utf8(file).c_str());
         return false;
       }
       docs_[name] = doc;
@@ -335,6 +336,7 @@ class Launcher final : public shell::IOverlay {
       mouse_scale_ = ww > 0 ? static_cast<float>(w) / static_cast<float>(ww) : 1.0f;
     }
 
+    rulesets_.follow_files();
     show_current_document();
     refresh_view();
     context_->Update();
@@ -801,7 +803,15 @@ class Launcher final : public shell::IOverlay {
 
   void show_current_document() {
     const char* want = document_for(flow_.screen());
-    if (shown_ == want) return;
+    if (shown_ == want) {
+      // Another question on the same screen: its focus starts at the first answer again.
+      if (std::exchange(question_, rulesets_.questions()) != rulesets_.questions() && flow_.screen() == Screen::confirm) {
+        docs_[want]->Focus();
+        focus_at_.reset();
+      }
+      return;
+    }
+    question_ = rulesets_.questions();
     remember_focus();
     for (auto& [name, doc] : docs_) {
       if (!want || name != want) doc->Hide();
@@ -947,6 +957,7 @@ class Launcher final : public shell::IOverlay {
   std::size_t shown_depth_ = 0;
   std::map<Screen, std::size_t> focus_memory_;
   bool restore_ = false;
+  std::size_t question_ = 0;
   std::optional<std::size_t> focus_at_;  // on a ruleset screen, after the last update
   bool snap_ = false;  // arrange_lists() has a list to align
   int stick_x_ = 0;

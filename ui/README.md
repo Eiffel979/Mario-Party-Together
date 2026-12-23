@@ -55,6 +55,15 @@ the next choice, and Start or Ctrl+S saves.
   draft is not marked in the file, it is what `validate_ruleset` says today. Files go through
   `parse_ruleset`, and one it refuses is listed with the reason. Text from a file reaches a
   document only through `{{...}}` text bindings and `plain_text()`, never as markup.
+- **Changes from outside.** Each entry keeps a hash of its file's bytes, compared right before a
+  save or a delete. A save over a changed file asks (save as a copy, replace, keep editing); a
+  delete asks again with the current name; a rename applies to what the file holds now. The
+  folder is read again when the window gets the focus on the picker or a ruleset.
+- **Limits.** The first 200 files by file name are read, and the picker says how many are left
+  out. Files whose names are not valid Unicode are skipped. All of `ui/` converts paths with
+  `path_text.h`, which never throws; `std::filesystem`'s `u8string()` and `string()` do.
+- **Names and descriptions** from files are shown through `one_line()`, without control and
+  direction characters. A name with nothing to see shows the file name.
 - **Minigame filters** by type, tag or title are kept exactly as they are until the player
   changes the pool, which writes it as a plain list. The Minigames screen says so first.
 - **A copy of a preset** starts without the preset's description. A copy of the player's own

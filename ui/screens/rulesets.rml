@@ -12,6 +12,7 @@
     <div class="btn" data-event-click="back">Back</div>
   </div>
   <p class="notice" data-if="rs_lost != ''">{{rs_lost}}</p>
+  <p class="notice" data-if="rs_left_out != ''">{{rs_left_out}}</p>
   <p class="good" data-if="rs_message != ''">{{rs_message}}</p>
   <p class="error" data-if="rs_error != ''">{{rs_error}}</p>
 

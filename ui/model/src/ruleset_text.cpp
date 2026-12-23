@@ -213,41 +213,6 @@ std::string type_name(MinigameType type) {
   return "other";
 }
 
-std::string one_line(std::string_view text, std::size_t max_chars) {
-  std::string out;
-  std::size_t count = 0;
-  bool gap = false;
-  for (std::size_t i = 0; i < text.size();) {
-    const auto lead = static_cast<unsigned char>(text[i]);
-    const std::size_t size = lead < 0x80 ? 1 : lead >= 0xC2 && lead < 0xE0 ? 2 : lead >= 0xE0 && lead < 0xF0 ? 3 : lead >= 0xF0 && lead < 0xF5 ? 4 : 0;
-    char32_t c = size < 2 ? lead : lead & (0x7Fu >> size);
-    bool ok = size > 0 && i + size <= text.size();
-    for (std::size_t k = 1; ok && k < size; ++k) {
-      const auto next = static_cast<unsigned char>(text[i + k]);
-      ok = (next & 0xC0) == 0x80;
-      c = (c << 6) | (next & 0x3Fu);
-    }
-    if (ok && ((size == 3 && c < 0x800) || (size == 4 && (c < 0x10000 || c > 0x10FFFF)) || (c >= 0xD800 && c < 0xE000))) ok = false;
-    const bool shown = ok && c > 0x20 && !(c >= 0x7F && c <= 0xA0) && c != 0x61C && !(c >= 0x200B && c <= 0x200F) &&
-                       !(c >= 0x2028 && c <= 0x202E) && !(c >= 0x2060 && c <= 0x206F) && c != 0xFEFF;
-    if (!shown) {
-      gap = !out.empty();
-      i += ok ? size : 1;
-      continue;
-    }
-    if (count + (gap ? 1 : 0) >= max_chars) return out + "...";
-    if (gap) {
-      out += ' ';
-      ++count;
-    }
-    gap = false;
-    out += text.substr(i, size);
-    ++count;
-    i += size;
-  }
-  return out;
-}
-
 std::string sentence(std::string_view text) {
   std::string out(text);
   if (out.empty()) return out;

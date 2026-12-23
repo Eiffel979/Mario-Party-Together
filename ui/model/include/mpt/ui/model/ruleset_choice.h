@@ -13,7 +13,7 @@ namespace mpt::ui {
 
 struct ChosenRuleset {
   std::string id;  // stable while the ruleset exists: "preset:<id>" or "file:<name>"
-  rules::Ruleset ruleset;
+  rules::Ruleset ruleset;  // show its name and description through one_line() (text_entry.h) and plain_text()
 };
 
 class RulesetChoice {

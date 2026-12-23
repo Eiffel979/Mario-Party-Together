@@ -80,9 +80,29 @@ void RulesetScreens::clear_messages() {
   error_.clear();
 }
 
+void RulesetScreens::reload() {
+  stale_ = false;
+  store_.reload();
+}
+
+void RulesetScreens::follow_files() {
+  const Screen screen = flow_.screen();
+  if (screen != Screen::rulesets && screen != Screen::ruleset_detail) return;
+  if (stale_) reload();
+  if (screen != Screen::ruleset_detail) return;
+  if (const RulesetEntry* e = shown()) {
+    shown_name_ = e->name();
+    return;
+  }
+  clear_messages();
+  error_ = "\"" + shown_name_ + "\" is no longer in your rulesets folder.";
+  if (store_.left_out()) error_ = "\"" + shown_name_ + "\" is not in the list any more: the folder holds too many files, or its file is gone.";
+  flow_.back_to(Screen::rulesets);
+}
+
 void RulesetScreens::open() {
   clear_messages();
-  store_.reload();
+  reload();
   flow_.go(Screen::rulesets);
 }
 
@@ -100,14 +120,22 @@ void RulesetScreens::edit(rules::Ruleset ruleset, std::string saved_id) {
   flow_.go(Screen::ruleset_editor);
 }
 
-void RulesetScreens::save() {
+void RulesetScreens::save(bool replace) {
   clear_messages();
   if (editor_.saved_id().empty()) {
     save_new();
     return;
   }
-  if (Result saved = store_.save(editor_.saved_id(), editor_.ruleset()); !saved) {
-    error_ = saved.error();
+  bool changed = false;
+  if (Result saved = store_.save(editor_.saved_id(), editor_.ruleset(), &changed, replace); !saved) {
+    if (changed) {
+      stale_ = true;  // the list is read again once the editor is left
+      ask("This ruleset was changed outside the game.", "Replacing it loses those changes. A copy keeps both versions.",
+          {{"Save as a copy", [this] { save_new(); }}, {"Replace it", [this] { save(/*replace=*/true); }}, {"Keep editing", {}}},
+          /*back=*/2);
+    } else {
+      error_ = saved.error();
+    }
     return;
   }
   show_detail(editor_.saved_id(), "Saved.");
@@ -138,7 +166,9 @@ void RulesetScreens::submit_text() {
   if (done) text_error_ = done(entry_.text());
 }
 
-void RulesetScreens::ask(std::string title, std::string text, std::vector<Option> options) {
+void RulesetScreens::ask(std::string title, std::string text, std::vector<Option> options, std::size_t back) {
+  ++questions_;
+  ask_back_ = back;
   ask_title_ = std::move(title);
   ask_text_ = std::move(text);
   ask_options_ = std::move(options);
@@ -157,7 +187,7 @@ void RulesetScreens::editor_row(std::size_t row) {
   clear_messages();
   const EditorRow& r = editor_.rows()[row];
   if (r.id == "name") {
-    ask_text("Name", editor_.ruleset().name, kMaxRulesetName, [this](const std::string& name) {
+    ask_text("Name", one_line(editor_.ruleset().name, kMaxRulesetName), kMaxRulesetName, [this](const std::string& name) {
       std::string problem = store_.name_problem(name, editor_.saved_id());
       if (!problem.empty()) return problem;
       editor_.set_name(trimmed(name));
@@ -165,7 +195,7 @@ void RulesetScreens::editor_row(std::size_t row) {
       return problem;
     });
   } else if (r.id == "description") {
-    ask_text("Description", editor_.ruleset().description, kMaxRulesetDescription, [this](const std::string& text) {
+    ask_text("Description", one_line(editor_.ruleset().description, kMaxRulesetDescription), kMaxRulesetDescription, [this](const std::string& text) {
       editor_.set_description(trimmed(text));
       flow_.back();
       return std::string();
@@ -204,14 +234,25 @@ void RulesetScreens::duplicate_shown() {
   });
 }
 
-void RulesetScreens::delete_shown() {
+std::string RulesetScreens::edited_name() const {
+  std::string name = one_line(editor_.ruleset().name, kMaxRulesetName);
+  const RulesetEntry* saved = store_.find(editor_.saved_id());
+  return name.empty() && saved ? saved->name() : name;
+}
+
+void RulesetScreens::delete_shown(bool again) {
   const RulesetEntry* e = shown();
   if (!e || e->builtin) return;
   clear_messages();
-  ask("Delete this ruleset?", "\"" + e->name() + "\" will be deleted from this computer. This can't be undone.",
+  ask("Delete this ruleset?", std::string(again ? "This ruleset was changed outside the game. " : "") + "\"" + e->name() + "\" will be deleted from this computer. This can't be undone.",
       {{"Keep it", {}}, {"Delete it", [this, id = e->id, name = e->name()] {
-                           if (Result removed = store_.remove(id); !removed) {
+                           bool changed = false;
+                           if (Result removed = store_.remove(id, &changed); !removed) {
                              error_ = removed.error();
+                             if (changed) {  // ask about what is there now
+                               reload();
+                               delete_shown(/*again=*/true);
+                             }
                              return;
                            }
                            flow_.back_to(Screen::rulesets);
@@ -221,10 +262,10 @@ void RulesetScreens::delete_shown() {
 
 void RulesetScreens::on_back() {
   switch (flow_.screen()) {
-    case Screen::confirm: answer(0); return;
+    case Screen::confirm: answer(ask_back_); return;
     case Screen::ruleset_editor:
       if (editor_.changed()) {
-        ask("Leave without saving?", "The changes to \"" + editor_.ruleset().name + "\" are not saved yet.",
+        ask("Leave without saving?", "The changes to \"" + edited_name() + "\" are not saved yet.",
             {{"Keep editing", {}}, {"Save", [this] { save(); }}, {"Leave without saving", [this] {
                                                                    clear_messages();
                                                                    flow_.back();
@@ -281,7 +322,9 @@ bool RulesetScreens::on_file(const std::filesystem::path& file) {
 }
 
 void RulesetScreens::on_window_focus() {
-  if (flow_.screen() == Screen::rulesets) store_.reload();
+  // Not under the editor, a name or a question: they go on with the version they began with,
+  // and saving compares it with the file.
+  stale_ = true;
 }
 
 // Always the store's own folder: no path from a file or from the player comes here.
@@ -289,7 +332,8 @@ void RulesetScreens::open_folder() {
   clear_messages();
   std::error_code ec;
   std::filesystem::create_directories(store_.folder(), ec);  // nothing may be saved yet
-  if (!std::filesystem::is_directory(store_.folder(), ec) || !open_folder_(folder_target(store_.folder())))
+  const std::string target = folder_target(store_.folder());
+  if (target.empty() || !std::filesystem::is_directory(store_.folder(), ec) || !open_folder_(target))
     error_ = "The rulesets folder could not be opened.";
 }
 
@@ -326,6 +370,7 @@ void RulesetScreens::bind(Rml::DataModelConstructor& c) {
   c.Bind("rs_message", &view_.message);
   c.Bind("rs_error", &view_.error);
   c.Bind("rs_lost", &view_.lost);
+  c.Bind("rs_left_out", &view_.left_out);
   c.Bind("list_group", &view_.group);
   c.Bind("rs_name", &view_.name);
   c.Bind("rs_description", &view_.description);
@@ -464,7 +509,7 @@ void RulesetScreens::refresh(Rml::DataModelHandle model, const std::vector<Title
     for (const RulesetEntry& e : store_.entries()) {
       Card card;
       card.name = plain_text(e.name());
-      card.description = plain_text(e.ruleset ? e.ruleset->description : e.problem);
+      card.description = plain_text(e.ruleset ? one_line(e.ruleset->description, kMaxRulesetDescription) : e.problem);
       card.status = plain_text(e.status);
       card.state = state_name(e.state);
       card.chosen = chosen && chosen->id == e.id;
@@ -475,6 +520,11 @@ void RulesetScreens::refresh(Rml::DataModelHandle model, const std::vector<Title
       fresh.push_back(plain_text(title_name(t.title)));
       noticed.push_back(t.title);
     }
+    std::string left_out;
+    if (const std::size_t n = store_.left_out())
+      left_out = "Only the first " + std::to_string(kMaxRulesetFiles) + " files of your rulesets folder are listed, by file name. " + std::to_string(n) +
+                 (n == 1 ? " more is left out." : " more are left out.");
+    set("rs_left_out", view_.left_out, plain_text(left_out));
     set("rs_cards", view_.cards, std::move(cards));
     set("rs_new_titles", view_.new_titles, std::move(fresh));
   }
@@ -498,7 +548,7 @@ void RulesetScreens::refresh(Rml::DataModelHandle model, const std::vector<Title
         }
       }
       set("rs_name", view_.name, plain_text(e->name()));
-      set("rs_description", view_.description, plain_text(e->ruleset ? e->ruleset->description : std::string()));
+      set("rs_description", view_.description, plain_text(e->ruleset ? one_line(e->ruleset->description, kMaxRulesetDescription) : std::string()));
       set("rs_status", view_.status, plain_text(e->status));
       set("rs_state", view_.state, Rml::String(state_name(e->state)));
       set("rs_problem", view_.problem, plain_text(e->problem));
@@ -524,7 +574,7 @@ void RulesetScreens::refresh(Rml::DataModelHandle model, const std::vector<Title
     for (const EditorRow& r : editor_.pool_rows()) pool.push_back(row_of(r));
     set("pool_rows", view_.pool_rows, std::move(pool));
     set("pool_note", view_.pool_note, plain_text(editor_.pool_note()));
-    set("ed_title", view_.ed_title, plain_text(editor_.ruleset().name));
+    set("ed_title", view_.ed_title, plain_text(edited_name()));
     const std::size_t errors = editor_.error_count();
     const std::size_t warnings = editor_.warning_count();
     std::string status = errors ? counted(errors, "problem", "problems") + " to fix" : "No problems";

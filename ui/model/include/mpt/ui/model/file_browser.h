@@ -11,6 +11,8 @@
 #include <string>
 #include <vector>
 
+#include "mpt/ui/model/path_text.h"
+
 namespace mpt::ui {
 
 struct FileEntry {
@@ -51,8 +53,5 @@ class FileBrowser {
   std::vector<FileEntry> entries_;
   std::string error_;
 };
-
-std::string to_utf8(const std::filesystem::path& path);
-std::filesystem::path from_utf8(const std::string& text);
 
 }  // namespace mpt::ui

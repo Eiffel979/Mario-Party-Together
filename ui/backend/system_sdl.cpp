@@ -2,6 +2,8 @@
 
 #include <filesystem>
 
+#include "mpt/ui/model/path_text.h"
+
 namespace mpt::ui {
 
 void HostSystemInterface::set_host_time(std::uint64_t ns) {
@@ -29,7 +31,7 @@ bool HostSystemInterface::LogMessage(Rml::Log::Type type, const Rml::String& mes
 }
 
 Rml::FileHandle Utf8FileInterface::Open(const Rml::String& path) {
-  const std::filesystem::path p(std::u8string(path.begin(), path.end()));
+  const std::filesystem::path p = from_utf8(path);
 #ifdef _WIN32
   FILE* file = nullptr;
   if (_wfopen_s(&file, p.c_str(), L"rb") != 0) file = nullptr;

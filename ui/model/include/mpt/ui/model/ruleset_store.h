@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "mpt/core/result.h"
+#include "mpt/core/sha256.h"
 #include "mpt/core/title_id.h"
 #include "mpt/rules/presets.h"
 #include "mpt/rules/ruleset.h"
@@ -23,6 +24,7 @@ namespace mpt::ui {
 
 inline constexpr std::size_t kMaxRulesetName = 48;  // characters, as the ruleset schema says
 inline constexpr std::size_t kMaxRulesetDescription = 240;
+inline constexpr std::size_t kMaxRulesetFiles = 200;  // read from the folder
 
 struct RulesetEntry {
   enum class State {
@@ -39,8 +41,11 @@ struct RulesetEntry {
   State state = State::unreadable;
   std::string status{};   // one line for the player
   std::string problem{};  // why an unreadable file is unreadable
+  std::optional<Sha256Digest> bytes{};  // of the file as last read or written; empty: could not be opened
 
-  std::string name() const;  // the file's name when it is unreadable
+  // Fit to be shown (one_line). The file's name when it is unreadable, or when nothing of the
+  // ruleset's own name can be seen.
+  std::string name() const;
 };
 
 class RulesetStore final : public RulesetChoice {
@@ -55,7 +60,10 @@ class RulesetStore final : public RulesetChoice {
 
   // The titles in the player's library.
   void set_installed(std::vector<TitleId> installed);
-  void reload();  // reads the folder again
+  // Reads the folder again: the first kMaxRulesetFiles files by file name. A file whose name is
+  // not valid Unicode is skipped.
+  void reload();
+  std::size_t left_out() const { return left_out_.size(); }  // files over that limit
 
   const std::vector<RulesetEntry>& entries() const { return entries_; }  // built-in, own, unreadable
   const RulesetEntry* find(std::string_view id) const;
@@ -69,10 +77,16 @@ class RulesetStore final : public RulesetChoice {
 
   // Every change below writes first and changes the list only when the write worked. A
   // failure's error() is a sentence for the player. On success `id` names the ruleset.
-  Result create(const rules::Ruleset& ruleset, std::string& id);
-  Result save(std::string_view id, const rules::Ruleset& ruleset);
+  //
+  // Other programs may change the files at any time. save() and remove() look at the file's
+  // bytes right before they act: when those are not the ones last read or written here, they
+  // do nothing, fail and set `changed`, so that the player can be asked.
+  Result create(const rules::Ruleset& ruleset, std::string& id);  // never over an existing file
+  // `replace` saves over a changed file. A file that is gone is written again.
+  Result save(std::string_view id, const rules::Ruleset& ruleset, bool* changed = nullptr, bool replace = false);
+  // Renames what the file holds now. When it is gone or can't be read, fails and reloads.
   Result rename(std::string_view id, std::string_view name);
-  Result remove(std::string_view id);
+  Result remove(std::string_view id, bool* changed = nullptr);
   // Adds a copy of a ruleset file from anywhere.
   Result import_file(const std::filesystem::path& file, std::string& id);
 
@@ -91,8 +105,11 @@ class RulesetStore final : public RulesetChoice {
   void sort();
   void load_choice();
   void keep_choice();
-  Result write(const std::filesystem::path& file, const rules::Ruleset& ruleset) const;
-  std::filesystem::path free_file(std::string_view name) const;
+  // Writes `ruleset`; `expected`: only over the file this entry was read from. `bytes` is then
+  // what the file holds.
+  Result write(const std::filesystem::path& file, const rules::Ruleset& ruleset, std::optional<Sha256Digest>& bytes,
+               const RulesetEntry* expected = nullptr, bool* changed = nullptr) const;
+  std::optional<std::filesystem::path> free_file(std::string_view name) const;
 
   std::filesystem::path folder_;
   std::vector<rules::TitleRules> titles_;
@@ -100,6 +117,7 @@ class RulesetStore final : public RulesetChoice {
   Writer writer_;
   std::vector<TitleId> installed_;
   std::vector<RulesetEntry> entries_;
+  std::vector<std::string> left_out_;  // IDs
   std::filesystem::path choice_file_;
   std::string chosen_;
   std::string chosen_name_;  // to name it when it is gone
@@ -107,7 +125,8 @@ class RulesetStore final : public RulesetChoice {
   bool choice_damaged_ = false;
 };
 
-// What to hand the operating system to open `folder` in its file manager.
+// What to hand the operating system to open `folder` in its file manager. Empty when its path
+// is not valid Unicode.
 std::string folder_target(const std::filesystem::path& folder);
 
 }  // namespace mpt::ui
