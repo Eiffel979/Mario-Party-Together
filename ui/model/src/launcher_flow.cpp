@@ -93,6 +93,17 @@ void LauncherFlow::to_library() {
   stack_.clear();
 }
 
+void LauncherFlow::back_to(Screen screen) {
+  while (screen_ != screen) {
+    if (stack_.empty()) {
+      to_library();
+      return;
+    }
+    screen_ = stack_.back();
+    stack_.pop_back();
+  }
+}
+
 void LauncherFlow::begin_start(std::uint64_t start_failures_now) {
   starting_ = true;
   failures_at_start_ = start_failures_now;

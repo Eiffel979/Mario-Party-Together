@@ -1,0 +1,38 @@
+<rml>
+<head>
+  <title>Minigames</title>
+  <link type="text/rcss" href="../assets/theme.rcss"/>
+</head>
+<body class="dense" data-model="ui">
+  <h1>Minigames</h1>
+  <p class="muted">{{ed_title}}</p>
+  <p class="row-error" data-if="pool_error != ''">Problem: {{pool_error}}</p>
+
+  <p class="row-warning" data-if="pool_note != ''">Note: {{pool_note}}</p>
+
+  <div class="group-bar">{{list_group}}</div>
+  <div class="list rows snap">
+    <div data-for="r, i : pool_rows">
+      <div class="row" data-attr-row="i" data-class-section="r.section" data-class-first="r.section &amp;&amp; i == 0" data-attr-group="r.label" data-class-off="r.disabled" data-class-set="r.set" data-event-click="pool_activate(i)" data-attrif-autofocus="r.start">
+        <div class="line">
+          <span class="label">{{r.label}}</span>
+          <span class="value" data-if="!r.section">{{r.value}}</span>
+        </div>
+        <p class="row-hint" data-if="r.hint != ''">{{r.hint}}</p>
+        <p class="row-error" data-if="r.error != ''">Problem: {{r.error}}</p>
+        <p class="row-warning" data-if="r.warning != ''">Note: {{r.warning}}</p>
+      </div>
+    </div>
+    <div class="tail"></div>
+  </div>
+
+  <div class="actions">
+    <div class="btn" data-event-click="back">Done</div>
+  </div>
+
+  <div class="hints">
+    <span class="hint"><span class="glyph south"><span class="d n"></span><span class="d w"></span><span class="d e"></span><span class="d s"></span></span>In or out</span>
+    <span class="hint"><span class="glyph east"><span class="d n"></span><span class="d w"></span><span class="d e"></span><span class="d s"></span></span>Done</span>
+  </div>
+</body>
+</rml>

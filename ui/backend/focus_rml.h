@@ -8,6 +8,7 @@
 #include <vector>
 
 #include <RmlUi/Core/Element.h>
+#include <RmlUi/Core/ElementDocument.h>
 
 #include "mpt/ui/model/focus_nav.h"
 
@@ -26,5 +27,23 @@ FocusTargets collect_focus_targets(Rml::Element* root);
 // Returns false when the focus is not on one of the document's targets, or nothing lies
 // that way (the focus stays put).
 bool step_focus(Rml::Element* doc, NavDir dir);
+
+// Lists with the class "snap": rows (.row, .btn) under headings (.section, which carry their
+// text in the attribute "group").
+
+// Scrolls the list around `focus`, if it is in one, by less than a row, so that the list
+// starts with a whole row. The list's last element, class "tail", grows when the end of the
+// list needs the room.
+void snap_list(Rml::Element* focus);
+
+// Scrolls a text box one step (`step` pixels or a little more), so that it starts with a
+// whole paragraph. It has a "tail" as well.
+void scroll_text(Rml::Element* text, NavDir dir, float step);
+// Back to the start, for a new text.
+void reset_text(Rml::Element* text);
+
+// The heading of the rows at the top of the document's list, which may itself be scrolled
+// out of sight; empty when there is none.
+Rml::String top_group(Rml::ElementDocument* doc);
 
 }  // namespace mpt::ui

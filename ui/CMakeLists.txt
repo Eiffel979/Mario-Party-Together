@@ -1,8 +1,8 @@
 # ui/: the player-facing launcher (owner: frontend-ui, ADR 0010).
 #
 # mpt_ui_model  view models and flow state machines. Plain C++20: no RmlUi, no SDL
-#               (ui_model_purity checks it). Links only core/, asset-import/ and the
-#               pure input/ core.
+#               (ui_model_purity checks it). Links only core/, asset-import/, rules/ and
+#               the pure input/ core.
 # mpt_ui        RmlUi backend (render, system and file interfaces on the shell's
 #               SDL_Renderer) and the screens. Never links a runtime or adapter target
 #               (ui_include_boundary checks the sources).
@@ -17,12 +17,16 @@ add_library(mpt_ui_model
   model/src/launcher_flow.cpp
   model/src/library.cpp
   model/src/nav_repeat.cpp
+  model/src/ruleset_editor.cpp
+  model/src/ruleset_store.cpp
+  model/src/ruleset_text.cpp
   model/src/seating.cpp
+  model/src/text_entry.cpp
 )
 add_library(mpt::ui_model ALIAS mpt_ui_model)
 target_include_directories(mpt_ui_model PUBLIC model/include)
 target_link_libraries(mpt_ui_model
-  PUBLIC mpt::core mpt::asset_import mpt::input Threads::Threads
+  PUBLIC mpt::core mpt::asset_import mpt::input mpt::rules Threads::Threads
   PRIVATE nlohmann_json::nlohmann_json)
 mpt_set_warnings(mpt_ui_model)
 
@@ -32,6 +36,7 @@ add_library(mpt_ui
   backend/render_sdl.cpp
   backend/system_sdl.cpp
   screens/launcher.cpp
+  screens/ruleset_screens.cpp
 )
 add_library(mpt::ui ALIAS mpt_ui)
 target_include_directories(mpt_ui
@@ -65,7 +70,10 @@ if(MPT_BUILD_TESTS)
     tests/test_launcher_flow.cpp
     tests/test_library.cpp
     tests/test_nav_repeat.cpp
+    tests/test_ruleset_editor.cpp
+    tests/test_ruleset_store.cpp
     tests/test_seating.cpp
+    tests/test_text_entry.cpp
   )
   target_link_libraries(mpt_ui_model_tests PRIVATE mpt::ui_model doctest::doctest)
   mpt_set_warnings(mpt_ui_model_tests)
@@ -78,6 +86,7 @@ if(MPT_BUILD_TESTS)
   add_executable(mpt_ui_overlay_tests
     tests/main.cpp
     tests/test_overlay_replay.cpp
+    tests/test_ruleset_screens.cpp
   )
   # RmlUi too: the walkthrough reads the shown document back (M4-09).
   target_link_libraries(mpt_ui_overlay_tests PRIVATE mpt::ui mpt::shell_core RmlUi::RmlUi doctest::doctest)

@@ -1,0 +1,26 @@
+<rml>
+<head>
+  <title>Text entry</title>
+  <link type="text/rcss" href="../assets/theme.rcss"/>
+</head>
+<body class="dense" data-model="ui">
+  <h1>{{text_title}}</h1>
+  <div class="field">{{text_value}}<span class="caret">_</span></div>
+  <p class="muted small">{{text_count}}</p>
+  <p class="error" data-if="text_error != ''">{{text_error}}</p>
+
+  <div class="keys">
+    <div class="key" data-for="k, i : text_keys" data-event-click="text_key(i)">{{k}}</div>
+  </div>
+  <div class="actions">
+    <div class="btn" data-event-click="text_done" autofocus="" id="done">Done</div>
+    <div class="btn" data-event-click="back">Cancel</div>
+  </div>
+  <p class="muted small">Type on the keyboard, or pick letters with the controller.</p>
+
+  <div class="hints">
+    <span class="hint"><span class="glyph south"><span class="d n"></span><span class="d w"></span><span class="d e"></span><span class="d s"></span></span>Select</span>
+    <span class="hint"><span class="glyph east"><span class="d n"></span><span class="d w"></span><span class="d e"></span><span class="d s"></span></span>Cancel</span>
+  </div>
+</body>
+</rml>

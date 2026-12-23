@@ -8,12 +8,13 @@
   <p class="muted">{{files_location}}</p>
   <p class="error">{{files_error}}</p>
 
-  <div class="list">
+  <div class="list snap">
     <div class="btn" data-for="f, i : files" data-event-click="file_open(i)" autofocus="">
       <span data-if="f.kind == 'up'" class="muted">[up] </span>
       <span data-if="f.kind == 'root' || f.kind == 'folder'" class="muted">[folder] </span>
       {{f.label}}
     </div>
+    <div class="tail"></div>
   </div>
 
   <div class="btn" data-event-click="back">Back</div>
