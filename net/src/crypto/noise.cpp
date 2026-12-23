@@ -51,6 +51,13 @@ void requireInitialized() {
 
 void wipe(void* data, std::size_t size) { sodium_memzero(data, size); }
 
+std::array<std::uint8_t, 32> sha256(std::span<const std::byte> data) {
+  requireInitialized();
+  std::array<std::uint8_t, 32> out{};
+  crypto_hash_sha256(out.data(), reinterpret_cast<const unsigned char*>(data.data()), data.size());
+  return out;
+}
+
 KeyPair generateKeyPair() {
   requireInitialized();  // a host makes its room key before listen() (#153)
   KeyPair kp;

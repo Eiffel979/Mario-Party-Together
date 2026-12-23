@@ -1,0 +1,41 @@
+Apply order 0068 against mariopartyrd/partyboard 98ac07fd1e8f7ab938bbb6fe75789fad99419010 (CC0-1.0; ADR 0009 section 5).
+HuSprAnimKill leaves an anim that is already free alone, on MPT_PC
+Applied in order by runtimes/gc_wii/mp4/CMakeLists.txt with `git apply`.
+
+Issue #111 (ASan sweep, SR-6). HuSprAnimRead starts an anim's useNum at 0, so when a caller hands an
+anim to a model and later kills both, the model's kill frees the anim and the caller's own
+HuSprAnimKill then reads it. The seed 1 party's final results (mstory3, fn_1_1E558 in
+win_effect.c) kill each particle model and then its anim: 25 reads of freed anims, which reached
+ASan's limit of 25 distinct report sites. On the console the count is decremented in free memory and
+the frees are refused ("HuMem>memory free error"). On PC HuSprAnimKill first checks through
+mptHuMemLive (patch 0067) whether the anim lies in a free heap block, and if so returns. A block
+handed out again counts as live, as on the console. Skipping only drops writes to free bytes (never
+hashed, cleared on allocation by patch 0026), refused frees, and the host-side GX texture teardown
+of a freed anim, which already ran when the anim was freed.
+
+diff --git a/src/game/sprman.c b/src/game/sprman.c
+index 3584fb0..fa14d70 100644
+--- a/src/game/sprman.c
++++ b/src/game/sprman.c
+@@ -485,8 +485,21 @@ void HuSprKill(s16 sprite)
+     sprite_ptr->data = NULL;
+ }
+ 
++#ifdef MPT_PC
++BOOL mptHuMemLive(const void *ptr); /* malloc.c, patch 0067 */
++#endif
++
+ void HuSprAnimKill(ANIMDATA *anim)
+ {
++#ifdef MPT_PC
++    /* HuSprAnimRead starts useNum at 0, so a caller that kills an anim it handed to a model frees it
++     * when the model's own kill already did: mstory3's win effect kills its particle model and then
++     * the anim. On the console the count is decremented in free memory and the frees are refused
++     * ("HuMem>memory free error"); here a freed anim is left alone (patch 0068). */
++    if (!mptHuMemLive(anim)) {
++        return;
++    }
++#endif
+     if(--anim->useNum <= 0) {
+         if(anim->bmpNum & ANIM_BMP_ALLOC) {
+             if(anim->bmp->data) {

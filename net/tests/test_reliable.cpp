@@ -138,6 +138,31 @@ TEST_CASE("unreliable messages go once, and their tags are reported when acknowl
   CHECK_FALSE(a.link.sendUnreliable(kAppType, std::vector<std::byte>(ReliableLink::maxUnreliableBody() + 1)));
 }
 
+TEST_CASE("a reliable tag is reported once the peer holds that message and every one before it") {
+  Side a(0), b(0);
+  REQUIRE(a.link.sendReliable(kAppType, numbered(1)));
+  pump(a, b, 0, [](std::uint64_t) { return true; });  // lost
+  REQUIRE(a.link.sendReliable(kAppType, numbered(2), false, 7));
+  pump(a, b, 1 * kMs);  // the tagged one arrives, but b cannot deliver it yet
+  CHECK(b.got.empty());
+  pump(b, a, 2 * kMs);
+  CHECK(a.link.takeDeliveredTags().empty());  // acked, but message 1 is still missing
+  CHECK(a.link.takeAckedTags().empty());      // reliable tags never show up as unreliable ones
+  pump(a, b, 3'000 * kMs);  // message 1 is resent
+  REQUIRE(b.got.size() == 2);
+  CHECK(b.got[1].body == numbered(2));
+  pump(b, a, 3'001 * kMs);
+  CHECK(a.link.takeDeliveredTags() == std::vector<std::uint64_t>{7});
+  CHECK(a.link.takeDeliveredTags().empty());
+  // A fragmented message reports once, when its last piece is acknowledged.
+  REQUIRE(a.link.sendReliable(kAppType, std::vector<std::byte>(3 * ReliableLink::maxFragmentBody()), false, 8));
+  for (std::uint64_t t = 3'002; t < 3'010; ++t) {
+    pump(a, b, t * kMs);
+    pump(b, a, t * kMs);
+  }
+  CHECK(a.link.takeDeliveredTags() == std::vector<std::uint64_t>{8});
+}
+
 TEST_CASE("transport message types are reserved and the send queue is bounded") {
   ReliableLink link(0);
   CHECK_FALSE(link.sendReliable(0x0001, numbered(1)));

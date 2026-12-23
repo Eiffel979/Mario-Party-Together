@@ -268,6 +268,15 @@ if(MPT_MP4_SANITIZE)
   add_library(mpt_mp4_sanitize_runtime OBJECT "${MPT_MP4_SANITIZE_RUNTIME}")
   target_compile_options(mpt_mp4_sanitize_runtime PRIVATE -fno-sanitize=all ${MPT_MP4_NOWARN})
   target_sources(mp4_game PRIVATE $<TARGET_OBJECTS:mpt_mp4_sanitize_runtime>)
+  if(MPT_MP4_SANITIZE MATCHES "(^|,)address(,|$)")
+    # Issue #111: HuMem's redzones. Patch 0058 poisons headers and free blocks in memory.c, which is
+    # built without ASan as an allocator's internals are; game_reads.c rebuilds the poisoning from the
+    # block chains and abi.cpp keeps it live only during a step.
+    target_compile_definitions(mpt_mp4_dol PRIVATE MPT_HUMEM_ASAN=1)
+    target_compile_definitions(mp4_game PRIVATE MPT_HUMEM_ASAN=1)
+    set_property(SOURCE "${MPT_MP4_PB}/src/game/memory.c" TARGET_DIRECTORY mpt_mp4_dol
+                 APPEND PROPERTY COMPILE_OPTIONS -fno-sanitize=address)
+  endif()
   if(CMAKE_C_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
     # The instrumented objects ask for the stock runtime, which is built for the static CRT.
     target_link_options(mp4_game PRIVATE /NODEFAULTLIB:clang_rt.ubsan_standalone-x86_64.lib

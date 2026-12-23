@@ -97,7 +97,8 @@ void ReliableLink::queueReliable(OutReliable m) {
   outgoing_.push_back(std::move(m));
 }
 
-bool ReliableLink::sendReliable(std::uint16_t type, std::span<const std::byte> body, bool critical) {
+bool ReliableLink::sendReliable(std::uint16_t type, std::span<const std::byte> body, bool critical,
+                                std::optional<std::uint64_t> tag) {
   if (closed() || inTransportRange(type) || type == 0 || body.size() > kMaxMessage ||
       queued_bytes_ + body.size() > kMaxQueuedBytes) {
     return false;
@@ -108,6 +109,7 @@ bool ReliableLink::sendReliable(std::uint16_t type, std::span<const std::byte> b
     m.type = type;
     m.flags = flags;
     m.body.assign(body.begin(), body.end());
+    m.tag = tag;
     queueReliable(std::move(m));
     return true;
   }
@@ -125,6 +127,7 @@ bool ReliableLink::sendReliable(std::uint16_t type, std::span<const std::byte> b
     const std::size_t len = std::min(piece, body.size() - start);
     m.body.assign(body.begin() + static_cast<std::ptrdiff_t>(start),
                   body.begin() + static_cast<std::ptrdiff_t>(start + len));
+    if (i + 1 == count) m.tag = tag;
     queueReliable(std::move(m));
   }
   return true;
@@ -273,6 +276,7 @@ void ReliableLink::ackPacket(SentPacket& p) {
   acked_tags_.insert(acked_tags_.end(), p.tags.begin(), p.tags.end());
   while (!outgoing_.empty() && outgoing_.front().acked) {
     queued_bytes_ -= outgoing_.front().body.size();
+    if (outgoing_.front().tag) delivered_tags_.push_back(*outgoing_.front().tag);
     outgoing_.pop_front();
   }
 }
@@ -459,5 +463,6 @@ void ReliableLink::update(std::uint64_t now_us) {
 std::deque<DeliveredMessage> ReliableLink::takeDelivered() { return std::exchange(delivered_, {}); }
 
 std::vector<std::uint64_t> ReliableLink::takeAckedTags() { return std::exchange(acked_tags_, {}); }
+std::vector<std::uint64_t> ReliableLink::takeDeliveredTags() { return std::exchange(delivered_tags_, {}); }
 
 }  // namespace mpt::net
