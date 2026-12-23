@@ -80,6 +80,7 @@ mpt_set_warnings(mpt_net_lockstep)
 add_library(mpt_net_lobby
   src/lobby/lobby.cpp
   src/lobby/messages.cpp
+  src/lobby/session_gate.cpp
 )
 add_library(mpt::net_lobby ALIAS mpt_net_lobby)
 target_include_directories(mpt_net_lobby PUBLIC include)
@@ -156,6 +157,7 @@ if(MPT_BUILD_TESTS)
     tests/test_lobby_messages.cpp
     tests/test_lobby.cpp
     tests/test_lobby_session.cpp
+    tests/test_session_gate.cpp
   )
   # FakeRuntime is qa's test runtime (tests/support), used read-only.
   target_include_directories(mpt_net_lobby_tests PRIVATE ${PROJECT_SOURCE_DIR}/tests/support)

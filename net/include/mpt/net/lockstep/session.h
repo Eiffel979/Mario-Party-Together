@@ -164,6 +164,11 @@ class HostDriver {
   static constexpr std::size_t kMaxIncoming = 8;
   std::vector<EvConnected> takeIncoming() { return std::exchange(incoming_, {}); }
   std::size_t incomingCount() const { return incoming_.size(); }
+  // Every event for a connection that is not a session peer's (new connections, their messages
+  // and closes) goes to `sink` instead, as it arrives; takeIncoming() then stays empty. The sink
+  // must not call into this driver: it runs inside tick() (lobby::SessionGate queues them).
+  using UnclaimedSink = std::function<void(const EndpointEvent&)>;
+  void setUnclaimedSink(UnclaimedSink sink) { unclaimed_ = std::move(sink); }
 
   SessionState state() const { return state_; }
   PauseCause pauseCause() const { return pause_cause_; }
@@ -233,6 +238,7 @@ class HostDriver {
   std::map<PeerId, Sync> syncing_;  // peers that have not sent Synced yet
   std::set<PeerId> synced_;          // peers that loaded or re-simulated during this pause
   std::vector<EvConnected> incoming_;
+  UnclaimedSink unclaimed_;
   std::optional<std::uint64_t> last_resume_;
 };
 

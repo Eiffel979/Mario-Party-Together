@@ -116,6 +116,17 @@ class HostLobby {
   // Events polled after Go: hand each to HostDriver::deliver, then tick the driver, not the lobby.
   std::vector<EndpointEvent> takeLeftover() { return std::exchange(leftover_, {}); }
 
+  // After Go, what SessionGate takes over: connections still waiting for Hello (and since when),
+  // connections still closing after a refusal (and their deadline), the bans, and each peer's
+  // peer_tag. The lobby is not ticked after this.
+  struct Handoff {
+    std::vector<std::pair<ConnectionId, std::uint64_t>> awaiting;
+    std::map<ConnectionId, std::uint64_t> closing;
+    std::vector<std::pair<PeerTag, NetAddress>> bans;
+    std::map<lockstep::PeerId, PeerTag> tags;
+  };
+  Handoff handOff();
+
  private:
   struct Awaiting {
     ConnectionId conn = 0;

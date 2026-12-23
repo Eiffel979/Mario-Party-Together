@@ -537,6 +537,19 @@ bool HostLobby::start() {
   return true;
 }
 
+HostLobby::Handoff HostLobby::handOff() {
+  Handoff h;
+  for (const Awaiting& a : awaiting_) h.awaiting.emplace_back(a.conn, a.since_us);
+  h.closing = closing_;
+  for (const Ban& b : bans_) h.bans.emplace_back(b.tag, b.source);
+  for (const auto& [peer, m] : members_) {
+    if (const auto it = tags_.find(m.conn); it != tags_.end()) h.tags[static_cast<lockstep::PeerId>(peer)] = it->second;
+  }
+  awaiting_.clear();
+  closing_.clear();
+  return h;
+}
+
 void HostLobby::close() {
   for (const auto& [id, m] : members_) endpoint_.close(m.conn, CloseReason::normal);
   for (const Awaiting& a : awaiting_) endpoint_.close(a.conn, CloseReason::normal);

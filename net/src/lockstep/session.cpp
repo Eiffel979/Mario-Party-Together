@@ -284,6 +284,7 @@ void HostDriver::losePeer(PeerId peer, std::optional<CloseReason> close) {
 void HostDriver::handle(const EndpointEvent& e) {
   if (const auto* connected = std::get_if<EvConnected>(&e)) {
     if (!connected->incoming) return;
+    if (unclaimed_) return unclaimed_(e);
     if (incoming_.size() >= kMaxIncoming) {
       endpoint_.close(incoming_.front().id, CloseReason::normal);
       incoming_.erase(incoming_.begin());
@@ -294,13 +295,17 @@ void HostDriver::handle(const EndpointEvent& e) {
   if (const auto* closed = std::get_if<EvClosed>(&e)) {
     // A waiting connection that closed is no longer anyone's to take.
     std::erase_if(incoming_, [&](const EvConnected& c) { return c.id == closed->id; });
-    if (const auto peer = peerOf(closed->id)) losePeer(*peer, std::nullopt);
+    if (const auto peer = peerOf(closed->id)) return losePeer(*peer, std::nullopt);
+    if (unclaimed_) unclaimed_(e);
     return;
   }
   const auto* msg = std::get_if<EvMessage>(&e);
   if (!msg) return;
   const auto peer = peerOf(msg->id);
-  if (!peer) return;
+  if (!peer) {
+    if (unclaimed_) unclaimed_(e);
+    return;
+  }
   // A peer that breaks the protocol is dropped like a lost peer; the session pauses for the rest.
   auto drop = [&](CloseReason reason) { losePeer(*peer, reason); };
   const auto& m = msg->message;
