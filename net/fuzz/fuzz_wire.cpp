@@ -29,6 +29,7 @@
 #include "mpt/core/ruleset.h"
 #include "mpt/net/endpoint.h"
 #include "mpt/net/handshake.h"
+#include "mpt/net/lobby/lobby.h"
 #include "mpt/net/lobby/messages.h"
 #include "mpt/net/lockstep/core.h"
 #include "mpt/net/lockstep/messages.h"
@@ -564,6 +565,20 @@ void fuzzLobby(std::span<const std::byte> in) {
   (void)roundTrip<lb::Ready>(in, lb::decodeReady, lb::encodeReady);
   if (const auto g = roundTrip<lb::Go>(in, lb::decodeGo, lb::encodeGo)) require(g->start_frame == 0 && g->start_id != 0);
   (void)roundTrip<lb::StartId>(in, lb::decodeStartCancelled, lb::encodeStartCancelled);
+  // A save-media header (item 7), checked against the StartSession that would announce it.
+  if (const auto h = mpt::net::lockstep::decodeTransferBegin(in)) {
+    lb::StartSession s;
+    s.save_media_mode = static_cast<std::uint8_t>(lb::SaveMediaMode::host_image);
+    s.save_media_size = h->raw_size;
+    s.save_media_sha256 = h->sha256;
+    lb::PeerLimits limits;
+    limits.joined = lb::JoinKind::private_room;
+    if (lb::saveMediaHeaderOk(*h, s, limits)) {
+      require(h->kind == mpt::net::lockstep::TransferKind::save_media && h->frame == 0);
+      require(h->raw_size >= 1 && h->raw_size <= lb::kMaxSaveMediaBytes);
+      require(h->compressed_size >= 1 && h->compressed_size <= lb::kSaveMediaCompressedCap);
+    }
+  }
 }
 
 // Recovery transfers (ADR 0014 rule 10): the bulk-transfer decoders, and zstd decompression of

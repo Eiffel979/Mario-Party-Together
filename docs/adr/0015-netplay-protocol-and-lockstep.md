@@ -403,7 +403,13 @@ Building the handshake and lobby (§3.1, §3.2, §6) needed message numbers and 
    - CPU seats can't be claimed. The host opens one by setting it to `empty`. A seat a peer holds is that peer's to give up.
    - `ClaimSeats{count}` asks for a different total. A claim that can't be met in full changes nothing, and `LobbyState` stays the truth. A smaller count gives back the highest pads.
    - A peer's local pad indices are always 0 to count − 1, and the checks refuse any other table.
-7. **Save media** reuses ADR 0014's `TransferBegin`/`TransferChunk` with `kind = save_media` and is capped at 16 MiB (§2.4).
+7. **Save media** reuses ADR 0014's `TransferBegin`/`TransferChunk` with `kind = save_media` and is capped at 16 MiB (§2.4). *(pending architect)* In detail:
+   - The values are `kind = save_media = 4` and `purpose = lobby_start = 3`, used only together. A session refuses both as `wrong_kind`.
+   - The host compresses the image once and sends it to every peer right after `StartSession`, paced like a recovery transfer (P2-35 item 10).
+   - The header has `frame` 0 and no `title`, `format_version`, `build_id` or `platform` (all 0): `Hello` has already checked the build. `raw_size` and the SHA-256 are the ones `StartSession` announced. `compressed_size` is between 1 and 16 MiB + 128 KiB, which is zstd's bound for an incompressible image of the largest size.
+   - A peer checks the header before taking any of the body. It decompresses into exactly `raw_size` bytes and checks the SHA-256, then answers `Ready`. A wrong header, a wrong body, a chunk out of order or for another transfer, a second image, or an image when none is awaited is malformed.
+   - A peer that cannot take an image (it has no compressor) refuses `host_image` with `HostRefused{save_media_mode}`.
+   - A `Ready` that arrives before the host has sent the last chunk is malformed.
    - A peer that joined publicly refuses `host_image` from `StartSession`, before any body arrives.
    - A host uses `host_image` only if the room was never publicly listed.
    - Until P2-35 merges, the transfer is a seam, and the peer is handed the bytes directly.
@@ -457,7 +463,7 @@ ADR 0014 rules 6-10 decide when a state, an input log or a trail may cross; this
    | 0x0303 | `Synced` | peer → host | `frame u64`, `hash u64`: loaded or re-simulated to `frame` |
    | 0x0304 | `Resume` | host → peer | `frame u64`: running again from `frame` |
 
-2. **`TransferBegin`** carries rule 10's header: `transfer_id u32` (not 0), `kind u8` (`state = 1`, `input_log = 2`, `trail = 3`), `purpose u8` (`recovery = 1`, `rejoin = 2`), `title u8` and `format_version u32` (0 unless `kind` is `state`), `frame u64`, `build_id` (32 bytes), `platform u8`, `raw_size u64`, `compressed_size u64`, and the SHA-256 of the raw bytes. Any other value or size is malformed, and every accepted body re-encodes to the same bytes.
+2. **`TransferBegin`** carries rule 10's header: `transfer_id u32` (not 0), `kind u8` (`state = 1`, `input_log = 2`, `trail = 3`, and *(pending architect)* `save_media = 4`), `purpose u8` (`recovery = 1`, `rejoin = 2`, and *(pending architect)* `lobby_start = 3`, the P2-34 amendment's item 7), `title u8` and `format_version u32` (0 unless `kind` is `state`), `frame u64`, `build_id` (32 bytes), `platform u8`, `raw_size u64`, `compressed_size u64`, and the SHA-256 of the raw bytes. Any other value or size is malformed, and every accepted body re-encodes to the same bytes.
 3. **A peer checks the header before taking any of the body** and refuses with `host_values` and `Leave`:
    - when `build_id`, `platform`, `title` or `format_version` differ from its own;
    - when a state is offered to a public peer (rule 6), or an input log or trail is offered for anything but a rejoin (a private peer accepts one too: re-simulating is the safer path);

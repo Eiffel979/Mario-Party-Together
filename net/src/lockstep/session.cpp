@@ -559,6 +559,8 @@ void PeerDriver::onObject(const TransferBegin& h, std::vector<std::byte> raw) {
       resim_trail_ = std::move(*t);
       break;
     }
+    case TransferKind::save_media:
+      return endAndLeave(EndReason::host_values);  // checkTransfer refuses it first
   }
   resim_frame_ = h.frame;
 }

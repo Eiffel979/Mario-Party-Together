@@ -17,6 +17,7 @@
 #include "mpt/core/title_runtime.h"
 #include "mpt/net/endpoint.h"
 #include "mpt/net/lobby/lobby.h"
+#include "mpt/net/lockstep/zstd_compressor.h"
 #include "mpt/net/sim/network_sim.h"
 
 using namespace mpt::net;
@@ -26,6 +27,24 @@ using namespace mpt::net::sim;
 namespace {
 
 constexpr std::uint64_t kTickUs = 16 * kMillisecond;
+
+mpt::net::lockstep::ICompressor& zstd() {
+  static mpt::net::lockstep::ZstdCompressor z;
+  return z;
+}
+
+// Bytes zstd cannot shrink, so a transfer of them takes many chunks.
+std::vector<std::byte> noise(std::size_t n, std::uint64_t seed) {
+  std::vector<std::byte> out(n);
+  std::uint64_t x = seed * 0x9E3779B97F4A7C15ULL + 1;
+  for (auto& b : out) {
+    x ^= x << 13;
+    x ^= x >> 7;
+    x ^= x << 17;
+    b = static_cast<std::byte>(x & 0xFF);
+  }
+  return out;
+}
 
 HostIdentity identity() {
   HostIdentity h;
@@ -109,11 +128,12 @@ struct Joiner {
   Joiner(NetworkSim& net, const NetAddress& host, const mpt::net::crypto::Key32& host_key, Hello hello, PeerLimits limits)
       : node(net) {
     conn = node.endpoint.connect(host, host_key, net.now());
-    lobby = std::make_unique<PeerLobby>(node.endpoint, conn, std::move(hello), limits);
+    lobby = std::make_unique<PeerLobby>(node.endpoint, conn, std::move(hello), limits, &zstd());
   }
   Node node;
   ConnectionId conn = 0;
   std::unique_ptr<PeerLobby> lobby;
+  bool frozen = false;  // not ticked: it reads nothing and acknowledges nothing
 };
 
 Hello helloFor(const HostIdentity& h, std::uint8_t tag) {
@@ -136,6 +156,7 @@ struct Room {
     host_node.endpoint.listen(keys);
     if (config.identity.app_version.empty()) config.identity = identity();
     if (config.ruleset.empty()) config.ruleset = ruleset('a');
+    if (config.compressor == nullptr) config.compressor = &zstd();
     host = std::make_unique<HostLobby>(host_node.endpoint, std::move(config));
   }
 
@@ -150,7 +171,9 @@ struct Room {
     while (net.now() < end) {
       net.advanceBy(kTickUs);
       host->tick(net.now());
-      for (auto& j : joiners) j->lobby->tick(net.now());
+      for (auto& j : joiners) {
+        if (!j->frozen) j->lobby->tick(net.now());
+      }
     }
   }
 
@@ -448,16 +471,12 @@ TEST_CASE("host_image: a public joiner refuses it before any body, a private one
     REQUIRE(a.lobby->setReady(true));
     room.run(1 * kSecond);
     REQUIRE(room.host->start());
-    room.run(1 * kSecond);
-    REQUIRE(a.lobby->waitingForMedia());
-    CHECK_FALSE(a.lobby->provideSaveMedia(std::vector<std::byte>(100)));  // not the declared size
-    REQUIRE(a.lobby->provideSaveMedia(image));
-    room.run(2 * kSecond);
+    room.run(2 * kSecond);  // StartSession, then the image as a transfer, then Ready and Go
     REQUIRE(a.lobby->started());
     CHECK(a.lobby->started()->save_media == image);
     CHECK(room.host->started()->save_media == image);
   }
-  SUBCASE("an image that does not match is refused with save_media_hash") {
+  SUBCASE("a Ready with another image's hash is refused with save_media_hash") {
     Room room({});
     PeerLimits priv;
     priv.joined = JoinKind::private_room;
@@ -466,11 +485,12 @@ TEST_CASE("host_image: a public joiner refuses it before any body, a private one
     REQUIRE(room.host->setSaveMedia(image));
     REQUIRE(a.lobby->setReady(true));
     room.run(1 * kSecond);
-    REQUIRE(room.host->start());
-    room.run(1 * kSecond);
+    REQUIRE(room.host->start());  // its 4 KiB image goes out in full at once
+    // A hostile peer answers before its lobby does, with the hash of other bytes.
     auto other = image;
     other[0] ^= std::byte{1};
-    REQUIRE(a.lobby->provideSaveMedia(other));
+    REQUIRE(a.node.endpoint.sendReliable(a.conn, static_cast<std::uint16_t>(MsgType::ready),
+                                         encodeReady(Ready{1, *a.lobby->offerHash(), mpt::Sha256::of(other)}), true));
     room.run(2 * kSecond);
     REQUIRE(a.lobby->refused());
     CHECK(a.lobby->refused()->reason == RefuseReason::save_media_hash);
@@ -776,26 +796,29 @@ TEST_CASE("a cancel drops the start's media wait, and the peer readies again") {
   priv.joined = JoinKind::private_room;
   Joiner& a = room.join(1, priv);
   room.run(2 * kSecond);
-  std::vector<std::byte> image(256, std::byte{5});
+  // 1 MiB that does not compress: while the peer acknowledges nothing, the host's pacing holds
+  // most of it back, so the cancel stops the transfer part way.
+  const std::vector<std::byte> image = noise(1 << 20, 3);
   REQUIRE(room.host->setSaveMedia(image));
   REQUIRE(a.lobby->setReady(true));
   room.run(1 * kSecond);
+  a.frozen = true;
   REQUIRE(room.host->start());
-  room.run(1 * kSecond);
-  REQUIRE(a.lobby->waitingForMedia());
+  room.run(500 * kMillisecond);
   REQUIRE(room.host->cancelStart());
+  a.frozen = false;
+  // The peer reads StartSession, the header and the chunks sent before the cancel, then
+  // StartCancelled: it drops the part it holds.
   room.run(1 * kSecond);
   CHECK(a.lobby->phase() == LobbyPhase::lobby);
   CHECK_FALSE(a.lobby->waitingForMedia());
-  CHECK_FALSE(a.lobby->provideSaveMedia(image));  // the transfer for that start is gone
   CHECK_FALSE(room.host->isReady(*a.lobby->self()));
   REQUIRE(a.lobby->setReady(true));
   room.run(1 * kSecond);
   REQUIRE(room.host->start());
-  room.run(1 * kSecond);
-  REQUIRE(a.lobby->provideSaveMedia(image));
-  room.run(1 * kSecond);
-  CHECK(a.lobby->phase() == LobbyPhase::started);
+  room.run(5 * kSecond);
+  REQUIRE(a.lobby->phase() == LobbyPhase::started);
+  CHECK(a.lobby->started()->save_media == image);
 }
 
 TEST_CASE("a joiner arriving while the room starts is refused with in_session") {
@@ -807,7 +830,8 @@ TEST_CASE("a joiner arriving while the room starts is refused with in_session") 
   REQUIRE(room.host->setSaveMedia(std::vector<std::byte>(64, std::byte{1})));
   REQUIRE(a.lobby->setReady(true));
   room.run(1 * kSecond);
-  REQUIRE(room.host->start());  // waits on a's media, so it stays starting
+  a.frozen = true;  // it never answers, so the room stays starting
+  REQUIRE(room.host->start());
   Joiner& b = room.join(2);
   room.run(2 * kSecond);
   REQUIRE(b.lobby->refused());
@@ -883,4 +907,310 @@ TEST_CASE("a connection waiting for Hello when the start begins is refused in_se
   CHECK(room.host->peers().size() == 1);
   CHECK(room.host->phase() == LobbyPhase::started);
   CHECK(a.lobby->phase() == LobbyPhase::started);
+}
+
+namespace {
+
+namespace ls = mpt::net::lockstep;
+
+// A host that is the test: it answers Hello with Welcome and an offer, then sends what each test
+// asks for, so a peer's save-media checks can be driven with any header or body.
+struct ScriptedHost {
+  explicit ScriptedHost(std::uint64_t seed = 11) : net(seed), node(net) {
+    REQUIRE(mpt::net::crypto::initialize());
+    net.setDefaultProfile(*profileByName("lan"));
+    keys = mpt::net::crypto::generateKeyPair();
+    node.endpoint.listen(keys);
+    PeerLimits priv;
+    priv.joined = JoinKind::private_room;
+    joiner = std::make_unique<Joiner>(net, node.socket.address(), keys.public_key, helloFor(identity(), 1), priv);
+    offer = ruleset('a');
+    run(2 * kSecond);
+    REQUIRE(joiner->lobby->phase() == LobbyPhase::lobby);
+  }
+  void run(std::uint64_t duration_us) {
+    const std::uint64_t end = net.now() + duration_us;
+    while (net.now() < end) {
+      net.advanceBy(kTickUs);
+      for (auto& e : node.endpoint.poll(net.now())) {
+        if (const auto* c = std::get_if<EvConnected>(&e)) conn = c->id;
+        if (auto* m = std::get_if<EvMessage>(&e)) {
+          if (m->message.type == static_cast<std::uint16_t>(MsgType::hello)) {
+            send(static_cast<std::uint16_t>(MsgType::welcome), encodeWelcome(1));
+            send(static_cast<std::uint16_t>(MsgType::ruleset_offer), offer);
+          } else {
+            got.push_back(std::move(m->message));
+          }
+        }
+      }
+      joiner->lobby->tick(net.now());
+    }
+  }
+  void send(std::uint16_t type, const std::vector<std::byte>& body) { REQUIRE(node.endpoint.sendReliable(conn, type, body, true)); }
+  // StartSession for an image of `size` bytes with `sha` (host_image), or blank.
+  void start(std::optional<std::pair<std::uint64_t, Sha256>> media) {
+    StartSession s;
+    s.start_id = 1;
+    s.ruleset_hash = mpt::Sha256::of(offer);
+    s.seed = 1;
+    s.seats = {{SeatWire::human, 0, 0}, {SeatWire::human, 1, 0}};
+    s.input_delay = 3;
+    s.checkpoint_interval = kCheckpointInterval;
+    if (media) {
+      s.save_media_mode = static_cast<std::uint8_t>(SaveMediaMode::host_image);
+      s.save_media_size = media->first;
+      s.save_media_sha256 = media->second;
+    }
+    send(static_cast<std::uint16_t>(MsgType::start_session), encodeStartSession(s));
+  }
+  void sendObject(const ls::OutgoingTransfer& t) {
+    send(static_cast<std::uint16_t>(ls::RecoveryMsg::transfer_begin), ls::encodeTransferBegin(t.header));
+    for (std::size_t off = 0; off < t.data->size(); off += ls::kChunkSize) {
+      const std::size_t n = std::min(ls::kChunkSize, t.data->size() - off);
+      send(static_cast<std::uint16_t>(ls::RecoveryMsg::transfer_chunk),
+           ls::encodeTransferChunk(t.header.transfer_id, off, std::span(*t.data).subspan(off, n)));
+    }
+  }
+  std::vector<DeliveredMessage> of(MsgType t) const {
+    std::vector<DeliveredMessage> out;
+    for (const auto& m : got) {
+      if (m.type == static_cast<std::uint16_t>(t)) out.push_back(m);
+    }
+    return out;
+  }
+  bool malformed() const { return joiner->lobby->closeReason() == CloseReason::malformed; }
+
+  NetworkSim net;
+  Node node;
+  mpt::net::crypto::KeyPair keys;
+  ConnectionId conn = 0;
+  std::vector<std::byte> offer;
+  std::unique_ptr<Joiner> joiner;
+  std::vector<DeliveredMessage> got;
+};
+
+ls::OutgoingTransfer mediaTransfer(const std::vector<std::byte>& image, std::uint32_t id = 1) {
+  return ls::makeTransfer(id, ls::TransferKind::save_media, ls::TransferPurpose::lobby_start, 0, ls::StateIdentity{}, image,
+                          zstd());
+}
+
+// zstd of other bytes than the header describes (the header keeps the true size and SHA-256).
+struct LyingCompressor final : ls::ICompressor {
+  explicit LyingCompressor(bool grow) : longer(grow) {}
+  std::vector<std::byte> compress(std::span<const std::byte> raw) override {
+    std::vector<std::byte> other(raw.begin(), raw.end());
+    if (longer) other.push_back(std::byte{0});
+    else other[0] ^= std::byte{1};
+    return zstd().compress(other);
+  }
+  std::optional<std::vector<std::byte>> decompress(std::span<const std::byte> c, std::size_t raw_size) override {
+    return zstd().decompress(c, raw_size);
+  }
+  bool longer;
+};
+
+}  // namespace
+
+TEST_CASE("a save-media header must be the image StartSession announced (item 7)") {
+  const auto image = noise(5000, 1);
+  StartSession s;
+  s.save_media_mode = static_cast<std::uint8_t>(SaveMediaMode::host_image);
+  s.save_media_size = image.size();
+  s.save_media_sha256 = mpt::Sha256::of(image);
+  PeerLimits limits;
+  limits.joined = JoinKind::private_room;
+  const ls::TransferBegin good = mediaTransfer(image).header;
+  CHECK(saveMediaHeaderOk(good, s, limits));
+  auto bad = [&](auto change) {
+    ls::TransferBegin h = good;
+    change(h);
+    return !saveMediaHeaderOk(h, s, limits);
+  };
+  CHECK(bad([](ls::TransferBegin& h) { h.kind = ls::TransferKind::state; }));
+  CHECK(bad([](ls::TransferBegin& h) { h.purpose = ls::TransferPurpose::rejoin; }));
+  CHECK(bad([](ls::TransferBegin& h) { h.frame = 1; }));
+  CHECK(bad([](ls::TransferBegin& h) { h.build_id[0] = 1; }));
+  CHECK(bad([](ls::TransferBegin& h) { h.platform = 1; }));
+  CHECK(bad([](ls::TransferBegin& h) { h.raw_size += 1; }));
+  CHECK(bad([](ls::TransferBegin& h) { h.sha256[31] ^= 1; }));
+  CHECK(bad([](ls::TransferBegin& h) { h.compressed_size = 0; }));
+  CHECK(bad([](ls::TransferBegin& h) { h.compressed_size = kSaveMediaCompressedCap + 1; }));
+  ls::TransferBegin at_cap = good;
+  at_cap.compressed_size = kSaveMediaCompressedCap;
+  CHECK(saveMediaHeaderOk(at_cap, s, limits));
+  // The peer's own cap, and a blank start.
+  PeerLimits small = limits;
+  small.save_media_cap = image.size() - 1;
+  CHECK_FALSE(saveMediaHeaderOk(good, s, small));
+  StartSession blank;
+  CHECK_FALSE(saveMediaHeaderOk(good, blank, limits));
+  // A session never takes the lobby's objects.
+  ls::StateIdentity id;
+  CHECK(ls::checkTransfer(good, id, ls::JoinKind::private_room, 0, ls::kMaxTransferFrame) == ls::TransferCheck::wrong_kind);
+  ls::TransferBegin state_for_lobby = good;
+  state_for_lobby.kind = ls::TransferKind::state;
+  CHECK(ls::checkTransfer(state_for_lobby, id, ls::JoinKind::private_room, 0, ls::kMaxTransferFrame) ==
+        ls::TransferCheck::wrong_kind);
+  // The new values round-trip on the wire.
+  const auto back = ls::decodeTransferBegin(ls::encodeTransferBegin(good));
+  REQUIRE(back);
+  CHECK(back->kind == ls::TransferKind::save_media);
+  CHECK(back->purpose == ls::TransferPurpose::lobby_start);
+}
+
+TEST_CASE("a peer takes the announced image from a transfer and answers Ready with its hash") {
+  ScriptedHost h;
+  const auto image = noise(100'000, 2);  // seven chunks
+  h.start(std::pair{std::uint64_t{image.size()}, mpt::Sha256::of(image)});
+  h.run(500 * kMillisecond);
+  REQUIRE(h.joiner->lobby->waitingForMedia());
+  CHECK(h.of(MsgType::ready).empty());
+  h.sendObject(mediaTransfer(image));
+  h.run(1 * kSecond);
+  const auto ready = h.of(MsgType::ready);
+  REQUIRE(ready.size() == 1);
+  const auto r = decodeReady(ready[0].body);
+  REQUIRE(r);
+  CHECK(r->save_media_hash == mpt::Sha256::of(image));
+  CHECK_FALSE(h.joiner->lobby->waitingForMedia());
+}
+
+TEST_CASE("a hostile host's save media is malformed: wrong header, body, order or time") {
+  const auto image = noise(40'000, 4);
+  const auto announced = std::pair{std::uint64_t{image.size()}, mpt::Sha256::of(image)};
+  SUBCASE("a header for another size") {
+    ScriptedHost h;
+    h.start(announced);
+    auto t = mediaTransfer(noise(40'001, 4));
+    t.header.sha256 = announced.second;
+    h.sendObject(t);
+    h.run(1 * kSecond);
+    CHECK(h.malformed());
+  }
+  SUBCASE("a body whose bytes are not the announced SHA-256") {
+    ScriptedHost h;
+    h.start(announced);
+    LyingCompressor liar(false);
+    h.sendObject(ls::makeTransfer(1, ls::TransferKind::save_media, ls::TransferPurpose::lobby_start, 0, ls::StateIdentity{},
+                                  image, liar));
+    h.run(1 * kSecond);
+    CHECK(h.malformed());
+    CHECK(h.of(MsgType::ready).empty());
+  }
+  SUBCASE("a body that decompresses to another size") {
+    ScriptedHost h;
+    h.start(announced);
+    LyingCompressor liar(true);
+    h.sendObject(ls::makeTransfer(1, ls::TransferKind::save_media, ls::TransferPurpose::lobby_start, 0, ls::StateIdentity{},
+                                  image, liar));
+    h.run(1 * kSecond);
+    CHECK(h.malformed());
+  }
+  SUBCASE("a chunk for another transfer") {
+    ScriptedHost h;
+    h.start(announced);
+    const auto t = mediaTransfer(image);
+    h.send(static_cast<std::uint16_t>(ls::RecoveryMsg::transfer_begin), ls::encodeTransferBegin(t.header));
+    h.send(static_cast<std::uint16_t>(ls::RecoveryMsg::transfer_chunk),
+           ls::encodeTransferChunk(2, 0, std::span(*t.data).subspan(0, 100)));
+    h.run(1 * kSecond);
+    CHECK(h.malformed());
+  }
+  SUBCASE("a chunk out of order") {
+    ScriptedHost h;
+    h.start(announced);
+    const auto t = mediaTransfer(image);
+    h.send(static_cast<std::uint16_t>(ls::RecoveryMsg::transfer_begin), ls::encodeTransferBegin(t.header));
+    h.send(static_cast<std::uint16_t>(ls::RecoveryMsg::transfer_chunk),
+           ls::encodeTransferChunk(1, 10, std::span(*t.data).subspan(10, 100)));
+    h.run(1 * kSecond);
+    CHECK(h.malformed());
+  }
+  SUBCASE("a second image after the first") {
+    ScriptedHost h;
+    h.start(announced);
+    h.sendObject(mediaTransfer(image));
+    h.sendObject(mediaTransfer(image, 2));
+    h.run(1 * kSecond);
+    CHECK(h.malformed());
+  }
+  SUBCASE("a second header while the first image is still arriving") {
+    ScriptedHost h;
+    h.start(announced);
+    const auto t = mediaTransfer(image);
+    h.send(static_cast<std::uint16_t>(ls::RecoveryMsg::transfer_begin), ls::encodeTransferBegin(t.header));
+    h.sendObject(mediaTransfer(image, 2));
+    h.run(1 * kSecond);
+    CHECK(h.malformed());
+    CHECK(h.of(MsgType::ready).empty());
+  }
+  SUBCASE("an image for a blank start") {
+    ScriptedHost h;
+    h.start(std::nullopt);
+    h.sendObject(mediaTransfer(image));
+    h.run(1 * kSecond);
+    CHECK(h.malformed());
+  }
+  SUBCASE("an image before any StartSession") {
+    ScriptedHost h;
+    h.sendObject(mediaTransfer(image));
+    h.run(1 * kSecond);
+    CHECK(h.malformed());
+  }
+  SUBCASE("a state instead of save media") {
+    ScriptedHost h;
+    h.start(announced);
+    auto t = mediaTransfer(image);
+    t.header.kind = ls::TransferKind::state;
+    h.sendObject(t);
+    h.run(1 * kSecond);
+    CHECK(h.malformed());
+  }
+}
+
+TEST_CASE("the host drops a peer whose Ready comes before the last chunk of its image") {
+  Room room({});
+  PeerLimits priv;
+  priv.joined = JoinKind::private_room;
+  Joiner& a = room.join(1, priv);
+  room.run(2 * kSecond);
+  const auto image = noise(1 << 20, 5);  // paced over several round trips
+  REQUIRE(room.host->setSaveMedia(image));
+  REQUIRE(a.lobby->setReady(true));
+  room.run(1 * kSecond);
+  REQUIRE(room.host->start());
+  REQUIRE(a.node.endpoint.sendReliable(a.conn, static_cast<std::uint16_t>(MsgType::ready),
+                                       encodeReady(Ready{1, *a.lobby->offerHash(), mpt::Sha256::of(image)}), true));
+  room.run(2 * kSecond);
+  CHECK(a.lobby->closeReason() == CloseReason::malformed);
+  CHECK(room.host->phase() == LobbyPhase::lobby);  // the start is off
+  CHECK(room.host->peers().empty());
+}
+
+TEST_CASE("a peer without a compressor refuses host_image before any body") {
+  Room room({});
+  PeerLimits priv;
+  priv.joined = JoinKind::private_room;
+  room.joiners.push_back(std::make_unique<Joiner>(room.net, room.host_node.socket.address(), room.keys.public_key,
+                                                  helloFor(identity(), 1), priv));
+  Joiner& a = *room.joiners.back();
+  a.lobby = std::make_unique<PeerLobby>(a.node.endpoint, a.conn, helloFor(identity(), 1), priv);
+  room.run(2 * kSecond);
+  REQUIRE(room.host->setSaveMedia(noise(1000, 6)));
+  REQUIRE(a.lobby->setReady(true));
+  room.run(1 * kSecond);
+  REQUIRE(room.host->start());
+  room.run(2 * kSecond);
+  CHECK(a.lobby->refusedHost() == StartField::save_media_mode);
+}
+
+TEST_CASE("a host without a compressor offers blank media only") {
+  NetworkSim net(13);
+  Node node(net);
+  HostLobby::Config c;
+  c.identity = identity();
+  c.ruleset = ruleset('a');
+  HostLobby bare(node.endpoint, c);
+  CHECK_FALSE(bare.setSaveMedia(noise(100, 7)));
+  CHECK(bare.setSaveMedia(std::nullopt));
 }

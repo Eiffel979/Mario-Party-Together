@@ -8,12 +8,14 @@
 
 #include "mpt/core/sha256.h"
 #include "mpt/net/crypto/noise.h"
+#include "mpt/net/lockstep/session.h"
 
 namespace mpt::net::lobby {
 
 namespace {
 
 std::uint16_t type(MsgType t) { return static_cast<std::uint16_t>(t); }
+std::uint16_t type(lockstep::RecoveryMsg t) { return static_cast<std::uint16_t>(t); }
 
 Sha256 hashOf(std::span<const std::byte> bytes) { return mpt::Sha256::of(bytes); }
 
@@ -194,9 +196,43 @@ void HostLobby::abortStart() {
     m.ready = false;
     conns.push_back(m.conn);
   }
+  // The media transfer for that attempt stops with it: no chunk follows the StartCancelled.
+  for (auto& [peer, m] : members_) m.media_out.reset();
   const auto body = encodeStartCancelled(id);
   for (ConnectionId c : conns) (void)send(c, MsgType::start_cancelled, body);
-  // The media transfer for that attempt stops with it (P2-35 seam: nothing in flight yet).
+}
+
+void HostLobby::pumpMedia() {
+  if (phase_ != LobbyPhase::starting) return;
+  std::vector<ConnectionId> failed;
+  for (auto& [peer, m] : members_) {
+    if (!m.media_out || m.media_out->done()) continue;
+    lockstep::OutgoingTransfer& t = *m.media_out;
+    Connection* c = endpoint_.connection(m.conn);
+    if (c == nullptr) {
+      failed.push_back(m.conn);
+      continue;
+    }
+    if (!t.header_sent) {
+      if (!endpoint_.sendReliable(m.conn, type(lockstep::RecoveryMsg::transfer_begin), lockstep::encodeTransferBegin(t.header),
+                                  true)) {
+        failed.push_back(m.conn);
+        continue;
+      }
+      t.header_sent = true;
+    }
+    // Paced like a recovery transfer, so the reliable queue never fills (P2-35 item 10).
+    while (t.sent < t.data->size() && c->link().queuedBytes() + lockstep::kChunkSize <= lockstep::HostDriver::kBulkQueueBudget) {
+      const std::size_t n = std::min(lockstep::kChunkSize, t.data->size() - t.sent);
+      const auto body = lockstep::encodeTransferChunk(t.header.transfer_id, t.sent, std::span(*t.data).subspan(t.sent, n));
+      if (!endpoint_.sendReliable(m.conn, type(lockstep::RecoveryMsg::transfer_chunk), body, true)) {
+        failed.push_back(m.conn);
+        break;
+      }
+      t.sent += n;
+    }
+  }
+  for (ConnectionId c : failed) fault(c, CloseReason::timeout);
 }
 
 bool HostLobby::cancelStart() {
@@ -222,6 +258,7 @@ void HostLobby::tick(std::uint64_t now_us) {
   if (phase_ == LobbyPhase::lobby && !members_.empty() && now_us - last_refresh_us_ >= kLobbyRefreshUs) {
     broadcastState();
   }
+  pumpMedia();
   finishClosing(now_us);
   pump(now_us);  // send now, not a tick later
 }
@@ -291,7 +328,7 @@ void HostLobby::onHello(ConnectionId conn, std::span<const std::byte> body) {
   if (refusal) return refuseAndClose(conn, *refusal);
 
   const auto id = static_cast<PeerId>(next_peer_id_++);
-  members_[id] = Member{conn, false, std::nullopt};
+  members_[id] = Member{conn, false, std::nullopt, std::nullopt};
   by_conn_[conn] = id;
   tags_[conn] = hello->peer_tag;
   // Welcome gives one empty seat at once, so no lobby peer is seatless (amendment item 5).
@@ -330,6 +367,8 @@ void HostLobby::onMemberMessage(PeerId peer, const DeliveredMessage& m) {
       // For an earlier attempt (it crossed a cancel): ignored.
       if (phase_ != LobbyPhase::starting || r->start_id != start_->start_id) return;
       if (members_.at(peer).loaded) return protocolFault();  // a second Ready for this attempt
+      // Ready before the last chunk of its media went out cannot hold that media.
+      if (const auto& out = members_.at(peer).media_out; out && !out->done()) return protocolFault();
       return onReady(peer, *r);
     }
     case MsgType::host_refused: {
@@ -410,7 +449,10 @@ bool HostLobby::setRuleset(std::span<const std::byte> canonical) {
 
 bool HostLobby::setSaveMedia(std::optional<std::vector<std::byte>> image) {
   if (phase_ != LobbyPhase::lobby) return false;
-  if (image && (config_.ever_listed || image->empty() || image->size() > kMaxSaveMediaBytes)) return false;
+  if (image && (config_.ever_listed || config_.compressor == nullptr || image->empty() ||
+                image->size() > kMaxSaveMediaBytes)) {
+    return false;
+  }
   media_ = std::move(image);
   clearAllReady();
   broadcastState();
@@ -471,13 +513,27 @@ bool HostLobby::start() {
     s.save_media_size = media_->size();
     s.save_media_sha256 = mediaHash();
   }
+  // The image, compressed once for every peer (item 7).
+  std::optional<lockstep::OutgoingTransfer> media;
+  if (media_) {
+    lockstep::StateIdentity none;  // no build or platform: Hello checked those
+    media = lockstep::makeTransfer(1, lockstep::TransferKind::save_media, lockstep::TransferPurpose::lobby_start, 0, none,
+                                   *media_, *config_.compressor);
+    if (media->data->size() > kSaveMediaCompressedCap) return false;  // never for zstd's bound
+  }
   const auto body = encodeStartSession(s);
   start_ = s;
   phase_ = LobbyPhase::starting;
   std::vector<ConnectionId> conns;
-  for (const auto& [id, m] : members_) conns.push_back(m.conn);
+  for (auto& [id, m] : members_) {
+    conns.push_back(m.conn);
+    if (media) {
+      m.media_out = lockstep::withId(*media, next_transfer_id_++);
+      if (next_transfer_id_ == 0) next_transfer_id_ = 1;  // 0 is not a transfer id
+    }
+  }
   for (ConnectionId c : conns) (void)send(c, MsgType::start_session, body);
-  // The image follows as a bulk transfer (P2-35's TransferBegin/Chunk, kind = save_media): seam.
+  pumpMedia();  // after StartSession on each link
   return true;
 }
 
@@ -492,11 +548,13 @@ void HostLobby::close() {
 
 // ---- PeerLobby ----
 
-PeerLobby::PeerLobby(Endpoint& endpoint, ConnectionId host, Hello hello, PeerLimits limits)
+PeerLobby::PeerLobby(Endpoint& endpoint, ConnectionId host, Hello hello, PeerLimits limits,
+                     lockstep::ICompressor* compressor)
     : endpoint_(endpoint),
       host_(host),
       hello_(std::move(hello)),
-      limits_(limits) {}
+      limits_(limits),
+      compressor_(compressor) {}
 
 bool PeerLobby::send(MsgType t, const std::vector<std::byte>& body) {
   if (endpoint_.sendReliable(host_, type(t), body, true)) return true;
@@ -578,6 +636,9 @@ void PeerLobby::refuseHost(StartField field) {
 
 void PeerLobby::onMessage(const DeliveredMessage& m) {
   if (phase_ == LobbyPhase::closed || phase_ == LobbyPhase::started) return;
+  if (m.type == type(lockstep::RecoveryMsg::transfer_begin) || m.type == type(lockstep::RecoveryMsg::transfer_chunk)) {
+    return onTransfer(m);
+  }
   const auto t = static_cast<MsgType>(m.type);
   if (t == MsgType::refuse) {
     auto r = decodeRefuse(m.body);
@@ -629,6 +690,7 @@ void PeerLobby::onMessage(const DeliveredMessage& m) {
       start_ = std::move(*s);
       phase_ = LobbyPhase::starting;
       media_wanted_ = start_->save_media_mode == static_cast<std::uint8_t>(SaveMediaMode::host_image);
+      if (media_wanted_ && compressor_ == nullptr) return refuseHost(StartField::save_media_mode);  // cannot take it
       if (!media_wanted_) sendReady();
       return;
     }
@@ -639,6 +701,7 @@ void PeerLobby::onMessage(const DeliveredMessage& m) {
       // Back to the lobby: the start, its media (and any transfer of it) are dropped.
       start_.reset();
       media_.reset();
+      media_in_.reset();
       media_wanted_ = false;
       phase_ = LobbyPhase::lobby;
       return;
@@ -666,6 +729,17 @@ void PeerLobby::onMessage(const DeliveredMessage& m) {
   }
 }
 
+bool saveMediaHeaderOk(const lockstep::TransferBegin& h, const StartSession& s, const PeerLimits& limits) {
+  if (h.kind != lockstep::TransferKind::save_media || h.purpose != lockstep::TransferPurpose::lobby_start) return false;
+  if (h.frame != 0 || h.title != 0 || h.format_version != 0 || h.build_id != lockstep::BuildId{} || h.platform != 0) {
+    return false;
+  }
+  if (s.save_media_mode != static_cast<std::uint8_t>(SaveMediaMode::host_image)) return false;
+  if (h.raw_size != s.save_media_size || h.sha256 != s.save_media_sha256) return false;
+  if (h.raw_size == 0 || h.raw_size > std::min(limits.save_media_cap, kMaxSaveMediaBytes)) return false;
+  return h.compressed_size != 0 && h.compressed_size <= kSaveMediaCompressedCap;
+}
+
 void PeerLobby::sendReady() {
   Ready r;
   r.start_id = start_->start_id;
@@ -674,14 +748,23 @@ void PeerLobby::sendReady() {
   (void)send(MsgType::ready, encodeReady(r));
 }
 
-bool PeerLobby::provideSaveMedia(std::vector<std::byte> image) {
-  if (!waitingForMedia()) return false;
-  // What the transfer will check before and after the body: the declared size and the cap. The
-  // SHA-256 is compared by the host from Ready, so a wrong image is refused there.
-  if (image.size() != start_->save_media_size || image.size() > limits_.save_media_cap) return false;
-  media_ = std::move(image);
+void PeerLobby::onTransfer(const DeliveredMessage& m) {
+  if (m.type == type(lockstep::RecoveryMsg::transfer_begin)) {
+    const auto h = lockstep::decodeTransferBegin(m.body);
+    // One image, only while this attempt waits for it, and only the one StartSession announced.
+    if (!h || !waitingForMedia() || media_in_ || !saveMediaHeaderOk(*h, *start_, limits_)) return malformed();
+    media_in_.emplace(*h);
+    return;
+  }
+  const auto c = lockstep::decodeTransferChunk(m.body);
+  if (!c || !media_in_ || !media_in_->add(*c)) return malformed();
+  if (!media_in_->complete()) return;
+  // Exactly raw_size bytes with the announced SHA-256, or nothing (rule 10).
+  auto raw = media_in_->finish(*compressor_);
+  media_in_.reset();
+  if (!raw) return malformed();
+  media_ = std::move(*raw);
   sendReady();
-  return true;
 }
 
 bool PeerLobby::setReady(bool ready) {

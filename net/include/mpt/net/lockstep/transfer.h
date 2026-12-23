@@ -46,8 +46,10 @@ enum class JoinKind : std::uint8_t {
   private_room = 1,  // by invite code or direct address
 };
 
-enum class TransferKind : std::uint8_t { state = 1, input_log = 2, trail = 3 };
-enum class TransferPurpose : std::uint8_t { recovery = 1, rejoin = 2 };
+// save_media and lobby_start belong together: the lobby's save media at the start (ADR 0015's
+// P2-34 amendment, item 7). A session never takes them (checkTransfer: wrong_kind).
+enum class TransferKind : std::uint8_t { state = 1, input_log = 2, trail = 3, save_media = 4 };
+enum class TransferPurpose : std::uint8_t { recovery = 1, rejoin = 2, lobby_start = 3 };
 
 using BuildId = std::array<std::uint8_t, 32>;
 using Sha256 = std::array<std::uint8_t, 32>;

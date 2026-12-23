@@ -5,9 +5,10 @@
 // ends where lockstep begins: after Go, started() gives the seat table, the peers' connections,
 // the seed and the input delay for HostDriver and PeerDriver.
 //
-// Save media: the host's image crosses as a bulk transfer (ADR 0014 rule 10's TransferBegin and
-// TransferChunk with kind = save_media), which lands with P2-35. Until then that is a seam: the
-// peer is handed the bytes with PeerLobby::provideSaveMedia and checks them like the transfer will.
+// Save media: the host's image crosses after StartSession as one bulk transfer (ADR 0014 rule 10's
+// TransferBegin and TransferChunk, kind = save_media, purpose = lobby_start; P2-34 amendment item 7),
+// compressed once and paced like a recovery transfer. The peer checks the header against
+// StartSession before it takes any of the body, and the bytes against its SHA-256 after.
 
 #include <cstddef>
 #include <cstdint>
@@ -25,6 +26,7 @@
 #include "mpt/net/endpoint.h"
 #include "mpt/net/lobby/messages.h"
 #include "mpt/net/lockstep/core.h"
+#include "mpt/net/lockstep/transfer.h"
 
 namespace mpt::net::lobby {
 
@@ -49,6 +51,13 @@ struct StartedSession {
 // Converts the wire seat table; nullopt unless it is valid.
 std::optional<lockstep::SeatTable> toSeatTable(std::span<const SeatEntry> seats);
 
+// The save media's compressed cap: zstd's bound for an incompressible image of the largest size.
+inline constexpr std::uint64_t kSaveMediaCompressedCap = kMaxSaveMediaBytes + (kMaxSaveMediaBytes >> 8) + (64ull << 10);
+// Whether a peer takes this TransferBegin as the image StartSession `s` announced (item 7): kind
+// save_media for lobby_start, frame 0, no title, format, build or platform (Hello checked those),
+// the announced size and SHA-256, a size within `limits`, and a compressed size within the cap.
+bool saveMediaHeaderOk(const lockstep::TransferBegin& h, const StartSession& s, const PeerLimits& limits);
+
 class HostLobby {
  public:
   static constexpr std::uint64_t kHelloTimeoutUs = 5'000'000;
@@ -72,6 +81,7 @@ class HostLobby {
     std::uint8_t input_delay = 2;
     std::uint64_t seed = 0;
     std::vector<std::byte> ruleset;  // the first offer: encode_canonical_ruleset's bytes
+    lockstep::ICompressor* compressor = nullptr;  // for save media; not owned. None: blank only
   };
 
   HostLobby(Endpoint& endpoint, Config config);
@@ -82,7 +92,8 @@ class HostLobby {
   // A new offer: clears every ready. Only bytes that decode_canonical_ruleset takes, for the
   // room's title.
   bool setRuleset(std::span<const std::byte> canonical);
-  bool setSaveMedia(std::optional<std::vector<std::byte>> image);  // host_image if !ever_listed
+  // host_image if !ever_listed and a compressor is set.
+  bool setSaveMedia(std::optional<std::vector<std::byte>> image);
   bool setSeat(std::size_t index, SeatWire kind);  // empty or cpu, for a seat no peer holds
   bool setInputDelay(std::uint8_t delay);           // 2-15
   bool kick(PeerId peer, bool ban);
@@ -114,6 +125,7 @@ class HostLobby {
     ConnectionId conn = 0;
     bool ready = false;
     std::optional<Ready> loaded;  // starting: its Ready
+    std::optional<lockstep::OutgoingTransfer> media_out;  // starting: the image on its way
   };
   struct Ban {
     PeerTag tag{};
@@ -142,6 +154,7 @@ class HostLobby {
   bool banned(const PeerTag& tag, const NetAddress& from) const;
   Sha256 mediaHash() const;
   void abortStart();
+  void pumpMedia();
 
   Endpoint& endpoint_;
   Config config_;
@@ -160,6 +173,7 @@ class HostLobby {
   std::vector<StartField> peer_refusals_;
   std::optional<StartSession> start_;
   std::uint32_t last_start_id_ = 0;  // the latest StartSession's id; 0 before the first
+  std::uint32_t next_transfer_id_ = 1;
   std::optional<StartedSession> started_;
   std::uint64_t now_us_ = 0;
   std::uint64_t last_refresh_us_ = 0;
@@ -172,14 +186,15 @@ class PeerLobby {
   // Each RulesetOffer is decoded with mpt::decode_canonical_ruleset and never resolved (ADR 0015
   // §3.2 step 5): an offer that does not decode, or is for another title than hello.title, is
   // refused as a host value (field ruleset).
-  PeerLobby(Endpoint& endpoint, ConnectionId host, Hello hello, PeerLimits limits);
+  // `compressor` takes the host's save media; without one a StartSession with host_image is
+  // refused (field save_media_mode). Not owned.
+  PeerLobby(Endpoint& endpoint, ConnectionId host, Hello hello, PeerLimits limits,
+            lockstep::ICompressor* compressor = nullptr);
 
   void tick(std::uint64_t now_us);
 
   bool setReady(bool ready);           // for the latest offer
   bool claimSeats(std::uint8_t count);  // 1-4 in all
-  // Seam for the save-media transfer (P2-35): the image's bytes as they arrived.
-  bool provideSaveMedia(std::vector<std::byte> image);
   void leave();
 
   LobbyPhase phase() const { return phase_; }
@@ -205,12 +220,15 @@ class PeerLobby {
   void refuseHost(StartField field);
   void malformed();
   void sendReady();
+  void onTransfer(const DeliveredMessage& m);
   bool send(MsgType t, const std::vector<std::byte>& body);
 
   Endpoint& endpoint_;
   ConnectionId host_;
   Hello hello_;
   PeerLimits limits_;
+  lockstep::ICompressor* compressor_ = nullptr;
+  std::optional<lockstep::IncomingTransfer> media_in_;
   LobbyPhase phase_ = LobbyPhase::joining;
   bool hello_sent_ = false;
   std::optional<PeerId> self_;

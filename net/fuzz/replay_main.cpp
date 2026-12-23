@@ -161,6 +161,12 @@ std::vector<Bytes> seeds() {
   begin.compressed_size = frame.size();
   out.push_back(toU8(ls::encodeTransferBegin(begin)));
   out.push_back(toU8(ls::encodeTransferChunk(5, 0, frame)));
+  // The lobby's save media (P2-34 item 7): kind save_media for lobby_start, frame 0, no build.
+  ls::TransferBegin media = begin;
+  media.kind = ls::TransferKind::save_media;
+  media.purpose = ls::TransferPurpose::lobby_start;
+  media.sha256[0] = 0x5A;
+  out.push_back(toU8(ls::encodeTransferBegin(media)));
   // A STUN Binding success: XOR-MAPPED-ADDRESS, an optional attribute, MESSAGE-INTEGRITY and
   // FINGERPRINT (P2-37).
   {
