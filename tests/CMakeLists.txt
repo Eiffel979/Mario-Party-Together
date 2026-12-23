@@ -411,6 +411,10 @@ if(Python3_FOUND)
     WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/compliance")
   set_tests_properties(replay_check_agrees_with_scanner PROPERTIES
     ENVIRONMENT "MPT_REPLAY_CHECK=$<TARGET_FILE:mpt_replay_check>;MPT_REQUIRE_REPLAY_CHECK=1")
+
+  # The runner CI uses for the recovery model's seeds (P2-70), on a stand-in for the test program.
+  add_test(NAME recovery_seeds_selftest
+    COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/net/test_recovery_seeds.py")
 endif()
 
 # The MP4 recipe's LLVM pin is written in two places (P2-21): the configure warning's
