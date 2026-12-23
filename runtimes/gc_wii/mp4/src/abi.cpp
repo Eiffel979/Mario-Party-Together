@@ -98,6 +98,10 @@ namespace {
 
 MptMp4Game* g_game = nullptr;
 
+#if defined(_WIN32)
+extern "C" std::uintptr_t __security_cookie;  // security_cookie.cpp
+#endif
+
 // The module's own symbol table (module_symbols.h), read once per process at the first create. Host
 // side: never saved or hashed itself; it names what the state hash visits.
 mpt::mp4::ModuleSymbols g_symbols;
@@ -149,6 +153,17 @@ bool loadSymbols(std::string& error) {
     g_caller_sp = at;
     g_caller_sp_size = sp_size;
   }
+#if defined(_WIN32)
+  // The fixed /GS cookie (security_cookie.cpp, ADR 0014 rule 1) is module data outside every game data
+  // range, so a state never carries it.
+  for (const mpt::mp4::GameRange& range : gameRanges()) {
+    const auto cookie = reinterpret_cast<std::uintptr_t>(&__security_cookie);
+    if (cookie + sizeof __security_cookie > range.lo && cookie < range.hi) {
+      error = "the stack guard cookie sits in the game data range " + range.name;
+      return false;
+    }
+  }
+#endif
   if (!g_symbols.hostSymbolsInGameData().empty()) {
     error = "a host C++ object sits in the game data range:";
     for (std::size_t i = 0; i < g_symbols.hostSymbolsInGameData().size() && i < 5; ++i)
@@ -160,7 +175,10 @@ bool loadSymbols(std::string& error) {
 }
 
 constexpr std::uint32_t kStateMagic = 0x4D503453;  // "MP4S": the module's trailer after the SDK state
-constexpr std::uint32_t kStateFormat = 4;          // the blob's layout version (SaveState::format_version)
+// The blob's layout version (SaveState::format_version). Format 5 (ADR 0014 rules 2 and 4): dead stack
+// scrubbed in the written copy, and a fixed-size fault text, so a build's states all have one size.
+constexpr std::uint32_t kStateFormat = 5;
+constexpr std::size_t kFaultBytes = 512;  // the trailer's fault text: NUL-padded, longer text cut
                                                    // 4: the GX readback (projection, viewport) in the trailer
 
 void setError(MptMp4Error* error, const std::string& message) {
@@ -1208,8 +1226,24 @@ struct Reader {
 
 // [SDK state: arena and registered regions, including the card and its generation]
 // [trailer] [trailer size: u32] [format: u32] [magic: u32]
+// ADR 0014 rule 2: the game's own coroutine stacks (HuPrc processes, libco.c) for the SDK's scrub of
+// the written copy. A running process's context is the SDK thread's (the SDK has it); the calling
+// context's saved pointer is then live in the SDK thread's own stack.
+mpt::gc::Sdk::TitleStacks titleStacks() {
+  mpt::gc::Sdk::TitleStacks title;
+  mpt_mp4_coroutine_stacks(
+      [](void* user, void* lo, std::size_t size, void* sp) {
+        auto& t = *static_cast<mpt::gc::Sdk::TitleStacks*>(user);
+        t.stacks.push_back({static_cast<std::byte*>(lo), static_cast<std::byte*>(lo) + size});
+        if (sp != nullptr) t.saved_sps.push_back(sp);
+      },
+      &title);
+  if (void* caller = mpt_co_caller_saved_sp(); caller != nullptr) title.saved_sps.push_back(caller);
+  return title;
+}
+
 std::vector<std::byte> buildState(const MptMp4Game& game) {
-  std::vector<std::byte> state = game.sdk->saveState();
+  std::vector<std::byte> state = game.sdk->saveState(titleStacks());
   const std::size_t start = state.size();
   putString(state, MPT_MP4_BUILD_ID);
   // The arena layout (PR #44): a state only loads into the same layout.
@@ -1221,7 +1255,12 @@ std::vector<std::byte> buildState(const MptMp4Game& game) {
   putU64(state, game.generation_base);
   putU32(state, game.resets);
   putU32(state, static_cast<std::uint32_t>(game.status));
-  putString(state, game.fault);
+  {
+    const std::size_t n = std::min(game.fault.size(), kFaultBytes - 1);
+    putU32(state, static_cast<std::uint32_t>(n));
+    for (std::size_t i = 0; i < kFaultBytes; ++i)
+      state.push_back(static_cast<std::byte>(i < n ? static_cast<unsigned char>(game.fault[i]) : 0));
+  }
   const mpt::gx::ObjectIdCounters ids = mpt::gx::object_id_counters();
   putU32(state, ids.next_tex_obj_id);
   putU32(state, ids.next_tlut_obj_id);
@@ -1269,7 +1308,15 @@ MptMp4Status loadState(MptMp4Game* game, const std::uint8_t* data, std::size_t s
   const std::uint64_t generation_base = r.u64();
   const std::uint32_t resets = r.u32();
   const std::uint32_t status = r.u32();
-  std::string fault_text = r.str();
+  std::string fault_text;
+  {
+    const std::uint32_t n = r.u32();
+    for (std::size_t i = 0; i < kFaultBytes; ++i) {
+      const char c = static_cast<char>(r.u8());
+      if (i < n) fault_text.push_back(c);
+    }
+    if (n >= kFaultBytes) r.ok = false;
+  }
   const std::uint32_t tex_ids = r.u32();
   const std::uint32_t tlut_ids = r.u32();
   std::array<std::byte, mpt::gx::kGxReadbackSize> gx_readback{};

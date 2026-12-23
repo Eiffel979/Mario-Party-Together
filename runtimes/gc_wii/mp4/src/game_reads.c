@@ -340,6 +340,39 @@ void* mpt_mp4_humem_find_stack(void) {
   return NULL;
 }
 
+/* The save-state scrub's walk (mpt_mp4_coroutine_stacks). */
+typedef struct {
+  MptMp4StackFn fn;
+  void* user;
+  int depth;
+} StackListCtx;
+
+static int stack_list(struct mpt_humem_block* block, uint32_t offset, void* ctx) {
+  StackListCtx* c = (StackListCtx*)ctx;
+  (void)offset;
+  if (!block->flag) return 0;
+  unsigned char* data = block_data(block);
+  const size_t size = block_data_size(block);
+  unsigned long long record[3];
+  if (mpt_co_stack_record(data, size, record)) {
+    c->fn(c->user, mpt_co_stack_lo(data), (size_t)record[1], mpt_co_saved_sp(data));
+    return 0;
+  }
+  if (c->depth == 0 && is_process_heap(data, size)) {
+    c->depth = 1;
+    (void)humem_walk(data, size, stack_list, c);
+    c->depth = 0;
+  }
+  return 0;
+}
+
+void mpt_mp4_coroutine_stacks(MptMp4StackFn fn, void* user) {
+  for (int heap = 0; heap < HEAP_MAX; ++heap) {
+    StackListCtx ctx = {fn, user, 0};
+    (void)humem_walk((unsigned char*)HuMemHeapPtrGet((HeapID)heap), HuMemHeapSizeGet((HeapID)heap), stack_list, &ctx);
+  }
+}
+
 /* For memory_use (ABI v1.4): each HuMem heap's size and allocated bytes (headers included). Walks the
  * chain with humem_walk's bounds checks, so a broken chain stops the count instead of the game. */
 static int humem_count_used(struct mpt_humem_block* block, uint32_t offset, void* ctx) {
