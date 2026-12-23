@@ -1,0 +1,242 @@
+// Save states across processes (ADR 0014 rules 1, 2, 4 and 10; the hooks P2-72 builds on).
+//
+//   --verify-replay R --state-save-at N[,N...] DIR [--state-refusals]
+//       Plays replay R and checks every checkpoint as --verify-replay does. Before frame N it saves the
+//       state to DIR/mp4-state-<N>.bin and prints its raw size, its zstd level 3 size, the /GS guard
+//       words it carries (suspended guarded functions; stack_guard.h) and the state hash. With
+//       --state-refusals it then makes one damaged copy per check of rule 4 (and one the module's
+//       trailer check refuses), loads each into the running game, and requires each to be refused with
+//       the game's hash unchanged; the run then goes on and must still match every later checkpoint.
+//   --verify-replay R --state-resume FILE
+//       A fresh process: starts the session from R's header, loads FILE, and plays R's inputs from the
+//       state's frame, comparing the state hash at every later checkpoint with R's trail (the run that
+//       was never interrupted). The party digest is not compared: the Director's event log starts at
+//       the load. Prints PASS only if every later checkpoint matches through the end of R.
+//
+// Test only: nothing here is in the shell. The files hold the user's game state and stay outside the
+// repository and MPT_DUMP_DIR (path_guard.h).
+#pragma once
+
+#include <zstd.h>
+
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <span>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "../../runtimes/gc_wii/mp4/host/src/module_loader.h"
+#include "mpt/core/replay.h"
+#include "mpt/core/session.h"
+#include "mpt/mp4/stack_guard.h"
+#include "mpt/mp4/state_header.h"
+#include "stack_guard.h"
+
+namespace mpt::dump_lane::state_trip {
+
+struct Options {
+  std::vector<std::uint64_t> save_at;
+  std::filesystem::path dir;
+  bool refusals = false;
+  std::filesystem::path resume;
+  bool active() const { return !save_at.empty() || !resume.empty(); }
+};
+
+// File: "MPTSTATE" | u64 frame | u32 format | u32 0 | SaveState::data.
+inline constexpr char kFileMagic[8] = {'M', 'P', 'T', 'S', 'T', 'A', 'T', 'E'};
+
+inline bool write_state(const std::filesystem::path& path, const SaveState& s) {
+  std::ofstream f(path, std::ios::binary | std::ios::trunc);
+  if (!f) return false;
+  const std::uint32_t format = s.format_version, zero = 0;
+  f.write(kFileMagic, 8);
+  f.write(reinterpret_cast<const char*>(&s.frame), 8);
+  f.write(reinterpret_cast<const char*>(&format), 4);
+  f.write(reinterpret_cast<const char*>(&zero), 4);
+  f.write(reinterpret_cast<const char*>(s.data.data()), static_cast<std::streamsize>(s.data.size()));
+  f.close();
+  return static_cast<bool>(f);
+}
+
+inline std::optional<SaveState> read_state(const std::vector<std::byte>& bytes) {
+  if (bytes.size() < 24 || std::memcmp(bytes.data(), kFileMagic, 8) != 0) return std::nullopt;
+  SaveState s;
+  s.title = TitleId::mp4;
+  std::memcpy(&s.frame, bytes.data() + 8, 8);
+  std::memcpy(&s.format_version, bytes.data() + 16, 4);
+  s.data.assign(bytes.begin() + 24, bytes.end());
+  return s;
+}
+
+// The zstd level 3 size of `data` (ADR 0014 rule 10), or 0 on an error.
+inline std::size_t zstd3_size(const std::vector<std::byte>& data) {
+  std::vector<std::byte> out(ZSTD_compressBound(data.size()));
+  const std::size_t n = ZSTD_compress(out.data(), out.size(), data.data(), data.size(), 3);
+  return ZSTD_isError(n) ? 0 : n;
+}
+
+// The SDK save header right after the MP4 state header (runtimes/gc_wii/sdk/src/sdk.cpp SaveHeader):
+// u64 magic, state_size, arena_size, arena_base, ... then SdkState, which is part of the arena.
+inline std::size_t guard_words(const SaveState& s, std::uint64_t cookie) {
+  const std::size_t at = mp4::kStateHeaderBytes;
+  if (s.data.size() < at + 64) return 0;
+  std::uint64_t arena_size = 0, arena_base = 0;
+  std::memcpy(&arena_size, s.data.data() + at + 16, 8);
+  std::memcpy(&arena_base, s.data.data() + at + 24, 8);
+  if (s.data.size() < at + 64 + arena_size) return 0;
+  return stack_guard::find_guards(s.data.data() + at + 64, static_cast<std::uintptr_t>(arena_base),
+                                  static_cast<std::size_t>(arena_size), cookie)
+      .size();
+}
+
+// One refusal: `damaged` must fail to load, with the game's hash unchanged.
+inline bool expect_refusal(Session& session, const char* what, const SaveState& damaged, const char* want) {
+  const std::uint64_t before = session.runtime().stateHash();
+  const std::uint64_t frame = session.frame();
+  const Result r = session.loadState(damaged);
+  const bool refused = !r;
+  const bool unchanged = session.runtime().stateHash() == before && session.frame() == frame &&
+                         session.runtime().status().status == RuntimeStatus::running;
+  const bool named = refused && r.error().find(want) != std::string::npos;
+  std::printf("dump lane: state refusal %-14s %s, %s, game %s: %s\n", what, refused ? "refused" : "LOADED",
+              named ? "the right check" : "WRONG CHECK", unchanged ? "unchanged" : "CHANGED",
+              refused ? r.error().c_str() : "-");
+  return refused && named && unchanged;
+}
+
+inline SaveState with_header(const SaveState& s, const std::function<void(mp4::StateHeader&)>& change) {
+  SaveState d = s;
+  mp4::StateHeader h;
+  (void)mp4::read_state_header(d.data, h);
+  change(h);
+  std::span<std::byte> all(d.data);
+  mp4::write_state_header(all, h, std::span<const std::byte>(d.data).subspan(mp4::kStateHeaderBytes));
+  return d;
+}
+
+inline bool refusals(Session& session, const SaveState& s) {
+  bool ok = true;
+  ok &= expect_refusal(session, "fingerprint", with_header(s, [](mp4::StateHeader& h) { h.build_id = "mp4-ffffffffffffffff"; }),
+                       "build fingerprint");
+  {
+    SaveState d = with_header(s, [](mp4::StateHeader& h) { h.format = 4; });
+    d.format_version = 4;
+    ok &= expect_refusal(session, "format", d, "state format 4");
+  }
+  ok &= expect_refusal(session, "guard", with_header(s, [](mp4::StateHeader& h) { h.guard ^= 0x10; }), "stack guard");
+  {
+    SaveState d = s;
+    d.data.push_back(std::byte{0});
+    ok &= expect_refusal(session, "raw size", d, "raw size");
+  }
+  {
+    SaveState d = s;
+    d.data[d.data.size() / 2] ^= std::byte{1};
+    ok &= expect_refusal(session, "sha-256", d, "SHA-256");
+  }
+  {
+    // Past the header's checks (a correct digest): the module's own trailer check refuses it.
+    SaveState d = s;
+    d.data[d.data.size() - 1] ^= std::byte{0x40};  // the trailer's magic
+    d = with_header(d, [](mp4::StateHeader&) {});
+    ok &= expect_refusal(session, "trailer", d, "not an MP4 module state");
+  }
+  return ok;
+}
+
+inline bool checkpoint_due(const Replay& replay, std::uint64_t frame) {
+  return replay.header.checkpoint_interval != 0 && frame % replay.header.checkpoint_interval == 0;
+}
+
+// --state-save-at: verify the replay, saving at the given frames. 0 on PASS.
+inline int save_run(Session& session, const Replay& replay, const Options& o) {
+  const std::optional<std::uint64_t> cookie = mp4::loaded_module_cookie();
+  ReplayReader reader(replay);
+  InputFrame in;
+  std::size_t next = 0, matched = 0;
+  bool ok = true;
+  while (reader.next(in)) {
+    for (std::uint64_t at : o.save_at) {
+      if (at != session.frame()) continue;
+      const SaveState s = session.runtime().saveState();
+      const std::filesystem::path path = o.dir / ("mp4-state-" + std::to_string(at) + ".bin");
+      const bool written = !s.data.empty() && write_state(path, s);
+      std::printf("dump lane: state at frame %llu: raw %zu bytes, zstd -3 %zu bytes, %zu guard words, hash %016llx, %s\n",
+                  static_cast<unsigned long long>(at), s.data.size(), zstd3_size(s.data),
+                  cookie ? guard_words(s, *cookie) : std::size_t{0},
+                  static_cast<unsigned long long>(session.runtime().stateHash()), written ? "written" : "NOT WRITTEN");
+      ok &= written;
+      if (o.refusals) ok &= refusals(session, s);
+    }
+    if (Result r = session.step(in); !r) {
+      std::printf("dump lane: step failed at frame %llu: %s\n", static_cast<unsigned long long>(in.frame), r.error().c_str());
+      return 1;
+    }
+    if (!checkpoint_due(replay, session.frame())) continue;
+    if (next < replay.checkpoints.size() && replay.checkpoints[next].frame == session.frame()) {
+      const std::uint64_t got = session.runtime().stateHash();
+      if (got != replay.checkpoints[next].state_hash) {
+        std::printf("dump lane: state hash differs at frame %llu\n", static_cast<unsigned long long>(session.frame()));
+        return 1;
+      }
+      ++matched;
+      ++next;
+    }
+  }
+  std::printf("dump lane: state-save run matched %zu of %zu checkpoints: %s\n", matched, replay.checkpoints.size(),
+              ok && matched == replay.checkpoints.size() ? "PASS" : "FAIL");
+  return ok && matched == replay.checkpoints.size() ? 0 : 1;
+}
+
+// --state-resume: load in this (fresh) process and go on. 0 on PASS.
+inline int resume_run(Session& session, const Replay& replay, const std::vector<std::byte>& bytes) {
+  const std::optional<SaveState> s = read_state(bytes);
+  if (!s) {
+    std::puts("dump lane: not a --state-save-at file");
+    return 1;
+  }
+  if (Result r = session.loadState(*s); !r) {
+    std::printf("dump lane: state resume: load refused: %s\n", r.error().c_str());
+    return 1;
+  }
+  std::printf("dump lane: state resume: loaded frame %llu, hash %016llx\n", static_cast<unsigned long long>(s->frame),
+              static_cast<unsigned long long>(session.runtime().stateHash()));
+  ReplayReader reader(replay);
+  InputFrame in;
+  std::size_t next = 0;
+  while (next < replay.checkpoints.size() && replay.checkpoints[next].frame <= s->frame) ++next;
+  const std::size_t first = next;
+  std::size_t matched = 0;
+  while (reader.next(in)) {
+    if (in.frame < s->frame) continue;
+    if (Result r = session.step(in); !r) {
+      std::printf("dump lane: step failed at frame %llu: %s\n", static_cast<unsigned long long>(in.frame), r.error().c_str());
+      return 1;
+    }
+    if (!checkpoint_due(replay, session.frame())) continue;
+    if (next < replay.checkpoints.size() && replay.checkpoints[next].frame == session.frame()) {
+      const std::uint64_t got = session.runtime().stateHash();
+      if (got != replay.checkpoints[next].state_hash) {
+        std::printf("dump lane: state resume: hash %016llx differs from the uninterrupted run's %016llx at frame %llu\n",
+                    static_cast<unsigned long long>(got), static_cast<unsigned long long>(replay.checkpoints[next].state_hash),
+                    static_cast<unsigned long long>(session.frame()));
+        return 1;
+      }
+      ++matched;
+      ++next;
+    }
+  }
+  const bool all = next == replay.checkpoints.size();
+  std::printf("dump lane: state resume from frame %llu matched %zu checkpoints (%zu to go after the load), last hash "
+              "%016llx: %s\n",
+              static_cast<unsigned long long>(s->frame), matched, replay.checkpoints.size() - first,
+              static_cast<unsigned long long>(session.runtime().stateHash()), all ? "PASS" : "FAIL");
+  return all ? 0 : 1;
+}
+
+}  // namespace mpt::dump_lane::state_trip
