@@ -101,14 +101,14 @@ void SessionGate::onHello(ConnectionId conn, std::span<const std::byte> body) {
   if (refusal) return refuseAndClose(conn, *refusal);
   // Only the player that held the seat has its key (item 17); the driver checks the seat is lost.
   if (proven && driver_.rejoin(hello->rejoin->peer, conn, config_.rejoin_kind)) {
-    rejoined_.push_back(hello->rejoin->peer);  // the driver's connection from here
+    rejoined_.push(hello->rejoin->peer);  // the driver's connection from here
     return;
   }
   refuseAndClose(conn, Refuse{RefuseReason::in_session, {}});
 }
 
 void SessionGate::refuseAndClose(ConnectionId conn, Refuse r) {
-  refusals_.push_back(r);
+  refusals_.push(r);
   if (!endpoint_.sendReliable(conn, type(MsgType::refuse), encodeRefuse(r), true)) {
     return endpoint_.close(conn, CloseReason::normal);
   }

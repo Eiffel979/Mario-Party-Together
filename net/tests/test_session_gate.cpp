@@ -305,11 +305,11 @@ TEST_CASE("after Go a joiner's other first message closes it, and a bad Hello is
   CHECK(wrong.refused->reason == lb::RefuseReason::dump);
 }
 
-TEST_CASE("after Go at most 16 refused connections wait to close") {
+TEST_CASE("after Go at most 16 refused connections wait to close, and the record stays bounded") {
   GateRoom s;
   s.go();
   std::size_t most = 0;
-  for (int batch = 0; batch < 3; ++batch) {
+  for (int batch = 0; batch < 5; ++batch) {
     std::vector<Raw*> group;
     for (int i = 0; i < 8; ++i) group.push_back(&s.raw());
     REQUIRE(s.until(120, [&] { return std::all_of(group.begin(), group.end(), [](Raw* r) { return r->connected; }); }));
@@ -324,6 +324,8 @@ TEST_CASE("after Go at most 16 refused connections wait to close") {
     }
   }
   CHECK(most == lb::SessionGate::kMaxClosing);
+  CHECK(s.gate->refusals().total() == 40);
+  CHECK(s.gate->refusals().size() == lb::SessionGate::kMaxRecords);
   s.ticks(static_cast<int>(lb::SessionGate::kCloseLingerUs / kFrameUs) + 30);
   CHECK(s.gate->closingCount() == 0);
   CHECK(s.hd->state() == ls::SessionState::running);

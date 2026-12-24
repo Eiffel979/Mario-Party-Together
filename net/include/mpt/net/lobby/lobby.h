@@ -25,6 +25,7 @@
 #include "mpt/core/ruleset.h"
 #include "mpt/net/endpoint.h"
 #include "mpt/net/lobby/messages.h"
+#include "mpt/net/lobby/recent_log.h"
 #include "mpt/net/lockstep/core.h"
 #include "mpt/net/lockstep/transfer.h"
 
@@ -112,9 +113,11 @@ class HostLobby {
   std::size_t closingCount() const { return closing_.size(); }
   const Sha256& offerHash() const { return offer_hash_; }
   // Refusals sent, for tests and the host's log.
-  const std::vector<Refuse>& refusals() const { return refusals_; }
+  // The newest refusals and peer refusals (item 11: bounded; total() counts them all).
+  static constexpr std::size_t kMaxRefusalRecords = 32;
+  const RecentLog<Refuse, kMaxRefusalRecords>& refusals() const { return refusals_; }
   // Peers that refused a StartSession value (HostRefused), by field.
-  const std::vector<StartField>& peerRefusals() const { return peer_refusals_; }
+  const RecentLog<StartField, kMaxRefusalRecords>& peerRefusals() const { return peer_refusals_; }
   const std::optional<StartedSession>& started() const { return started_; }
   // Events polled after Go: hand each to HostDriver::deliver, then tick the driver, not the lobby.
   std::vector<EndpointEvent> takeLeftover() { return std::exchange(leftover_, {}); }
@@ -185,8 +188,8 @@ class HostLobby {
   Sha256 offer_hash_{};
   std::optional<std::vector<std::byte>> media_;
   std::vector<Ban> bans_;
-  std::vector<Refuse> refusals_;
-  std::vector<StartField> peer_refusals_;
+  RecentLog<Refuse, kMaxRefusalRecords> refusals_;
+  RecentLog<StartField, kMaxRefusalRecords> peer_refusals_;
   std::optional<StartSession> start_;
   std::uint32_t last_start_id_ = 0;  // the latest StartSession's id; 0 before the first
   std::uint32_t next_transfer_id_ = 1;

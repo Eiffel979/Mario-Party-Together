@@ -57,9 +57,11 @@ class SessionGate {
 
   std::size_t awaitingHello() const { return awaiting_.size(); }
   std::size_t closingCount() const { return closing_.size(); }
-  const std::vector<Refuse>& refusals() const { return refusals_; }
+  // The newest refusals and rejoins (item 11: bounded; total() counts them all).
+  static constexpr std::size_t kMaxRecords = HostLobby::kMaxRefusalRecords;
+  const RecentLog<Refuse, kMaxRecords>& refusals() const { return refusals_; }
   // Peers passed to HostDriver::rejoin() that it took.
-  const std::vector<lockstep::PeerId>& rejoined() const { return rejoined_; }
+  const RecentLog<lockstep::PeerId, kMaxRecords>& rejoined() const { return rejoined_; }
 
  private:
   struct Awaiting {
@@ -81,8 +83,8 @@ class SessionGate {
   std::deque<Awaiting> awaiting_;
   std::map<ConnectionId, std::uint64_t> closing_;  // connection -> close deadline
   std::vector<EndpointEvent> queued_;
-  std::vector<Refuse> refusals_;
-  std::vector<lockstep::PeerId> rejoined_;
+  RecentLog<Refuse, kMaxRecords> refusals_;
+  RecentLog<lockstep::PeerId, kMaxRecords> rejoined_;
   std::uint64_t now_us_ = 0;
 };
 

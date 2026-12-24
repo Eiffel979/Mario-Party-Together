@@ -130,7 +130,7 @@ void HostLobby::clearAllReady() {
 }
 
 void HostLobby::refuseAndClose(ConnectionId conn, Refuse r) {
-  refusals_.push_back(r);
+  refusals_.push(r);
   if (endpoint_.sendReliable(conn, type(MsgType::refuse), encodeRefuse(r), true)) {
     closeAfterSend(conn);
   } else {
@@ -375,7 +375,7 @@ void HostLobby::onMemberMessage(PeerId peer, const DeliveredMessage& m) {
     case MsgType::host_refused: {
       const auto r = decodeHostRefused(m.body);
       if (!r) return protocolFault();
-      peer_refusals_.push_back(r->field);
+      peer_refusals_.push(r->field);
       endpoint_.close(conn, CloseReason::normal);
       return dropMember(peer);
     }

@@ -882,13 +882,13 @@ TEST_CASE("a joiner arriving while the room starts is refused with in_session") 
   CHECK(b.lobby->refused()->host_value.empty());
 }
 
-TEST_CASE("connections waiting to close after a Refuse are bounded") {
+TEST_CASE("connections waiting to close after a Refuse are bounded, and so is the refusal record") {
   Room room({});
   std::vector<std::unique_ptr<Raw>> keep;
   Hello bad = helloFor(identity(), 1);
   bad.dump_sha256.fill(0xEE);
   std::size_t most = 0;
-  for (int batch = 0; batch < 3; ++batch) {
+  for (int batch = 0; batch < 6; ++batch) {
     // Eight at a time (the Hello wait holds 8), all connected before any sends Hello.
     std::vector<Raw*> group;
     for (int i = 0; i < 8; ++i) {
@@ -914,7 +914,10 @@ TEST_CASE("connections waiting to close after a Refuse are bounded") {
   }
   CHECK(most == HostLobby::kMaxClosing);
   // More refusals than the bound (o2 may lose a Hello these joiners never resend).
-  CHECK(room.host->refusals().size() > HostLobby::kMaxClosing);
+  CHECK(room.host->refusals().total() > HostLobby::kMaxRefusalRecords);
+  // Item 11: the record keeps only the newest.
+  CHECK(room.host->refusals().size() == HostLobby::kMaxRefusalRecords);
+  CHECK(room.host->refusals().back().reason == RefuseReason::dump);
   // Each closes by its deadline at the latest.
   for (int t = 0; t < 200; ++t) {
     room.net.advanceBy(kTickUs);

@@ -8,6 +8,7 @@
 
 #include "mpt/core/title_runtime.h"
 #include "mpt/net/lobby/messages.h"
+#include "mpt/net/lobby/recent_log.h"
 #include "mpt/net/reliable.h"
 
 using namespace mpt::net::lobby;
@@ -52,6 +53,19 @@ StartSession validStart() {
 Sha256 offerOf(const StartSession& s) { return s.ruleset_hash; }
 
 }  // namespace
+
+TEST_CASE("RecentLog keeps the newest N and counts them all") {
+  RecentLog<int, 3> log;
+  CHECK(log.empty());
+  for (int i = 1; i <= 5; ++i) log.push(i);
+  CHECK(log.size() == 3);
+  CHECK(log.total() == 5);
+  CHECK(log[0] == 3);
+  CHECK(log.back() == 5);
+  int sum = 0;
+  for (int v : log) sum += v;
+  CHECK(sum == 12);
+}
 
 TEST_CASE("lobby messages round-trip and reject anything else") {
   Hello h = helloFor(identity());
