@@ -33,6 +33,11 @@
       "$comment": "UPnP-IGD port mapping for the netplay upnp candidate (ADR 0015 section 4, P2-37). BSD-3-Clause (ADR 0012 table). Download approved by the user, 2026-12-16."
     },
     {
+      "name": "cpp-httplib",
+      "$comment": "HTTP front of the reference room-listing server in server/ (ADR 0015 section 5, P2-36). MIT (ADR 0012 table). No default features: TLS ends at a reverse proxy and responses are not compressed. Download approved by the user, 2026-12-24.",
+      "default-features": false
+    },
+    {
       "name": "zstd",
       "$comment": "Compresses netplay recovery and rejoin transfers in net/ (ADR 0014 rule 10, P2-35), level 3. We take the BSD-3-Clause side of its dual licence (ADR 0012 table)."
     },
