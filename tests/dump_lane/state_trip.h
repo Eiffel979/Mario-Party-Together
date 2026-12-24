@@ -4,11 +4,15 @@
 //       Plays replay R and checks every checkpoint as --verify-replay does. Before frame N it saves the
 //       state to DIR/mp4-state-<N>.bin and prints its raw size, its zstd level 3 size, the /GS guard
 //       words it carries (suspended guarded functions; stack_guard.h) and the state hash. With
-//       --state-refusals it then makes one damaged copy per check of rule 4 (and one the module's
-//       trailer check refuses), loads each into the running game, and requires each to be refused with
-//       the game's hash unchanged; the run then goes on and must still match every later checkpoint.
-//       Each save also prints the module's scrub report (ADR 0014 rule 2) and fails the run if a stack was
-//       unresolved or a live HuPrc process's stack was not among those scrubbed.
+//       --state-refusals it then damages copies of a state from an EARLIER frame (the previous save, or
+//       for the first one an extra save at half its frame), one per check of rule 4, plus one the
+//       module's trailer check refuses and two whose header and body frames disagree (qa's B1 cases),
+//       loads each into the running game, and requires each to be refused with every live byte of the
+//       game (its whole saveState) unchanged. A load that slipped through would show, since the body
+//       is from another frame. The run then goes on and must still match every later checkpoint.
+//       Each save also prints the module's scrub report (ADR 0014 rule 2) and fails the run if a stack
+//       was unresolved, or if the title stacks the scrub found are not the libco records counted by a
+//       plain scan of the written arena for libco's magic (libco_records, independent of HuMem).
 //   --verify-replay R --state-resume FILE
 //       A fresh process: starts the session from R's header, loads FILE, and plays R's inputs from the
 //       state's frame, comparing the state hash at every later checkpoint with R's trail (the run that
@@ -98,17 +102,20 @@ inline std::size_t guard_words(const SaveState& s, std::uint64_t cookie) {
       .size();
 }
 
-// One refusal: `damaged` must fail to load, with the game's hash unchanged.
-inline bool expect_refusal(Session& session, const char* what, const SaveState& damaged, const char* want) {
+// One refusal: `damaged` must fail to load, with every live byte of the game as it was (`live`: the
+// game's saveState from just before) and the runtime still running.
+inline bool expect_refusal(Session& session, const char* what, const SaveState& damaged, const char* want,
+                           const SaveState& live) {
   const std::uint64_t before = session.runtime().stateHash();
   const std::uint64_t frame = session.frame();
   const Result r = session.loadState(damaged);
   const bool refused = !r;
   const bool unchanged = session.runtime().stateHash() == before && session.frame() == frame &&
-                         session.runtime().status().status == RuntimeStatus::running;
+                         session.runtime().status().status == RuntimeStatus::running &&
+                         session.runtime().saveState().data == live.data;
   const bool named = refused && r.error().find(want) != std::string::npos;
   std::printf("dump lane: state refusal %-14s %s, %s, game %s: %s\n", what, refused ? "refused" : "LOADED",
-              named ? "the right check" : "WRONG CHECK", unchanged ? "unchanged" : "CHANGED",
+              named ? "the right check" : "WRONG CHECK", unchanged ? "unchanged (all live bytes)" : "CHANGED",
               refused ? r.error().c_str() : "-");
   return refused && named && unchanged;
 }
@@ -123,34 +130,96 @@ inline SaveState with_header(const SaveState& s, const std::function<void(mp4::S
   return d;
 }
 
-inline bool refusals(Session& session, const SaveState& s) {
+// The offset in a state's data of the module trailer's frame_base (runtimes/gc_wii/mp4/src/abi.cpp
+// buildState): the trailer ends with u32 size, u32 format, u32 magic, and starts with the build ID
+// (u32 length + bytes), then u64 main RAM, ARAM and arena sizes and u32 gameplay flags.
+inline std::optional<std::size_t> trailer_frame_base_at(const SaveState& s) {
+  if (s.data.size() < mp4::kStateHeaderBytes + 12) return std::nullopt;
+  std::uint32_t trailer = 0, id_len = 0;
+  std::memcpy(&trailer, s.data.data() + s.data.size() - 12, 4);
+  if (trailer + 12 > s.data.size() - mp4::kStateHeaderBytes) return std::nullopt;
+  const std::size_t start = s.data.size() - 12 - trailer;
+  std::memcpy(&id_len, s.data.data() + start, 4);
+  const std::size_t at = start + 4 + id_len + 3 * 8 + 4;
+  if (at + 8 > s.data.size() - 12) return std::nullopt;
+  return at;
+}
+
+// Rule 4's refusals, on damaged copies of `s`, a state from an earlier frame than the game (`live`).
+inline bool refusals(Session& session, const SaveState& s, const SaveState& live) {
   bool ok = true;
   ok &= expect_refusal(session, "fingerprint", with_header(s, [](mp4::StateHeader& h) { h.build_id = "mp4-ffffffffffffffff"; }),
-                       "build fingerprint");
+                       "build fingerprint", live);
   {
     SaveState d = with_header(s, [](mp4::StateHeader& h) { h.format = 4; });
     d.format_version = 4;
-    ok &= expect_refusal(session, "format", d, "state format 4");
+    ok &= expect_refusal(session, "format", d, "state format 4", live);
   }
-  ok &= expect_refusal(session, "guard", with_header(s, [](mp4::StateHeader& h) { h.guard ^= 0x10; }), "stack guard");
+  ok &= expect_refusal(session, "guard", with_header(s, [](mp4::StateHeader& h) { h.guard ^= 0x10; }), "stack guard",
+                       live);
   {
     SaveState d = s;
     d.data.push_back(std::byte{0});
-    ok &= expect_refusal(session, "raw size", d, "raw size");
+    ok &= expect_refusal(session, "raw size", d, "raw size", live);
   }
   {
     SaveState d = s;
     d.data[d.data.size() / 2] ^= std::byte{1};
-    ok &= expect_refusal(session, "sha-256", d, "SHA-256");
+    ok &= expect_refusal(session, "sha-256", d, "SHA-256", live);
   }
   {
     // Past the header's checks (a correct digest): the module's own trailer check refuses it.
     SaveState d = s;
     d.data[d.data.size() - 1] ^= std::byte{0x40};  // the trailer's magic
     d = with_header(d, [](mp4::StateHeader&) {});
-    ok &= expect_refusal(session, "trailer", d, "not an MP4 module state");
+    ok &= expect_refusal(session, "trailer", d, "not an MP4 module state", live);
+  }
+  {
+    // qa's B1 case (a): the header frame and SaveState::frame both +5, the body and digest untouched.
+    SaveState d = with_header(s, [](mp4::StateHeader& h) { h.frame += 5; });
+    d.frame += 5;
+    ok &= expect_refusal(session, "header frame", d, "the state's data is at frame", live);
+  }
+  {
+    // qa's B1 case (b): the trailer's frame_base +5 and the SHA-256 recomputed.
+    SaveState d = s;
+    const std::optional<std::size_t> at = trailer_frame_base_at(d);
+    if (!at) {
+      std::puts("dump lane: state refusal body frame: cannot find the trailer's frame_base: FAIL");
+      ok = false;
+    } else {
+      std::uint64_t base = 0;
+      std::memcpy(&base, d.data.data() + *at, 8);
+      base += 5;
+      std::memcpy(d.data.data() + *at, &base, 8);
+      d = with_header(d, [](mp4::StateHeader&) {});
+      ok &= expect_refusal(session, "body frame", d, "the state's data is at frame", live);
+    }
   }
   return ok;
+}
+
+// A1: libco coroutine records in the written arena, found by their magic (runtimes/gc_wii/mp4/src/
+// libco.c: MptCoThread {sp, entry, magic, usable}, magic "MPTLIBCO" at +16, cleared by co_delete).
+// A plain scan of the bytes, sharing nothing with the scrub's HuMem walk.
+inline std::size_t libco_records(const SaveState& s) {
+  constexpr std::uint64_t kMagic = 0x4D50544C4942434Full;
+  const std::size_t at = mp4::kStateHeaderBytes;
+  if (s.data.size() < at + 64) return 0;
+  std::uint64_t arena_size = 0;
+  std::memcpy(&arena_size, s.data.data() + at + 16, 8);
+  if (s.data.size() < at + 64 + arena_size) return 0;
+  const std::byte* arena = s.data.data() + at + 64;
+  std::size_t n = 0;
+  for (std::size_t i = 0; i + 32 <= arena_size; i += 8) {
+    std::uint64_t magic = 0, entry = 0, usable = 0;
+    std::memcpy(&magic, arena + i + 16, 8);
+    if (magic != kMagic) continue;
+    std::memcpy(&entry, arena + i + 8, 8);
+    std::memcpy(&usable, arena + i + 24, 8);
+    if (entry != 0 && usable != 0 && usable < arena_size) ++n;
+  }
+  return n;
 }
 
 // The module's scrub report (abi.cpp buildState, through the report sink), one per saveState.
@@ -179,14 +248,17 @@ inline void capture_scrub(void* user, const char* text) {
   *line = l;
 }
 
-// Rule 2 on the real game: every stack resolved, and every live HuPrc process's stack among those
-// scrubbed (a stack the walk misses is not "unresolved", it is absent: the independent count catches it).
-inline bool check_scrub(const ScrubLine& l) {
-  const bool ok = l.seen && l.unresolved == 0 && l.processes == l.with_records && l.title_stacks == l.processes;
+// Rule 2 on the real game: every stack resolved, and every coroutine stack in the arena among those
+// scrubbed. A stack the walk misses is not "unresolved", it is absent, so the title stacks are
+// compared with the libco records a byte scan of the written state finds (libco_records), which
+// shares no code with the walk. The module's own process count (processes, with records) shares the
+// walk's HuMem code and is printed for reference.
+inline bool check_scrub(const ScrubLine& l, std::size_t records) {
+  const bool ok = l.seen && l.unresolved == 0 && l.title_stacks == records;
   std::printf("dump lane: scrub: stacks %llu, whole %llu, fresh %llu, home areas %llu, unresolved %llu, painted %llu "
-              "bytes; title stacks %llu, HuPrc processes %llu (with records %llu): %s\n",
-              l.stacks, l.whole, l.fresh, l.home, l.unresolved, l.bytes, l.title_stacks, l.processes, l.with_records,
-              !l.seen ? "NO REPORT" : ok ? "ok" : "FAIL");
+              "bytes; title stacks %llu, libco records by scan %zu; HuPrc processes %llu (with records %llu): %s\n",
+              l.stacks, l.whole, l.fresh, l.home, l.unresolved, l.bytes, l.title_stacks, records, l.processes,
+              l.with_records, !l.seen ? "NO REPORT" : ok ? "ok" : "FAIL");
   return ok;
 }
 
@@ -204,12 +276,20 @@ inline int save_run(Session& session, const Replay& replay, const Options& o) {
   InputFrame in;
   std::size_t next = 0, matched = 0;
   bool ok = true;
+  // The refusals damage a state from an earlier frame than the game's: the previous save, or for the
+  // first save one taken at half its frame (in memory only).
+  std::optional<SaveState> earlier;
+  std::uint64_t first_at = 0;
+  for (std::uint64_t at : o.save_at)
+    if (first_at == 0 || at < first_at) first_at = at;
+  const std::uint64_t early_at = first_at / 2;
   while (reader.next(in)) {
+    if (o.refusals && first_at != 0 && session.frame() == early_at && !earlier) earlier = session.runtime().saveState();
     for (std::uint64_t at : o.save_at) {
       if (at != session.frame()) continue;
       scrub = ScrubLine{};
       const SaveState s = session.runtime().saveState();
-      ok &= check_scrub(scrub);
+      ok &= check_scrub(scrub, libco_records(s));
       const std::filesystem::path path = o.dir / ("mp4-state-" + std::to_string(at) + ".bin");
       const bool written = !s.data.empty() && write_state(path, s);
       std::printf("dump lane: state at frame %llu: raw %zu bytes, zstd -3 %zu bytes, %zu guard words, hash %016llx, %s\n",
@@ -217,7 +297,17 @@ inline int save_run(Session& session, const Replay& replay, const Options& o) {
                   cookie ? guard_words(s, *cookie) : std::size_t{0},
                   static_cast<unsigned long long>(session.runtime().stateHash()), written ? "written" : "NOT WRITTEN");
       ok &= written;
-      if (o.refusals) ok &= refusals(session, s);
+      if (o.refusals) {
+        if (earlier && earlier->frame < s.frame) {
+          std::printf("dump lane: state refusals on a body from frame %llu, the game at frame %llu\n",
+                      static_cast<unsigned long long>(earlier->frame), static_cast<unsigned long long>(s.frame));
+          ok &= refusals(session, *earlier, s);
+        } else {
+          std::puts("dump lane: state refusals: no state from an earlier frame: FAIL");
+          ok = false;
+        }
+        earlier = s;
+      }
     }
     if (Result r = session.step(in); !r) {
       std::printf("dump lane: step failed at frame %llu: %s\n", static_cast<unsigned long long>(in.frame), r.error().c_str());
