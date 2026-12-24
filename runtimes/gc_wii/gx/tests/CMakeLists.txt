@@ -3,11 +3,14 @@
 # Always (null renderer, no GPU):
 #   gx_scenes_null              every scene runs through the front end and command processor
 #   gx_scenes_null_repeat       a second process gives the same GX-side trail
+#   gx_scenes_null_game_thread  the same trail with every scene drawn on an SDK game thread's arena stack
+#   gx_frontend_renderer_calls  only the reviewed front-end files refer to the renderer (issue #188)
 #   gx_null_golden              E10: the null GX-side trail equals golden_null.txt (pinned aurora only)
 # With MPT_GX_BACKEND=dawn (needs a GPU, lavapipe or Dawn's Null adapter):
 #   gx_scenes_dawn, gx_scenes_dawn_again
 #   gx_null_vs_dawn             G-c: identical __gx and FIFO-stream hashes, frame by frame
 #   gx_dawn_repeatable          G-e: identical images from two processes (synchronous pipelines)
+#   gx_dawn_game_thread         issue #188: the same images from an SDK game thread, nothing below its stack
 #   gx_dawn_probes              G-d: probe colours against golden_probes.txt with a tolerance
 set(MPT_GX_TEST_API "automatic" CACHE STRING "GPU API for the dawn scene tests: automatic, d3d12, vulkan, d3d11, dawn_null")
 option(MPT_GX_TEST_SOFTWARE_ADAPTER "Let the dawn scene tests use a software adapter (lavapipe on CI)" OFF)
@@ -37,6 +40,12 @@ add_test(NAME gx_null_repeatable
           "-DCOLUMNS=gx,stream,bytes" -P "${CMAKE_CURRENT_SOURCE_DIR}/compare_results.cmake")
 set_tests_properties(gx_scenes_null gx_scenes_null_repeat PROPERTIES FIXTURES_SETUP gx_null)
 set_tests_properties(gx_null_repeatable PROPERTIES FIXTURES_REQUIRED gx_null)
+add_test(NAME gx_scenes_null_game_thread COMMAND mpt_gx_scenes_null --game-thread --out "${_out}/null_game")
+set_tests_properties(gx_scenes_null_game_thread PROPERTIES FIXTURES_SETUP gx_null_game)
+add_test(NAME gx_null_game_thread_same
+  COMMAND "${CMAKE_COMMAND}" "-DA=${_out}/null/results.txt" "-DB=${_out}/null_game/results.txt"
+          "-DCOLUMNS=gx,stream,bytes" -P "${CMAKE_CURRENT_SOURCE_DIR}/compare_results.cmake")
+set_tests_properties(gx_null_game_thread_same PROPERTIES FIXTURES_REQUIRED "gx_null;gx_null_game")
 # E10 (ruling E10-GX, docs/phases/phase-1.md section 10): the null run's gx, stream and bytes columns against
 # the committed golden_null.txt, one file for every OS. It pins the GX state and command stream of our own
 # synthetic scenes, so a change that moves both runs the same way still fails here. The golden is valid for
@@ -74,6 +83,13 @@ if(MPT_GX_BACKEND STREQUAL "dawn")
     COMMAND "${CMAKE_COMMAND}" "-DA=${_out}/dawn/results.txt" "-DB=${_out}/dawn_again/results.txt"
             "-DCOLUMNS=img" -P "${CMAKE_CURRENT_SOURCE_DIR}/compare_results.cmake")
   set_tests_properties(gx_dawn_repeatable PROPERTIES FIXTURES_REQUIRED gx_dawn)
+  add_test(NAME gx_scenes_dawn_game_thread
+    COMMAND mpt_gx_scenes ${_api_args} --game-thread --out "${_out}/dawn_game")
+  set_tests_properties(gx_scenes_dawn_game_thread PROPERTIES FIXTURES_SETUP gx_dawn_game)
+  add_test(NAME gx_dawn_game_thread
+    COMMAND "${CMAKE_COMMAND}" "-DA=${_out}/dawn/results.txt" "-DB=${_out}/dawn_game/results.txt"
+            "-DCOLUMNS=gx,stream,bytes,img" -P "${CMAKE_CURRENT_SOURCE_DIR}/compare_results.cmake")
+  set_tests_properties(gx_dawn_game_thread PROPERTIES FIXTURES_REQUIRED "gx_dawn;gx_dawn_game")
   if(NOT MPT_GX_TEST_API STREQUAL "dawn_null")
     # Dawn's Null adapter does not rasterize, so it has no colours to check.
     add_test(NAME gx_dawn_probes
@@ -112,6 +128,9 @@ if(MPT_GX_NM)
   add_test(NAME gx_frontend_no_host_math
     COMMAND "${CMAKE_COMMAND}" "-DNM=${MPT_GX_NM}" "-DFILES=$<TARGET_FILE:mpt_gx_frontend>"
             -P "${CMAKE_CURRENT_SOURCE_DIR}/../../sdk/tests/check_no_host_math.cmake")
+  add_test(NAME gx_frontend_renderer_calls
+    COMMAND "${CMAKE_COMMAND}" "-DNM=${MPT_GX_NM}" "-DLIBRARY=$<TARGET_FILE:mpt_gx_frontend>"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/check_renderer_calls.cmake")
   # The check must catch plain host calls (it was blind to __imp_ symbols once): expected to fail.
   add_library(mpt_gx_host_math_probe OBJECT host_math_probe.c)
   add_test(NAME gx_no_host_math_detects_host_calls
