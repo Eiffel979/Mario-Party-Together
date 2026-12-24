@@ -2124,22 +2124,27 @@ These made no difference: the debug directory (empty) and PDB references (none),
   - `SOURCE_DATE_EPOCH=0` fixes `__DATE__` and `__TIME__`.
   - Afterwards the launcher rewrites the dependency file back to absolute paths, so Ninja tracks the same files.
   - `/Brepro` is set for compile and link: objects get no time stamp, and the image's time stamp is a hash of its contents.
+  - A root given in another spelling than its long name (an 8.3 short name such as `C:/PROGRA~1`) is registered under both, so paths in either spelling map to the root's name.
+  - Every compile command carries a tag, a hash of `mpt_repro_cc.cmake` and of the root names (no path). Ninja does not know that the launcher feeds each compile, so a changed launcher or a renamed, added or dropped root now rebuilds every object.
+  - The launcher checks each compile's dependency file: a header below a vcpkg prefix must belong to a port whose content is in the id (below), or the compile fails.
 - **Nothing built by vcpkg is linked into the module** (item 8):
   - abseil is built from `dawn.lock`'s `dawn_abseil_cpp` checkout, which `decomp.lock` now also names; test `mp4_abseil_pin`.
   - fmt, xxHash and Tracy are used as headers only.
   - The Dawn renderer links no SDL3, libpng or zlib (aurora patch 0020; `gx/src/host_io.cpp`, `png_io_stub.cpp`).
   - On Windows, SQLite is the system's `winsqlite3.dll`, delay-loaded and probed first (see below).
-  - A PRE_LINK check (`mp4/tools/check_module_libs.cmake`) fails the link if any library under a vcpkg prefix is named.
+  - lld-link runs through `mp4/tools/check_module_link.cmake` with `/verbose`. Every file it read, as lld-link resolved it, must lie below the build folder or the Dawn prefix, or be a toolchain library hashed into the id with unchanged content. Anything else fails the link, whatever the command line's spelling (`/LIBPATH` plus a bare name, `/DEFAULTLIB:`, `/WHOLEARCHIVE:`, object directives, `.obj` or `.a`, `..`, 8.3 names, `vcpkg/installed`, `vcpkg/packages`). Test `mp4_module_link_check`.
 - **build_id inputs:**
+  - The tree group now includes `runtimes/gc_wii/cmake/` (the launcher and its setup). Each folder's own build files are globbed flat, and the folders the module reads as a whole recursively. `build_id_test` fails on any file under `runtimes/gc_wii` that is in no group and in no excused folder (tests, the recipe, the host side, host tools, licence text, READMEs), so a lost or new folder cannot slip by.
   - The MSVC toolset and Windows SDK versions (item 7), read from clang-cl's include search list. Neither path enters the id, so the install root and its language do not matter.
-  - The installed vcpkg headers, by relative path and content, through the recipe-arguments constant.
+  - By content (item 7, reworded 2026-12-24): the toolset and SDK libraries the link resolves (`msvcrt`, `vcruntime`, `msvcprt`, `oldnames`, `delayimp`, `ucrt` and the import libraries on the link line), found as lld-link finds them (the first folder of `LIB`), and the toolset's `crtversion.h` and `yvals_core.h`. The folder version 14.51.36231 has held CRT package 36244 or 36254, depending on the Visual Studio update. Hashing the 22 files costs about 0.2 s per configure, and the link check hashes the ones it read again.
+  - The installed vcpkg headers of SDL3, fmt, xxHash and Tracy (`MPT_MP4_VCPKG_HEADERS`), by relative path and content, through the recipe-arguments constant. Another port in the installed tree no longer changes the id.
 
 **The link inventory now** (lld-link `/MAP`):
 - Null backend: our own libraries and objects, abseil built here, and the MSVC toolset and Windows SDK libraries (msvcrt, vcruntime, msvcprt, ucrt, kernel32, advapi32, dbghelp).
 - Dawn backend: the same, plus Windows SDK import libraries, `webgpu_dawn`'s import library and `winsqlite3` as a delay import.
 
-**DLLs beside the module.** Their bytes may differ between PCs, because none of their addresses can enter a state:
-- `webgpu_dawn.dll`: renderer objects on the host heap; ADR 0014 rule 3 keeps its frames off game stacks; not in the state hash.
+**DLLs beside the module.** Their bytes may differ between PCs as long as none of their addresses can enter a state. **That does not hold yet for Dawn builds:** with synchronous pipelines, Dawn creates pipelines on the game thread's 256 KiB arena stack and runs past its bottom, so saved states hold Dawn and CRT return addresses and a host heap pointer below the stack slot (issue #188, "MP4 with graphics: Dawn pipeline creation overflows the game's 256 KiB stack"; null-backend states hold none). Until #188 is fixed:
+- `webgpu_dawn.dll`: renderer objects on the host heap, not in the state hash, but its frames reach the arena below the game stack (#188).
 - The CRT DLLs: rule 3's switch check covers callback frames such as `qsort`'s, and fresh-process resumes pass.
 - `winsqlite3.dll`: the pipeline and shader caches only, on the host side.
 - SDL3 is no longer in the module at all.
@@ -2187,14 +2192,15 @@ These made no difference: the debug directory (empty) and PDB references (none),
   - A crash address still maps back as before: the module loads at its fixed base (ADR 0008 section 11), so `address − base` is the RVA. Then `llvm-symbolizer --obj mp4_game.dll <address>`, or the crash report's own symbolisation, uses the COFF symbol table (`/DEBUG:SYMTAB`).
   - In a debugger, map `mpt` to the checkout (Visual Studio: source file search path).
 - **No extra configure step.** The launcher is set up by the gc_wii CMake when `MPT_BUILD_MP4_GAME_MODULE` is on with clang-cl. It needs Ninja, as the recipe uses. A path containing `;` or `=` is refused at configure.
+- **A new vcpkg include** in module code (another port's header) fails the compile until the port is added to `MPT_MP4_VCPKG_HEADERS` in `mp4/build_id.cmake`. A new SDK or toolset library on the link line fails the link until it is added to `MPT_MP4_TOOLCHAIN_LIBS` there. The link's full `/verbose` output is in `mp4/mp4_game_link.log` in the module build folder.
+- **Players need the same Visual Studio update** and Windows SDK (`docs/BUILDING.md`), or the join is refused.
 - **The module rebuilds once,** because `build_id` changed: new tree files, two toolchain lines, the vcpkg header hash and the abseil source. Cached builds and replays named after the old ID are re-recorded.
 
 **Left for P2-21 (the exact pin) and P2-22 (the lane test):**
 
-- P2-21 has to pin, or record in `build_id` (as item 7 does for the last two):
+- P2-21 has to pin, or record in `build_id`:
   - `lld-link` (it comes with clang 22.1.3);
-  - the MSVC toolset (CRT static parts `msvcrt.lib`, `vcruntime.lib`, `msvcprt.lib` and `delayimp.lib`, plus the STL headers);
-  - the Windows SDK (ucrt, `kernel32`, `advapi32`, `dbghelp` and the Dawn backend's import libraries, `winsqlite3.lib` and its headers);
+  - the MSVC toolset and Windows SDK headers other than `crtversion.h` and `yvals_core.h` (their versions are in the id; their libraries are hashed by content);
   - the Dawn prefix (`dawn.lock`, already in the id).
 - Not simulated here: Visual Studio installed at another path. No toolset or SDK path appears in the module today (the comparison script scans for any).
 - P2-22: run `cmake -DA=<module folder> -DB=<module folder> -P runtimes/gc_wii/mp4/tools/compare_module_dirs.cmake` on two recipe builds made under different paths and users. It compares every file byte for byte and fails on a host path in the module.

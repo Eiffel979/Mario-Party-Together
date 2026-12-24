@@ -35,13 +35,14 @@ Every source we currently pin or install, with its license. All are compatible w
 | nlohmann-json, doctest, fmt, RmlUi, itlib, robin-hood-hashing, brotli | `vcpkg.json` and transitive | MIT | Yes |
 | json-schema-validator (`pboettch/json-schema-validator`, 2.4.0 at the baseline; validates ruleset files in `rules/`, P2-40) | `vcpkg.json` | MIT | Yes. Built on nlohmann-json (MIT, the row above), which `rules/` also links directly. |
 | FreeType (RmlUi dependency) | transitive | FTL OR GPL-2.0-or-later | Yes (FTL is GPL-3.0-compatible; we may also elect GPL-2.0-or-later) |
-| abseil (gc-wii feature) | `vcpkg.json` | Apache-2.0 | Yes |
+| abseil (gc-wii feature; the MP4 game module builds its own from `dawn_abseil_cpp`, pinned in `decomp.lock` and `dawn.lock`, ADR 0009 item 8.5) | `vcpkg.json`; `decomp.lock`, `dawn.lock` | Apache-2.0 | Yes |
 | xxhash | `vcpkg.json` | BSD-2-Clause | Yes |
 | libsodium (netplay crypto, ADR 0015 §1; added with P2-31, row drafted by netplay, approved (architect, 2026-12-15)) | `vcpkg.json` (port 1.0.22 at baseline `9e593bb`) | ISC | Yes |
 | miniupnpc (UPnP-IGD port mapping for netplay candidates, ADR 0015 §4.1; P2-37, row drafted by netplay, approved (architect, 2026-12-16); source download approved by the user, 2026-12-16) | `vcpkg.json` (port 2.3.2 at baseline `9e593bb`, tag `miniupnpc_2_3_2`, SHA512-pinned by the port) | BSD-3-Clause (checked against the downloaded source: `miniupnpc/LICENSE` links to the root `LICENSE`, BSD 3-Clause, Thomas Bernard) | Yes |
 | zstd (netplay recovery and rejoin transfers, ADR 0014 rule 10; added with P2-35, row drafted by netplay, approved (architect, 2026-12-22)) | `vcpkg.json` (port 1.5.7 at baseline `9e593bb`) | BSD-3-Clause (dual-licensed BSD-3-Clause or GPL-2.0-only; we take BSD-3-Clause) | Yes |
 | libpng, zlib, bzip2 | `vcpkg.json` and transitive | libpng-2.0, Zlib, bzip2-1.0.6 | Yes |
 | sqlite3 | `vcpkg.json` | public domain (blessing) | Yes |
+| winsqlite3 (the Windows build of the MP4 module's Dawn renderer, ADR 0009 item 8.3) | a Windows component: header and import library from the Windows SDK, `winsqlite3.dll` loaded from System32 | public domain (SQLite's blessing) | Yes. Part of Windows, not shipped or redistributed by us. |
 | tracy (headers only) | `vcpkg.json` | BSD-3-Clause | Yes |
 | Lato Latin font (`ui/assets/fonts/`) | committed with `OFL.txt` | OFL-1.1 | Yes as a separate data file shipped alongside (mere aggregation). It is not compiled into the program. Keep it a separate file. |
 | libco API (`runtimes/gc_wii/mp4/include/libco/`) | our own implementation on the SDK coroutines; upstream libco is not a dependency | ours | Yes |

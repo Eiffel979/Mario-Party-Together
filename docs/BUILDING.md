@@ -60,6 +60,8 @@ cmake --preset windows-release ^
 
 Other parts of the toolchain still come from Visual Studio (lld-link, the Windows SDK and the MSVC runtime), so build from a "x64 Native Tools" prompt as above.
 
+**Both players need the same Visual Studio update and Windows SDK.** The MP4 game module's `build_id` holds the MSVC runtime (CRT and STL) libraries and headers and the Windows SDK libraries it links, by content (ADR 0009, P2-21 amendment item 7). Two Visual Studio updates can ship different runtime files in a folder with the same version number, and they produce a different module. If you and the host differ, joining is refused with a build mismatch, even when both sides use clang 22.1.3. Update Visual Studio (and the Windows SDK component) to the same version on both PCs, then let the app rebuild the module.
+
 **Linux:** not supported for online play in Phase 2 (decision D-2). When it is, the same rule applies: clang 22.1.3, installed by you.
 
 **For developers:** the pin is named by the MP4 recipe (`BuildRecipe::toolchain_pin`, checked by asset-import on every build). Changing it is an ADR 0009 amendment, and it changes every `build_id`, so cached builds are rebuilt and recorded golden trails, save states and replays from the old compiler no longer match.
