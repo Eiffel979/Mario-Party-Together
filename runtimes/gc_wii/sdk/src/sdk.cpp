@@ -6,6 +6,8 @@
 // is the scheduler: it resumes the best ready thread until that thread blocks,
 // yields or is preempted at an SDK call boundary, and returns once nothing is
 // ready and no virtual interrupt is due before the next field.
+#include <cstddef>
+#include <type_traits>
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
@@ -1007,7 +1009,7 @@ std::vector<std::byte> Sdk::saveState(const TitleStacks& title) const {
   return out;
 }
 
-Result Sdk::loadState(std::span<const std::byte> state) {
+Result Sdk::checkState(std::span<const std::byte> state, std::uint64_t* frame) const {
   if (impl_->st->current >= 0) return Result::failure("loadState inside a frame step");
   SaveHeader h{};
   if (state.size() < sizeof h) return Result::failure("save state too small");
@@ -1023,6 +1025,23 @@ Result Sdk::loadState(std::span<const std::byte> state) {
         "save state needs the same arena and code addresses (same build, same process or fixed bases; ADR 0008 §10-11)");
   if (state.size() != sizeof h + impl_->arena_size + h.region_bytes)
     return Result::failure("save state has the wrong size");
+  // The SdkState the copy would restore: it sits at the arena base (Sdk::Sdk).
+  static_assert(std::is_standard_layout_v<SdkState>);
+  const std::byte* st = state.data() + sizeof h;
+  std::uint32_t magic = 0, version = 0;
+  std::memcpy(&magic, st + offsetof(SdkState, magic), sizeof magic);
+  std::memcpy(&version, st + offsetof(SdkState, version), sizeof version);
+  if (magic != impl_->st->magic || version != impl_->st->version)
+    return Result::failure("save state's SDK state is damaged or from another SDK version");
+  if (frame != nullptr) std::memcpy(frame, st + offsetof(SdkState, frame), sizeof *frame);
+  return Result::success();
+}
+
+// ADR 0014 rule 4: everything that can refuse runs (checkState) before the first byte is written.
+Result Sdk::loadState(std::span<const std::byte> state) {
+  if (Result r = checkState(state, nullptr); !r) return r;
+  SaveHeader h{};
+  std::memcpy(&h, state.data(), sizeof h);
   const std::byte* at = state.data() + sizeof h;
 #if defined(MPT_GC_ASAN_ARENA)
   // The shadow describes the frames and heaps from before the load, not the loaded ones: clear it.

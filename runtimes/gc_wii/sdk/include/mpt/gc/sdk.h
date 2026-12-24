@@ -185,6 +185,9 @@ class Sdk {
   std::vector<std::byte> saveState(const TitleStacks& title = {}) const;
   const ScrubReport& lastScrub() const;
   Result loadState(std::span<const std::byte> state);
+  // Every check loadState makes, without writing anything (ADR 0014 rule 4): a refused state leaves
+  // the running game as it was. On success `frame` (if not null) is the SDK frame the state holds.
+  Result checkState(std::span<const std::byte> state, std::uint64_t* frame = nullptr) const;
 
   // Save media (ADR 0004). The generation counts committed card writes; both the
   // image and the generation are in the save state, so loadState restores them

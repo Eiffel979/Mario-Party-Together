@@ -399,3 +399,46 @@ TEST_CASE("SdkConfig::pointer_id names functions in the SDK's manifest") {
   CHECK(alarmHashWith(&idB) != a);
   CHECK(alarmHashWith(&idA) == a);
 }
+
+// ADR 0014 rule 4: checkState makes loadState's checks without writing, and reports the SDK frame
+// the state holds; a refused load leaves every live byte as it was. The states come from an earlier
+// frame than the running world, so a load that slipped through would show.
+TEST_CASE("checkState reports the state's frame and a refused load writes nothing") {
+  auto sdk = bootWorld();
+  trail(*sdk, 12);
+  const std::vector<std::byte> early = sdk->saveState();
+  trail(*sdk, 30);
+  const std::uint64_t h_now = sdk->stateHash();
+  const std::vector<std::byte> live = sdk->saveState();
+
+  std::uint64_t frame = 0;
+  REQUIRE(sdk->checkState(early, &frame).ok());
+  CHECK(frame == 12);
+  CHECK(sdk->frame() == 42);
+  CHECK(sdk->saveState() == live);  // checking wrote nothing
+
+  auto refuse = [&](std::vector<std::byte> bad) {
+    std::uint64_t f = 99;
+    CHECK_FALSE(sdk->checkState(bad, &f).ok());
+    CHECK(f == 99);
+    CHECK_FALSE(sdk->loadState(bad).ok());
+    CHECK(sdk->frame() == 42);
+    CHECK(sdk->stateHash() == h_now);
+    CHECK(sdk->saveState() == live);  // every live byte
+  };
+  auto bad = early;
+  bad[0] = std::byte{0};  // header magic
+  refuse(bad);
+  bad = early;
+  bad.pop_back();  // size
+  refuse(bad);
+  bad = early;
+  bad[24] ^= std::byte{0x10};  // arena base
+  refuse(bad);
+  bad = early;
+  bad[64] ^= std::byte{0x01};  // the SdkState magic at the arena base
+  refuse(bad);
+
+  REQUIRE(sdk->loadState(early).ok());
+  CHECK(sdk->frame() == 12);
+}
