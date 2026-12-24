@@ -1,0 +1,10 @@
+<rml>
+<head>
+  <title>Online game running</title>
+  <link type="text/rcss" href="../assets/theme.rcss"/>
+</head>
+<body class="strip" data-model="ui">
+  <div class="line">{{net_strip}}</div>
+  <div class="note" data-if="net_note != ''">{{net_note}}</div>
+</body>
+</rml>

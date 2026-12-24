@@ -16,6 +16,8 @@ shell's presenter (ADR 0010). Its screens:
 | Edit ruleset, Minigames | Every option of the ruleset, and its minigame pool. See "Rulesets" below. |
 | Text entry, Please confirm | A name or description, typed or picked from on-screen keys; a question before something is lost. |
 | Party over | After a session stops (Quit to library, or by itself): "Party finished" when the Director reported `finished`, else the phase it ended in. The replay path relative to the user dir, and no other path (ruling M4-C). Back to library. |
+| Online game | Over a running online game: one small line with ping and button delay, and who everybody waits for. Its menu (the pause action), pauses, and why it ended. (P2-62) |
+| Online play is not available | When encryption could not start. Reached from the library, which then has a button for it. (P2-62) |
 
 ## Controller and keyboard navigation
 
@@ -80,11 +82,31 @@ the next choice, and Start or Ctrl+S saves.
   `kNoRuleHooks` in `model/src/ruleset_text.cpp`. Take the title out when its adapter applies
   rulesets, and the notices go away.
 
+## Online game (P2-62)
+
+- **State in, text out.** `NetOverlay` (`model/`) takes a `NetStatus`, a copy of what the
+  lockstep driver says, and gives the texts and buttons (`NetView`). `read_status()`
+  (`net_status.h`) makes the copy from a `HostDriver` or `PeerDriver`, and only reads.
+- **What it can do to the session** is two commands, each asked first: a player leaves, the host
+  ends the game for everyone.
+- **To connect it**, pass `LauncherOptions::online`: `status` and `command` (see `launcher.h`).
+  Nothing passes it yet. The shell must keep ticking the driver while the overlay has the focus
+  (the online game goes on under its menu, with that player's pads at rest), and go on until
+  the connections are closed after an end.
+- **Recovery** (ADR 0014): a player's return and the matching of games are only spoken of when
+  `NetSetup::recovery` is set. Set it only if the app also takes returning players back.
+- **What is not known** is not said: a peer sees "Waiting for the other players", because the host
+  does not yet tell it who is late, and a transfer has no percentage, only how many PCs are ready.
+- **Words**: seats, not names. `tests/net_words.h` lists the developer words no text may use.
+- **A panel that comes up by itself** ignores presses for its first 0.7 seconds and held keys.
+- **Encryption** is started once by `make_launcher` (`net::crypto::initialize()`). The room
+  screens (P2-60) must go to `Screen::online_error` instead when it failed.
+
 ## Layout
 
 | Path | Contents | Depends on |
 |---|---|---|
-| `model/` | View models and flow state machines: `ImportFlow`, `Library`, `FileBrowser`, `Seating`, `LauncherFlow`, `RulesetStore`, `RulesetEditor`, `TextEntry`, `NavRepeat`, `next_focus`. | `core/`, `asset-import/`, `rules/`, `input/` (pure core). **No RmlUi, no SDL.** |
+| `model/` | View models and flow state machines: `ImportFlow`, `Library`, `FileBrowser`, `Seating`, `LauncherFlow`, `RulesetStore`, `RulesetEditor`, `TextEntry`, `NavRepeat`, `next_focus`, `NetOverlay`. | `core/`, `asset-import/`, `rules/`, `net/`, `input/` (pure core). **No RmlUi, no SDL.** |
 | `backend/` | RmlUi render interface on `SDL_Renderer`, host-time system interface, UTF-8 file interface, SDL key mapping, directional focus on RmlUi documents. | RmlUi, SDL3 |
 | `screens/` | `launcher.cpp` (the `IOverlay`), `ruleset_screens.cpp` (the ruleset screens' bindings) and one RML document per screen. | RmlUi, SDL3 |
 | `assets/` | `theme.rcss` (every colour and size) and the one font, `fonts/LatoLatin-Regular.ttf`, with `fonts/OFL.txt`. | - |
@@ -99,7 +121,8 @@ launcher falls back to this source folder (developer builds).
   It reaches the session only through `shell::IShellCommands` and `shell::SessionStatus`
   (`core/shell/ui_host.h`), and builds dumps only through asset-import. Every
   `VerifiedDump` comes from `asset_import::make_verified`.
-- While any screen is up, `hasFocus()` is true and the shell does not step the session.
+- While any screen is up, `hasFocus()` is true and the shell does not step the session (an online
+  game is the exception, see "Online game").
   While the game runs, the UI is offered only the host pause action.
 - Host time is used for animation and key repeat only. UI state is never
   part of `SaveState`, a replay, `stateHash()` or the seed; the shell picks the seed.

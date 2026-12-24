@@ -48,7 +48,7 @@ target_include_directories(mpt_ui
 # mpt::shell_core provides only the shell-side seams here (overlay.h, ui_host.h).
 target_link_libraries(mpt_ui
   PUBLIC mpt::ui_model mpt::shell_core mpt::input mpt::input_sdl SDL3::SDL3
-  PRIVATE RmlUi::RmlUi)
+  PRIVATE mpt::net_crypto RmlUi::RmlUi)
 target_compile_definitions(mpt_ui PRIVATE MPT_UI_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
 mpt_set_warnings(mpt_ui)
 
@@ -91,6 +91,7 @@ if(MPT_BUILD_TESTS)
   # must equal the trail without a UI, including a pause and resume mid-run.
   add_executable(mpt_ui_overlay_tests
     tests/main.cpp
+    tests/test_net_screens.cpp
     tests/test_overlay_replay.cpp
     tests/test_ruleset_screens.cpp
   )
