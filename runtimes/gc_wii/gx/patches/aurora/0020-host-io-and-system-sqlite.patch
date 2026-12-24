@@ -1,0 +1,133 @@
+Apply order 0020 against encounter/aurora 514339438178ef2bed1b14e5149d90ece0c6e0cc: the game module links
+no SDL and, on Windows, uses the system's SQLite (ADR 0009, P2-21 amendment item 8). The pipeline-cache seed
+reader's SQLite VFS reads files through runtimes/gc_wii/gx/src/host_io.hpp instead of SDL_IOStream, and the
+pipeline and shader caches open no database when host_io::sqlite_available() is false (winsqlite3.dll
+missing or too old), so that only means no cache. Contains code from aurora (MIT; see LICENSE-aurora in
+this folder). Applied in order by runtimes/gc_wii/gx/CMakeLists.txt with `git apply`.
+
+diff --git a/lib/gfx/pipeline_cache.cpp b/lib/gfx/pipeline_cache.cpp
+index bf82bb1..3faba2d 100644
+--- a/lib/gfx/pipeline_cache.cpp
++++ b/lib/gfx/pipeline_cache.cpp
+@@ -18,7 +18,7 @@
+ #include <mutex>
+ #include <thread>
+ 
+-#include <SDL3/SDL_iostream.h>
++#include "host_io.hpp"
+ #include <absl/container/flat_hash_map.h>
+ #include <absl/container/flat_hash_set.h>
+ #include <fmt/format.h>
+@@ -52,7 +52,7 @@ struct PipelineCacheWrite {
+ 
+ struct SdlVfsSqliteFile {
+   sqlite3_file base;
+-  SDL_IOStream* io = nullptr;
++  mpt::gx::host_io::File* io = nullptr;
+ };
+ 
+ static std::mutex g_pipelineMutex;
+@@ -94,7 +94,7 @@ static sqlite3_vfs* default_vfs(sqlite3_vfs* vfs) { return static_cast<sqlite3_v
+ static int sdl_vfs_close(sqlite3_file* file) {
+   auto* vfsFile = sdl_vfs_file(file);
+   if (vfsFile->io != nullptr) {
+-    SDL_CloseIO(vfsFile->io);
++    mpt::gx::host_io::close(vfsFile->io);
+     vfsFile->io = nullptr;
+   }
+   return SQLITE_OK;
+@@ -105,16 +105,16 @@ static int sdl_vfs_read(sqlite3_file* file, void* buffer, int amount, sqlite3_in
+   if (vfsFile->io == nullptr || offset < 0 || amount < 0) {
+     return SQLITE_IOERR_READ;
+   }
+-  if (SDL_SeekIO(vfsFile->io, offset, SDL_IO_SEEK_SET) < 0) {
++  if (!mpt::gx::host_io::seek(vfsFile->io, offset)) {
+     return SQLITE_IOERR_SEEK;
+   }
+ 
+   auto* dst = static_cast<uint8_t*>(buffer);
+   int total = 0;
+   while (total < amount) {
+-    const size_t read = SDL_ReadIO(vfsFile->io, dst + total, static_cast<size_t>(amount - total));
++    const size_t read = mpt::gx::host_io::read(vfsFile->io, dst + total, static_cast<size_t>(amount - total));
+     if (read == 0) {
+-      if (SDL_GetIOStatus(vfsFile->io) == SDL_IO_STATUS_EOF) {
++      if (mpt::gx::host_io::at_eof(vfsFile->io)) {
+         std::memset(dst + total, 0, static_cast<size_t>(amount - total));
+         return SQLITE_IOERR_SHORT_READ;
+       }
+@@ -140,7 +140,7 @@ static int sdl_vfs_file_size(sqlite3_file* file, sqlite3_int64* size) {
+     return SQLITE_IOERR_FSTAT;
+   }
+ 
+-  const auto ioSize = SDL_GetIOSize(vfsFile->io);
++  const auto ioSize = mpt::gx::host_io::size(vfsFile->io);
+   if (ioSize < 0) {
+     return SQLITE_IOERR_FSTAT;
+   }
+@@ -205,7 +205,7 @@ static int sdl_vfs_open(sqlite3_vfs*, sqlite3_filename name, sqlite3_file* file,
+     return SQLITE_CANTOPEN;
+   }
+ 
+-  vfsFile->io = SDL_IOFromFile(name, "rb");
++  vfsFile->io = mpt::gx::host_io::open_read(name);
+   if (vfsFile->io == nullptr) {
+     return SQLITE_CANTOPEN;
+   }
+@@ -228,10 +228,10 @@ static int sdl_vfs_access(sqlite3_vfs*, const char* name, int flags, int* result
+     return SQLITE_OK;
+   }
+ 
+-  auto* io = SDL_IOFromFile(name, "rb");
++  auto* io = mpt::gx::host_io::open_read(name);
+   *result = io != nullptr ? 1 : 0;
+   if (io != nullptr) {
+-    SDL_CloseIO(io);
++    mpt::gx::host_io::close(io);
+   }
+   return SQLITE_OK;
+ }
+@@ -488,6 +488,9 @@ static std::string pipeline_cache_seed_path() {
+ }
+ 
+ static sqlite3* open_pipeline_cache_seed_db(const std::string& path) {
++  if (!mpt::gx::host_io::sqlite_available()) {
++    return nullptr;
++  }
+   if (!register_sdl_vfs()) {
+     Log.warn("Failed to register SDL pipeline cache seed VFS");
+     return nullptr;
+@@ -627,6 +630,11 @@ static bool prepare_pipeline_cache_db() {
+   if (g_pipelineCacheDb != nullptr) {
+     return true;
+   }
++  if (!mpt::gx::host_io::sqlite_available()) {
++    Log.warn("SQLite is not available; pipelines are not cached");
++    g_pipelineCacheBroken = true;
++    return false;
++  }
+ 
+   const auto path = fs_path_to_string(std::filesystem::path{g_config.cachePath} / "pipeline_cache.db");
+   auto ret = sqlite3_open(path.c_str(), &g_pipelineCacheDb);
+diff --git a/lib/webgpu/gpu_cache.cpp b/lib/webgpu/gpu_cache.cpp
+index acfa041..64a34ff 100644
+--- a/lib/webgpu/gpu_cache.cpp
++++ b/lib/webgpu/gpu_cache.cpp
+@@ -1,4 +1,5 @@
+ #include <cstring>
++#include "host_io.hpp"
+ #include <cstdint>
+ #include <mutex>
+ #include <optional>
+@@ -208,6 +209,11 @@ static bool cache_init() {
+   if (db) {
+     return true;
+   }
++  if (!mpt::gx::host_io::sqlite_available()) {
++    Log.warn("SQLite is not available; shaders are not cached");
++    cache_broken = true;
++    return false;
++  }
+ 
+   if (!cache_init_core()) {
+     Log.error("SQLite DB init failed");
