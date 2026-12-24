@@ -22,4 +22,8 @@ if(MPT_BUILD_TESTS)
   add_test(NAME mp4_abseil_pin
     COMMAND "${CMAKE_COMMAND}" "-DGC_WII_DIR=${CMAKE_CURRENT_SOURCE_DIR}/../.."
             -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/abseil_pin_test.cmake")
+  add_test(NAME mp4_module_libs_check
+    COMMAND "${CMAKE_COMMAND}" "-DCHECK=${CMAKE_CURRENT_SOURCE_DIR}/../tools/check_module_libs.cmake"
+            "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/module_libs_test"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/module_libs_test.cmake")
 endif()

@@ -316,6 +316,21 @@ endforeach()
 # kernel for that address, and the host runtime checks where it landed.
 mpt_mp4_fixed_base_link(mp4_game)  # layout.cmake
 mpt_mp4_link_symtab(mp4_game)      # tools/MptMp4ModuleSymbols.cmake
+# No library built by vcpkg is linked into the module (ADR 0009, P2-21 amendment item 8): its link line
+# is checked before every link (Windows; the Ninja link rule writes the response file first).
+if(WIN32 AND CMAKE_GENERATOR MATCHES "Ninja")
+  set(_mp4_vcpkg_prefixes ${CMAKE_PREFIX_PATH})
+  if(DEFINED VCPKG_INSTALLED_DIR)
+    list(APPEND _mp4_vcpkg_prefixes "${VCPKG_INSTALLED_DIR}")
+  endif()
+  string(REPLACE ";" "\\;" _mp4_vcpkg_prefixes_arg "${_mp4_vcpkg_prefixes}")
+  add_custom_command(TARGET mp4_game PRE_LINK
+    COMMAND "${CMAKE_COMMAND}" "-DRSP=${CMAKE_BINARY_DIR}/CMakeFiles/mp4_game.rsp"
+            "-DFORBIDDEN=${_mp4_vcpkg_prefixes_arg}" -P "${CMAKE_CURRENT_SOURCE_DIR}/tools/check_module_libs.cmake"
+    VERBATIM)
+elseif(WIN32)
+  message(WARNING "runtimes/gc_wii/mp4: the check that no vcpkg library is linked into the module needs Ninja")
+endif()
 # The state hash names the module's globals and functions by symbol (src/module_symbols.cpp, ADR 0008
 # amendment after P1-16), so the image keeps a symbol table: /DEBUG:SYMTAB writes lld-link's COFF table
 # (next to the PDB, outside every mapped section, so the layout does not change); ELF keeps .symtab
