@@ -684,6 +684,15 @@ void PeerDriver::handle(const EndpointEvent& e) {
     endpoint_.close(host_, CloseReason::malformed);
     end(EndReason::malformed);
   };
+  // A2: the door's refusal, only while the claim is not yet accepted, and only a valid one.
+  if (recovery_ && recovery_->rejoining && !rejoin_accepted_ && recovery_->refusal.decode &&
+      m.type == recovery_->refusal.type) {
+    const auto reason = recovery_->refusal.decode(m.body);
+    if (!reason) return malformed();
+    refusal_ = *reason;
+    endpoint_.close(host_, CloseReason::normal);
+    return end(EndReason::refused);
+  }
   switch (static_cast<RecoveryMsg>(m.type)) {
     case RecoveryMsg::rejoin_accepted: {
       // Once, to a rejoiner, before any of its transfers (item 17).

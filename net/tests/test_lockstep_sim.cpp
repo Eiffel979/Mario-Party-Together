@@ -185,7 +185,7 @@ struct Party {
     // Built with the session's first delay, all the app knew: RejoinAccepted brings the schedule
     // in force (A6, item 17).
     auto d = makePeerDriver(i, *p, conn, input_delay);
-    d->enableRecovery(PeerRecovery{identity, &compressor, kind, true, resim_per_tick});
+    d->enableRecovery(PeerRecovery{identity, &compressor, kind, true, resim_per_tick, {}});
     peer_drivers[i] = std::move(d);
     peers[i] = std::move(p);
     peer_conn[i] = conn;
@@ -253,7 +253,7 @@ struct Party {
       for (std::size_t i = 0; i < peer_count; ++i) hr.join_kinds[static_cast<PeerId>(i + 1)] = kindOf(i);
       host_driver->enableRecovery(hr);
       for (std::size_t i = 0; i < peer_count; ++i) {
-        peer_drivers[i]->enableRecovery(PeerRecovery{identity, &compressor, kindOf(i), false, 600});
+        peer_drivers[i]->enableRecovery(PeerRecovery{identity, &compressor, kindOf(i), false, 600, {}});
       }
     }
   }
@@ -803,7 +803,7 @@ TEST_CASE("net_sim_fake lan (rule 6): a public peer refuses a state, and a rejoi
   REQUIRE(host_side);
   REQUIRE(party.host_driver->rejoin(1, *host_side, JoinKind::private_room));
   auto d = party.makePeerDriver(0, *p, conn);
-  d->enableRecovery(PeerRecovery{party.identity, &party.compressor, JoinKind::public_room, true, 600});
+  d->enableRecovery(PeerRecovery{party.identity, &party.compressor, JoinKind::public_room, true, 600, {}});
   for (int t = 0; t < 120 && d->state() != SessionState::ended; ++t) {
     party.tick();
     d->tick(party.net.now());
@@ -1051,7 +1051,7 @@ struct HostileRejoin {
     REQUIRE(side);
     host_side = *side;
     driver = party.makePeerDriver(0, *proc, conn);
-    driver->enableRecovery(PeerRecovery{party.identity, &party.compressor, kind, true, 600});
+    driver->enableRecovery(PeerRecovery{party.identity, &party.compressor, kind, true, 600, {}});
     if (accept) {
       REQUIRE(party.host->endpoint.sendReliable(host_side, type(RecoveryMsg::rejoin_accepted),
                                                 encodeRejoinAccepted(RejoinAccepted{party.input_delay, 0, 0}), true));

@@ -174,7 +174,7 @@ struct World {
     host_driver->enableRecovery(hr);
     for (std::size_t i = 0; i < n; ++i) {
       peers[i].driver = makeDriver(i, *peers[i].proc, peers[i].conn, delay);
-      peers[i].driver->enableRecovery(PeerRecovery{identity, &compressor, kinds[i], false, 600});
+      peers[i].driver->enableRecovery(PeerRecovery{identity, &compressor, kinds[i], false, 600, {}});
     }
   }
 
@@ -329,7 +329,7 @@ std::optional<std::string> runSeed(std::uint64_t seed, std::string& profile_out)
         if (w.host_driver->rejoin(static_cast<PeerId>(i + 1), c.id, it->kind)) {
           // Built with the session's first delay: RejoinAccepted brings the schedule in force.
           it->peer.driver = w.makeDriver(i, *it->peer.proc, it->peer.conn, w.start_delay);
-          it->peer.driver->enableRecovery(PeerRecovery{w.identity, &w.compressor, it->kind, true, 600});
+          it->peer.driver->enableRecovery(PeerRecovery{w.identity, &w.compressor, it->kind, true, 600, {}});
           it->peer.rejoined = true;
           w.gone.push_back(std::move(w.peers[i]));
           w.peers[i] = std::move(it->peer);

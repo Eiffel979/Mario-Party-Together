@@ -13,6 +13,7 @@
 #include <map>
 #include <optional>
 #include <set>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -88,6 +89,7 @@ enum class EndReason : std::uint8_t {
   halted,       // the title halted or faulted (the host's, when a peer gets End{halted})
   left,         // peer: it left with Leave
   resim_failed,  // peer: re-simulation missed one of the host's checkpoints (ADR 0014 rule 9)
+  refused,       // rejoiner: the host's door refused its Hello (PeerDriver::refusal() says why)
 };
 
 // ADR 0014 on the host: how each peer joined (rule 6; a peer not listed is public), what a state
@@ -103,12 +105,24 @@ struct HostRecovery {
 
 // ADR 0014 on a peer: how it joined this time, and whether it is a returning peer that waits for
 // the host's state (private) or input log and trail (public).
+// How the host's door refuses a returning player's Hello (lobby::rejoinRefusal() gives the lobby's
+// Refuse): the message type, and a decoder that returns the reason byte, or nullopt if the body
+// is not a valid refusal.
+struct RejoinRefusal {
+  std::uint16_t type = 0;
+  std::function<std::optional<std::uint8_t>(std::span<const std::byte>)> decode;
+};
+
 struct PeerRecovery {
   StateIdentity identity;
   ICompressor* compressor = nullptr;
   JoinKind self = JoinKind::public_room;
   bool rejoining = false;
   std::size_t resim_frames_per_tick = 600;  // rule 9: unpaced, but a tick still ends
+  // A rejoiner that gets this refusal before RejoinAccepted ends as `refused`, so the app can tell
+  // "try again" (in_session) from a fault. Without it a refusal is malformed, as any message out
+  // of place.
+  RejoinRefusal refusal;
 };
 
 struct DriverStats {
@@ -272,6 +286,8 @@ class PeerDriver {
   std::optional<std::uint64_t> awaitingResume() const { return awaiting_resume_; }
   // A rejoiner: the host's RejoinAccepted arrived (the claim was taken).
   bool rejoinAccepted() const { return rejoin_accepted_; }
+  // Ended as `refused`: the reason byte the host's door gave.
+  std::optional<std::uint8_t> refusal() const { return refusal_; }
 
   SessionState state() const { return state_; }
   PauseCause pauseCause() const { return pause_cause_; }
@@ -339,6 +355,7 @@ class PeerDriver {
   std::uint64_t resim_frame_ = 0;  // the frame both objects are for
   std::optional<std::uint64_t> awaiting_resume_;
   bool rejoin_accepted_ = false;
+  std::optional<std::uint8_t> refusal_;
 };
 
 }  // namespace mpt::net::lockstep

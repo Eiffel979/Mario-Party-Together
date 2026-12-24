@@ -43,10 +43,24 @@ bool SessionGate::keyMatches(const HelloRejoin& claim) const {
   return crypto::equalConstantTime(it->second, claim.key);
 }
 
-bool SessionGate::banned(const PeerTag& tag, const NetAddress& from) const {
+bool SessionGate::tagBanned(const PeerTag& tag) const {
+  return std::any_of(bans_.begin(), bans_.end(), [&](const auto& b) { return b.first == tag; });
+}
+
+bool SessionGate::addressBanned(const NetAddress& from) const {
   const NetAddress source = from.source();  // as the lobby: the address (an IPv6 /64), any port
-  return std::any_of(bans_.begin(), bans_.end(),
-                     [&](const auto& b) { return b.first == tag || b.second.bytes() == source.bytes(); });
+  return std::any_of(bans_.begin(), bans_.end(), [&](const auto& b) { return b.second.bytes() == source.bytes(); });
+}
+
+lockstep::RejoinRefusal rejoinRefusal() {
+  lockstep::RejoinRefusal r;
+  r.type = type(MsgType::refuse);
+  r.decode = [](std::span<const std::byte> body) -> std::optional<std::uint8_t> {
+    const auto refuse = decodeRefuse(body);  // the lobby's checks: reason, host value bounds
+    if (!refuse) return std::nullopt;
+    return static_cast<std::uint8_t>(refuse->reason);
+  };
+  return r;
 }
 
 void SessionGate::tick(std::uint64_t now_us) {
@@ -91,13 +105,16 @@ void SessionGate::onHello(ConnectionId conn, std::span<const std::byte> body) {
   if (!hello) return refuseAndClose(conn, Refuse{RefuseReason::malformed, {}});
   Connection* c = endpoint_.connection(conn);
   if (c == nullptr) return;
+  // A3: a player that proves its seat is let past an address ban (it may share an address with
+  // someone banned), never past a ban of its own peer_tag. A wrong or missing key changes nothing.
+  const bool key_ok = hello->rejoin && keyMatches(*hello->rejoin);
+  if (hello->rejoin) crypto::wipe(hello->rejoin->key.data(), hello->rejoin->key.size());
   RoomRules rules;
   rules.password = config_.password;
-  rules.banned = banned(hello->peer_tag, c->remote());
+  rules.banned = tagBanned(hello->peer_tag) || (!key_ok && addressBanned(c->remote()));
   auto refusal = checkHello(*hello, config_.identity, rules);
   if (hello->room_password) wipe(*hello->room_password);  // never kept or logged
-  const bool proven = !refusal && hello->rejoin && keyMatches(*hello->rejoin);
-  if (hello->rejoin) crypto::wipe(hello->rejoin->key.data(), hello->rejoin->key.size());
+  const bool proven = !refusal && key_ok;
   if (refusal) return refuseAndClose(conn, *refusal);
   // Only the player that held the seat has its key (item 17); the driver checks the seat is lost.
   if (proven && driver_.rejoin(hello->rejoin->peer, conn, config_.rejoin_kind)) {

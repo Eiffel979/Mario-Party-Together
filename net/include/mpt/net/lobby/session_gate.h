@@ -31,6 +31,10 @@
 
 namespace mpt::net::lobby {
 
+// For a returning player's PeerRecovery: the gate's Refuse, decoded and checked as the lobby does
+// (PeerDriver then ends as `refused`, with the RefuseReason as its byte).
+lockstep::RejoinRefusal rejoinRefusal();
+
 class SessionGate {
  public:
   static constexpr std::uint64_t kHelloTimeoutUs = HostLobby::kHelloTimeoutUs;
@@ -72,7 +76,8 @@ class SessionGate {
   void onHello(ConnectionId conn, std::span<const std::byte> body);
   void refuseAndClose(ConnectionId conn, Refuse r);
   void finishClosing();
-  bool banned(const PeerTag& tag, const NetAddress& from) const;
+  bool tagBanned(const PeerTag& tag) const;
+  bool addressBanned(const NetAddress& from) const;
   bool keyMatches(const HelloRejoin& claim) const;
 
   Endpoint& endpoint_;
