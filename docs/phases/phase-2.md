@@ -71,7 +71,7 @@ From `docs/PLAN.md` §7, with the exit amended by D-1:
 - **Save media (ADR 0004, Phase 1 plan §11).** Every peer runs on the host's save image, or on blank media if the host chooses. The host sends its image at session start and its hash is a handshake field. Peers never write it back to their own saves.
 
 ### 3.2 What crosses the handshake
-Before seats are assigned, the host checks that each peer has: the same app version and core contract version (`kCoreContractVersion`); the same title and dump hash; the same MP4 module `build_id` (which covers pins, patches, recipe and toolchain, ADR 0009); the same platform until E3c (D-2); at session start, the same canonical ruleset hash; and the session's save media (the host's image, sent to peers, or blank media), checked by hash. Any mismatch is a refusal with a message that names it. An `unpinned` build never joins (ADR 0009).
+Before seats are assigned, the host checks that each peer has: the same app version and core contract version (`kCoreContractVersion`); the same title and dump hash; the same MP4 module `build_id` (which covers pins, patches, recipe and toolchain, ADR 0009) and the same SHA-256 of the loaded module file (#189); the same platform until E3c (D-2); at session start, the same canonical ruleset hash; and the session's save media (the host's image, sent to peers, or blank media), checked by hash. Any mismatch is a refusal with a message that names it. An `unpinned` build never joins (ADR 0009).
 
 ### 3.3 Reproducible module builds
 Two users can only play together if their machines build the same module. Phase 2 makes `build_id` a function of the inputs only: the exact pinned LLVM version (checked, not only recorded), no install path, user name or temporary folder in the output (`-ffile-prefix-map` and friends), and no time stamps. It is checked by building twice under different paths and users, and in practice by the remote PC in O1. This amends ADR 0009 (P2-21).
@@ -109,6 +109,7 @@ One owner each. "Test" says how the item is accepted. Items marked **(G2b)** wai
 | P2-02 | **ADR 0015: netplay protocol and lockstep.** netplay drafts it and architect approves. It covers the transport library, packet format and versioning, the handshake fields of §3.2, input delay, checkpoint hashes, the pause and disconnect states, the server API, signalling, the free host, and the privacy rule of O10. | — | Full-tier review. |
 | P2-03 | **ADR 0016: ruleset contract v1.** rules-engine drafts the option list. Covers changes to `ResolvedRuleset` (per-player starting stars, title-specific options, the canonical hash input), the resolved ruleset in the replay header (ADR 0006 amendment, for O8), the removal of `smp` and `mpss` from `TitleId` (SR-5, batched here), and ruling R-4 (`kMaxPlayers` stays 4). Lands the headers. | P2-40 draft | Full-tier review. Core tests. |
 | P2-04 | Record D-1 to D-3 and SR-11 in `docs/PLAN.md` (§7, §9, §10) and the ADR 0008 §10 closure note once P2-01 is Accepted. | — | One qa round. |
+| P2-05 | **`ShellTitle` hook for the module hash** (#189, ADR 0015 amendment item 3): loads a title's module without creating a game and returns its SHA-256. MP4's side is part of P2-15. | — | Shell tests with a fake title. |
 
 ### runtime-gc-wii (`runtimes/gc_wii/`, `adapters/mp4/`, `docs/titles/mp4.md`)
 | # | Item | Depends on | Test |
@@ -119,7 +120,7 @@ One owner each. "Test" says how the item is accepted. Items marked **(G2b)** wai
 | P2-12 | **MP4 rule hooks.** Game-module hooks and adapter mapping for each O7 option, with `readParty` confirmation, and an "unsupported" answer for anything that cannot be done. Hook rows in `mp4.md`. | P2-03 | `mp4_rule_hook_*` on the dump lane. Synthetic adapter tests in public CI. |
 | P2-13 | Path-independent module build: prefix maps, no time stamps, no host paths in the module or `build_id`. | — | O5 test, with asset-import. |
 | P2-14 | **Scripted human-seat input policy** for the dump lane: drives a human seat through board turns and minigames with seeded, deterministic input, for O2 and O3. | — | Dump lane: a 4-human-seat local party finishes. |
-| P2-15 | **Module hash** (#189, ADR 0015 amendment items 1, 2 and 7): the loader hashes the module file it loads and holds it against changes; the state header carries the hash. | P2-13 | Loader tests. A state with another module hash is refused. |
+| P2-15 | **Module hash** (#189, ADR 0015 amendment items 1, 2, 3 and 7): the loader hashes the module file it loads and holds it against changes; MP4 implements the P2-05 hook; the state header carries the hash. | P2-05, P2-13 | Loader tests. A state with another module hash is refused. |
 
 ### asset-import (`asset-import/`)
 | # | Item | Depends on | Test |
@@ -127,6 +128,7 @@ One owner each. "Test" says how the item is accepted. Items marked **(G2b)** wai
 | P2-20 | Expose the handshake identity: dump hash, `build_id`, platform, and the `unpinned` flag. | — | Unit tests. |
 | P2-21 | **Exact toolchain pin.** The recipe names one LLVM version and refuses any other with a message saying which to install. Amends ADR 0009. `docs/BUILDING.md` says how. | P2-13 | Unit tests. O5. |
 | P2-22 | `asset_import_mp4_reproducible`: build twice under different paths and users and compare. | P2-13, P2-21 | Dump lane. |
+| P2-23 | **Rebuild from scratch** (#189, ADR 0015 amendment items 2 and 9): offer `force_rebuild` to the app, and refuse before extracting anything when another process has the module loaded. | — | Unit tests. |
 
 ### netplay (`net/`, `server/`)
 | # | Item | Depends on | Test |
@@ -138,9 +140,9 @@ One owner each. "Test" says how the item is accepted. Items marked **(G2b)** wai
 | P2-34 | Handshake and lobby protocol: the §3.2 checks, sending the host's save media, seats, ready, the host's ruleset and seed, start. | P2-20, P2-31 | Refusal tests (O4). |
 | P2-38 | Host-side session recording: the host writes the ADR 0006 replay (with the ruleset and save-media hash in the header) and each peer keeps its hash trail. | P2-03, P2-33 | O8: `--verify-replay` of an O2 host replay in a separate process. |
 | P2-35 | **(G2b)** Recovery and rejoin as ADR 0014 specifies. The host ends the session cleanly when recovery is not possible. | P2-01, P2-33 | O3, O6 tests. |
-| P2-36 | **Room-listing service** in `server/`: publish, heartbeat, list, join by code, endpoint exchange, expiry and rate limits. One process self-hosted. A deploy recipe for the free host chosen in ADR 0015. | P2-30 | Server tests and a fuzz job in CI. |
+| P2-36 | **Room-listing service** in `server/`: publish, heartbeat, list (with `module_sha256`, #189), join by code, endpoint exchange, expiry and rate limits. One process self-hosted. A deploy recipe for the free host chosen in ADR 0015. | P2-30 | Server tests and a fuzz job in CI. |
 | P2-37 | **NAT traversal client:** STUN against public servers, hole punching through the service, UPnP-IGD, and a manual port or direct address. A clear message when both NATs are symmetric (no TURN, D-3). | P2-31, P2-36 | Loopback tests. A manual internet test before O1. |
-| P2-39 | **Module bytes in the join check** (#189, ADR 0015 amendment items 3 to 6): `Hello`, the refusal reason `module` and `TransferBegin`. Before `enableRecovery` (#168) and O5. | P2-15, P2-34 | Refusal tests (O4). |
+| P2-39 | **Module bytes in the join check** (#189, ADR 0015 amendment items 4 to 6): `Hello`, the refusal reason `module` and `TransferBegin`. Before `enableRecovery` (#168) and O5. | P2-15, P2-34 | Refusal tests (O4). |
 
 ### rules-engine (`rules/`)
 | # | Item | Depends on | Test |
@@ -157,7 +159,7 @@ One owner each. "Test" says how the item is accepted. Items marked **(G2b)** wai
 ### frontend-ui (`ui/`)
 | # | Item | Depends on | Test |
 |---|---|---|---|
-| P2-60 | Room browser, host-a-room (name, visibility, ruleset), join by code, and the lobby screen. | P2-34, P2-36 | Headless UI logic tests. Walkthrough. |
+| P2-60 | Room browser, host-a-room (name, visibility, ruleset), join by code, and the lobby screen. Includes the module-mismatch text and a "rebuild from scratch" action (#189, ADR 0015 amendment item 9). | P2-23, P2-34, P2-36 | Headless UI logic tests. Walkthrough. |
 | P2-61 | Preset picker and ruleset editor, which show validation messages (including "unsupported"). | P2-40 | Headless tests. Walkthrough. |
 | P2-62 | Netplay overlay: input delay, ping, waiting for a peer, desync and resync progress, disconnect, and host-ends. | P2-33 | Walkthrough. |
 
