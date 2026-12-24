@@ -16,6 +16,7 @@
      accent      #5ee0b5   focus ring, progress
      accent-2    #ffb86b   headings
      seat-on     #2f6f5e
+    warn        #ffd479   notes and notices (errors use ink-error, and say "Problem:")
 */
 
 body, div, p, h1, h2, span, scrollbarvertical, sliderbar, sliderarrowdec, sliderarrowinc, slidertrack {
@@ -72,7 +73,10 @@ p  { margin: 6dp 0; }
 .btn:hover  { background-color: #2b3150; }
 .btn:focus  { border-color: #5ee0b5; background-color: #2b3150; }
 .btn:active { background-color: #3a4266; }
-.btn.wide   { width: 100%; }
+.btn.wide   { width: auto; }  /* fills its panel, padding included */
+/* A click on the text inside a target focuses the target itself, or the next D-pad step
+   would start from an element that is not a target. */
+.btn *, .row *, .key * { focus: none; }
 
 .title-row .name   { font-size: 28dp; }
 .title-row .detail { color: #a9b0bf; }
@@ -148,3 +152,107 @@ scrollbarvertical sliderbar { background-color: #5a6280; border-radius: 5dp; }
 .glyph .w { left: 0dp; top: 7.5dp; }
 .glyph .e { left: 15dp; top: 7.5dp; }
 .glyph.south .s, .glyph.east .e { background-color: #5ee0b5; }
+
+/* Rulesets (P2-61): denser screens, with one long list each. */
+body.dense { padding: 24dp 56dp; font-size: 20dp; }
+body.dense h1 { font-size: 34dp; margin-bottom: 2dp; }
+body.dense p { margin: 3dp 0; }
+body.dense .btn { padding: 9dp 18dp; margin: 5dp 0; }
+body.dense .actions .btn { margin-right: 12dp; }
+body.dense .hints { margin-top: 10dp; }
+body.dense .panel { width: auto; margin: 5dp 0; padding: 14dp 20dp; }
+.heading { color: #ffb86b; }
+.good    { color: #5ee0b5; }
+.notice  { color: #ffd479; font-size: 18dp; }
+.picked  { color: #5ee0b5; }
+
+/* The heading of the rows at the top of a list, with the list's edge below it. The list's own
+   first heading is not drawn: this is it. */
+.group-bar { color: #ffb86b; margin: 6dp 12dp 0 0; padding: 0 3dp 5dp 3dp; border-bottom: 2dp #3a4266; min-height: 26dp; }
+.section.first { display: none; }
+.list.tall { width: 100%; max-height: 420dp; }
+.list.rows { width: 100%; height: 412dp; max-height: 412dp; }
+body.dense .btn.card { width: auto; margin-right: 12dp; }
+.card .name { font-size: 24dp; }
+.card .detail { color: #a9b0bf; }
+.state { color: #5ee0b5; }
+.state[state=needs_game] { color: #ffd479; }
+.state[state=draft], .state[state=unreadable] { color: #ff9a8a; }
+
+.columns { display: flex; flex-direction: row; }
+.columns .menu { width: 340dp; margin-right: 28dp; }
+body.dense .menu .btn { width: auto; }
+.columns .side { flex: 1; max-height: 440dp; overflow-y: auto; border: 3dp transparent; border-radius: 14dp; }
+.side.scrolls { tab-index: auto; focus: auto; }
+.side.scrolls:focus { border-color: #5ee0b5; }
+.side * { focus: none; }
+/* Names and messages may hold words of any length from a file. */
+body.dense h1, .side p, .card p, .row p, .row .value, .panel p, .error, .notice { word-break: break-word; }
+
+.row {
+  tab-index: auto;
+  focus: auto;
+  padding: 7dp 16dp;
+  margin: 3dp 12dp 3dp 0;
+  background-color: #20253a;
+  border: 3dp #20253a;
+  border-radius: 10dp;
+}
+.row:hover { background-color: #2b3150; }
+.row:focus { border-color: #5ee0b5; background-color: #2b3150; }
+.row .line { display: flex; flex-direction: row; align-items: center; }
+.row .label { display: block; flex: 1; }
+.row .value { display: block; max-width: 380dp; text-align: right; color: #a9b0bf; }
+.row.adjustable .value { min-width: 110dp; text-align: center; }
+.row.set .value { color: #5ee0b5; }
+.row .step {
+  display: block;
+  focus: auto;
+  width: 30dp;
+  margin: 0 8dp;
+  text-align: center;
+  background-color: #3a4266;
+  border-radius: 8dp;
+}
+.row .step:hover { background-color: #5a6280; }
+.row-hint { font-size: 17dp; color: #a9b0bf; }
+.row-error { font-size: 18dp; color: #ff9a8a; }
+.row-warning { font-size: 18dp; color: #ffd479; }
+.row.off { background-color: #191d2e; border-color: #191d2e; }
+.row.off:focus { border-color: #5a6280; }
+.row.off .label, .row.off .value { color: #7d859b; }
+.row.off.set .value { color: #ff9a8a; }
+.row.section {
+  tab-index: none;
+  focus: none;
+  background-color: transparent;
+  border-color: transparent;
+  padding: 8dp 0 0 0;
+}
+.row.section .label { color: #ffb86b; }
+
+.field {
+  min-height: 34dp;
+  padding: 12dp 18dp;
+  margin: 12dp 0 4dp 0;
+  border-radius: 10dp;
+  background-color: #20253a;
+  font-size: 26dp;
+}
+.caret { color: #5ee0b5; }
+.keys { width: 840dp; margin: 12dp 0; }
+.key {
+  tab-index: auto;
+  focus: auto;
+  display: inline-block;
+  width: 74dp;
+  box-sizing: border-box;
+  padding: 7dp 4dp;
+  margin: 3dp;
+  text-align: center;
+  background-color: #20253a;
+  border: 3dp #20253a;
+  border-radius: 10dp;
+}
+.key:hover { background-color: #2b3150; }
+.key:focus { border-color: #5ee0b5; background-color: #2b3150; }

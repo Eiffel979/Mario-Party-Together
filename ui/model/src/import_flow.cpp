@@ -6,6 +6,7 @@
 #include "mpt/asset_import/dump_format.h"
 #include "mpt/asset_import/known_dumps.h"
 #include "mpt/asset_import/process.h"
+#include "mpt/ui/model/path_text.h"
 
 namespace mpt::ui {
 
@@ -136,6 +137,11 @@ void ImportFlow::work(std::filesystem::path path, std::string expected_sha256) {
     post(Finished{Rejection{kind, heading_for(kind), std::move(message)}});
   };
 
+  // asset-import turns paths into text with std::filesystem, which throws for such a name.
+  if (!path_text(path)) {
+    reject(RejectKind::not_a_dump, "The name of this file or of its folder holds characters that can't be used. Rename it and try again.");
+    return;
+  }
   const ai::IdentifyReport report = backend_.identify(path);
   if (!report.match) {
     post(Finished{classify(report)});

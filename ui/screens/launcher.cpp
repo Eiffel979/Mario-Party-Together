@@ -10,13 +10,16 @@
 #include <RmlUi/Core.h>
 #include <SDL3/SDL.h>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdio>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <optional>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "input_sdl.h"
@@ -29,8 +32,10 @@
 #include "mpt/ui/model/launcher_flow.h"
 #include "mpt/ui/model/library.h"
 #include "mpt/ui/model/nav_repeat.h"
+#include "mpt/ui/model/path_text.h"
 #include "mpt/ui/model/seating.h"
 #include "render_sdl.h"
+#include "ruleset_screens.h"
 #include "system_sdl.h"
 
 namespace mpt::ui {
@@ -117,7 +122,8 @@ void SDLCALL on_dialog_result(void*, const char* const* files, int) {
   inbox.path = files[0];
 }
 
-const char* const kDocuments[] = {"library", "add_dump", "files", "import", "seating", "pause", "session_end"};
+const char* const kDocuments[] = {"library", "add_dump", "files", "import", "seating", "pause", "session_end",
+                                  "rulesets", "ruleset_detail", "ruleset_editor", "ruleset_minigames", "text_entry", "confirm"};
 
 const char* document_for(Screen screen) {
   switch (screen) {
@@ -129,8 +135,8 @@ const char* document_for(Screen screen) {
     case Screen::pause: return "pause";
     case Screen::session_end: return "session_end";
     case Screen::playing: return nullptr;
+    default: return RulesetScreens::document_for(screen);
   }
-  return nullptr;
 }
 
 fs::path find_asset_root(const fs::path& requested) {
@@ -179,14 +185,15 @@ std::string percent(double fraction) {
 
 class Launcher final : public shell::IOverlay {
  public:
-  Launcher(const shell::UiHost& host, fs::path root)
+  Launcher(const shell::UiHost& host, fs::path root, std::function<bool(const std::string&)> open_folder)
       : host_(host),
         root_(std::move(root)),
         renderer_(SDL_GetRenderer(host.window)),
         render_(renderer_),
         backend_(host.known_dumps, host.cache_dir, host.recipe),
         import_(backend_),
-        seating_(*host.ports) {}
+        seating_(*host.ports),
+        rulesets_(flow_, host.user_dir, std::move(open_folder)) {}
 
   ~Launcher() override {
     if (context_) Rml::RemoveContext(context_->GetName());
@@ -208,7 +215,7 @@ class Launcher final : public shell::IOverlay {
     initialised_ = true;
     const fs::path font = root_ / "assets" / "fonts" / "LatoLatin-Regular.ttf";
     if (!Rml::LoadFontFace(to_utf8(font), /*fallback_face=*/true)) {
-      std::fprintf(stderr, "ui: could not load the font %s\n", shell::display_path(font).c_str());
+      std::fprintf(stderr, "ui: could not load the font %s\n", to_utf8(font).c_str());
       return false;
     }
     int w = 0;
@@ -223,7 +230,7 @@ class Launcher final : public shell::IOverlay {
       const fs::path file = root_ / "screens" / (std::string(name) + ".rml");
       Rml::ElementDocument* doc = context_->LoadDocument(to_utf8(file));
       if (!doc) {
-        std::fprintf(stderr, "ui: could not load %s\n", shell::display_path(file).c_str());
+        std::fprintf(stderr, "ui: could not load %s\n", to_utf8(file).c_str());
         return false;
       }
       docs_[name] = doc;
@@ -254,6 +261,13 @@ class Launcher final : public shell::IOverlay {
         on_key(e.key, true);
         break;
       case SDL_EVENT_KEY_UP: on_key(e.key, false); break;
+      case SDL_EVENT_TEXT_INPUT:
+        if (flow_.screen() == Screen::text_entry && e.text.text) {
+          rulesets_.on_text(e.text.text);
+          // Enter then finishes, wherever the focus was among the on-screen keys.
+          if (Rml::Element* done = docs_["text_entry"]->GetElementById("done")) done->Focus(true);
+        }
+        break;
       case SDL_EVENT_MOUSE_MOTION:
         context_->ProcessMouseMove(static_cast<int>(e.motion.x * mouse_scale_), static_cast<int>(e.motion.y * mouse_scale_),
                                    rml_modifiers(SDL_GetModState()));
@@ -276,6 +290,7 @@ class Launcher final : public shell::IOverlay {
       case SDL_EVENT_GAMEPAD_BUTTON_UP: on_pad_button(e.gbutton, e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN); break;
       case SDL_EVENT_GAMEPAD_AXIS_MOTION: on_pad_axis(e.gaxis); break;
       case SDL_EVENT_GAMEPAD_REMOVED: nav_.clear(); break;
+      case SDL_EVENT_WINDOW_FOCUS_GAINED: rulesets_.on_window_focus(); break;
       case SDL_EVENT_DROP_FILE:
         if (e.drop.data) on_file_chosen(from_utf8(e.drop.data));
         break;
@@ -321,10 +336,14 @@ class Launcher final : public shell::IOverlay {
       mouse_scale_ = ww > 0 ? static_cast<float>(w) / static_cast<float>(ww) : 1.0f;
     }
 
+    rulesets_.follow_files();
     show_current_document();
     refresh_view();
     context_->Update();
+    restore_focus();
     ensure_focus();
+    arrange_lists();
+    update_text_input();
   }
 
   void render(SDL_Renderer* renderer, int, int) override {
@@ -343,10 +362,27 @@ class Launcher final : public shell::IOverlay {
   // every focusable element of a screen is reachable, in and out of scrolling lists.
   void navigate(NavDir dir) {
     if (!shown_) return;
+    snap_ = true;
+    if (read_on(dir)) return;
+    if ((dir == NavDir::left || dir == NavDir::right) &&
+        rulesets_.adjust(context_->GetFocusElement(), (dir == NavDir::left ? -1 : 1) * (coarse_ ? 10 : 1))) {
+      return;
+    }
     if (!step_focus(docs_[shown_], dir)) ensure_focus();
   }
 
   void on_key(const SDL_KeyboardEvent& key, bool down) {
+    // While a text is typed, Backspace deletes and the space bar is a character
+    // (SDL_EVENT_TEXT_INPUT brings it). Escape still leaves.
+    if (flow_.screen() == Screen::text_entry && (key.key == SDLK_BACKSPACE || key.key == SDLK_SPACE)) {
+      if (down && key.key == SDLK_BACKSPACE) rulesets_.on_erase();
+      return;
+    }
+    if (down && (key.key == SDLK_PAGEUP || key.key == SDLK_PAGEDOWN)) snap_ = true;
+    if (down && (key.key == SDLK_PAGEUP || key.key == SDLK_PAGEDOWN) &&
+        rulesets_.adjust(context_->GetFocusElement(), key.key == SDLK_PAGEUP ? 10 : -10)) {
+      return;
+    }
     if (key.key == SDLK_ESCAPE || key.key == SDLK_BACKSPACE) {
       if (down && !key.repeat) on_back();
       return;
@@ -356,12 +392,17 @@ class Launcher final : public shell::IOverlay {
         seating_.join(input::kKeyboardDevice)) {
       return;
     }
+    if (down && !key.repeat && key.key == SDLK_S && (key.mod & SDL_KMOD_CTRL)) {
+      rulesets_.on_finish();
+      return;
+    }
     if (const std::optional<NavDir> dir = arrow_dir(key.key)) {
       if (down) navigate(*dir);  // key repeat steps again
       return;
     }
     const std::optional<Rml::Input::KeyIdentifier> k = rml_key(key.key);
     if (!k) return;
+    snap_ = true;
     const int mods = rml_modifiers(key.mod);
     if (down) {
       context_->ProcessKeyDown(*k, mods);
@@ -371,10 +412,14 @@ class Launcher final : public shell::IOverlay {
   }
 
   void on_pad_button(const SDL_GamepadButtonEvent& b, bool down) {
+    if (b.button == SDL_GAMEPAD_BUTTON_LEFT_SHOULDER || b.button == SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER) {
+      coarse_ = down;  // left and right in the ruleset editor then count by ten
+    }
     if (const std::optional<NavDir> dir = dpad_dir(b.button)) {
       if (const std::optional<NavDir> step = nav_.dpad(*dir, down, now_ns_)) navigate(*step);
       return;
     }
+    snap_ = true;
     if (!down) {
       if (b.button == SDL_GAMEPAD_BUTTON_SOUTH) context_->ProcessKeyUp(Rml::Input::KI_RETURN, 0);
       return;
@@ -390,6 +435,7 @@ class Launcher final : public shell::IOverlay {
         // Start closes the pause screen, as in the games. The shell masks it until it is
         // released (ADR 0010 §3.3), so the game never sees this press.
         if (flow_.screen() == Screen::pause) resume();
+        rulesets_.on_finish();
         break;
       case SDL_GAMEPAD_BUTTON_BACK:
         // On the pause screen Back may be the first half of a Back + Start combination:
@@ -410,6 +456,10 @@ class Launcher final : public shell::IOverlay {
   }
 
   void on_back() {
+    if (RulesetScreens::owns(flow_.screen())) {
+      rulesets_.on_back();
+      return;
+    }
     switch (flow_.screen()) {
       case Screen::import:
         if (import_.busy()) {
@@ -441,6 +491,7 @@ class Launcher final : public shell::IOverlay {
   // ---- Actions ----
 
   void on_file_chosen(const fs::path& path) {
+    if (rulesets_.on_file(path)) return;
     const Screen s = flow_.screen();
     if (import_.busy() || !(s == Screen::library || s == Screen::add_dump || s == Screen::file_browser ||
                             s == Screen::import)) {
@@ -641,6 +692,7 @@ class Launcher final : public shell::IOverlay {
       flow_.quit_to_library();
       host_.commands->requestStop();
     });
+    rulesets_.bind(c);
     model_ = c.GetModelHandle();
     return true;
   }
@@ -741,19 +793,107 @@ class Launcher final : public shell::IOverlay {
     set("end_heading", view_.end_heading, end.heading);
     set("end_detail", view_.end_detail, end.detail);
     set("end_replay", view_.end_replay, end.replay);
+
+    std::vector<TitleId> installed;
+    for (const LibraryEntry& e : library_.entries()) installed.push_back(e.title);
+    rulesets_.refresh(model_, installed);
   }
 
   // ---- Documents and focus ----
 
   void show_current_document() {
     const char* want = document_for(flow_.screen());
-    if (shown_ == want) return;
+    if (shown_ == want) {
+      // Another question on the same screen: its focus starts at the first answer again.
+      if (std::exchange(question_, rulesets_.questions()) != rulesets_.questions() && flow_.screen() == Screen::confirm) {
+        docs_[want]->Focus();
+        focus_at_.reset();
+      }
+      return;
+    }
+    question_ = rulesets_.questions();
+    remember_focus();
     for (auto& [name, doc] : docs_) {
       if (!want || name != want) doc->Hide();
     }
-    if (want) docs_[want]->Show(Rml::ModalFlag::None, Rml::FocusFlag::Auto);
+    // The ruleset screens show and hide buttons with their data, which is only applied in the
+    // coming Update(): RmlUi would pick among the buttons of the last visit. ensure_focus()
+    // picks after it.
+    if (want) {
+      docs_[want]->Show(Rml::ModalFlag::None,
+                        RulesetScreens::owns(flow_.screen()) ? Rml::FocusFlag::Document : Rml::FocusFlag::Auto);
+    }
+    if (want) {
+      if (Rml::Element* text = docs_[want]->GetElementById("read")) reset_text(text);
+    }
     shown_ = want;
+    snap_ = true;
+    focus_at_.reset();
     nav_.clear();
+  }
+
+  // Coming back to a long ruleset screen (from naming, a question, the minigames) puts the
+  // focus where it was. Kept by position: the rows are the same ones.
+  void remember_focus() {
+    const Screen screen = flow_.screen();
+    if (shown_ && RulesetScreens::owns(shown_screen_)) {
+      if (const std::optional<std::size_t> at = focus_index()) focus_memory_[shown_screen_] = *at;
+    }
+    const bool returning = flow_.depth() < shown_depth_;
+    restore_ = returning && RulesetScreens::owns(screen) && focus_memory_.contains(screen);
+    shown_screen_ = screen;
+    shown_depth_ = flow_.depth();
+  }
+
+  // Which of the shown document's focus targets has the focus.
+  std::optional<std::size_t> focus_index() const {
+    const FocusTargets found = collect_focus_targets(docs_.at(shown_));
+    const auto at = std::find(found.elements.begin(), found.elements.end(), context_->GetFocusElement());
+    if (at == found.elements.end()) return std::nullopt;
+    return static_cast<std::size_t>(at - found.elements.begin());
+  }
+
+  void restore_focus() {
+    if (!std::exchange(restore_, false) || !shown_) return;
+    const FocusTargets found = collect_focus_targets(docs_[shown_]);
+    const std::size_t at = focus_memory_[shown_screen_];
+    if (at >= found.elements.size() || !found.elements[at]->Focus(true)) return;
+    found.elements[at]->ScrollIntoView(Rml::ScrollIntoViewOptions(Rml::ScrollAlignment::Nearest));
+  }
+
+  // After a step by keyboard or controller a list starts with a whole row, below the heading
+  // of its group. Not after the mouse: the row under the pointer would move away.
+  void arrange_lists() {
+    const bool snap = std::exchange(snap_, false);
+    if (!shown_) return;
+    Rml::ElementDocument* doc = docs_[shown_];
+    if (snap) snap_list(context_->GetFocusElement());
+    if (Rml::Element* text = doc->GetElementById("read"))
+      text->SetClass("scrolls", text->GetScrollHeight() > text->GetClientHeight() + 1.0f);
+    if (!RulesetScreens::owns(flow_.screen())) return;
+    rulesets_.set_group(top_group(doc));
+    context_->Update();
+    focus_at_ = focus_index();
+  }
+
+  // A text longer than its box can take the focus; up and down then scroll it.
+  bool read_on(NavDir dir) {
+    Rml::Element* text = context_->GetFocusElement();
+    if (!text || !text->IsClassSet("scrolls") || (dir != NavDir::up && dir != NavDir::down)) return false;
+    scroll_text(text, dir, 80.0f * context_->GetDensityIndependentPixelRatio());
+    return true;
+  }
+
+  // The operating system sends typed text (and shows a touch keyboard) only while asked.
+  void update_text_input() {
+    const bool want = flow_.screen() == Screen::text_entry;
+    if (want == typing_) return;
+    typing_ = want;
+    if (want) {
+      SDL_StartTextInput(host_.window);
+    } else {
+      SDL_StopTextInput(host_.window);
+    }
   }
 
   // Every screen opens with a focused element, so a controller user is never stuck
@@ -762,7 +902,17 @@ class Launcher final : public shell::IOverlay {
     if (!shown_) return;
     Rml::ElementDocument* doc = docs_[shown_];
     Rml::Element* focus = context_->GetFocusElement();
-    if (focus && focus != doc && focus->GetOwnerDocument() == doc && focus->IsVisible(true)) return;
+    // Only a real target counts: RmlUi may leave the focus on a plain box around the buttons
+    // (when the element it wanted is hidden), and no step could start from there.
+    if (focus && focus != doc && focus->GetOwnerDocument() == doc && focus->IsVisible(true) &&
+        focus->GetComputedValues().tab_index() == Rml::Style::TabIndex::Auto) {
+      return;
+    }
+    // An action took the focused row away (a removed option): go on with the one after it.
+    if (focus_at_) {
+      const FocusTargets found = collect_focus_targets(doc);
+      if (!found.elements.empty() && found.elements[std::min(*focus_at_, found.elements.size() - 1)]->Focus(true)) return;
+    }
     for (const char* selector : {"[autofocus]", ".btn"}) {
       Rml::ElementList candidates;
       doc->QuerySelectorAll(candidates, selector);
@@ -789,6 +939,7 @@ class Launcher final : public shell::IOverlay {
   Seating seating_;
   LauncherFlow flow_;
   Library library_;
+  RulesetScreens rulesets_;  // after flow_, which it steps
   FileBrowser browser_;
   NavRepeat nav_;
   View view_;
@@ -800,6 +951,15 @@ class Launcher final : public shell::IOverlay {
   fs::path last_folder_;
   std::string message_;
   std::uint64_t now_ns_ = 0;
+  bool coarse_ = false;  // a shoulder button is held
+  bool typing_ = false;  // SDL text input is on
+  Screen shown_screen_ = Screen::library;
+  std::size_t shown_depth_ = 0;
+  std::map<Screen, std::size_t> focus_memory_;
+  bool restore_ = false;
+  std::size_t question_ = 0;
+  std::optional<std::size_t> focus_at_;  // on a ruleset screen, after the last update
+  bool snap_ = false;  // arrange_lists() has a list to align
   int stick_x_ = 0;
   int stick_y_ = 0;
   float mouse_scale_ = 1.0f;
@@ -808,7 +968,9 @@ class Launcher final : public shell::IOverlay {
 }  // namespace
 
 std::unique_ptr<shell::IOverlay> make_launcher(const shell::UiHost& host, const LauncherOptions& options) {
-  auto launcher = std::make_unique<Launcher>(host, find_asset_root(options.asset_root));
+  auto open_folder = options.open_folder;
+  if (!open_folder) open_folder = [](const std::string& target) { return SDL_OpenURL(target.c_str()); };
+  auto launcher = std::make_unique<Launcher>(host, find_asset_root(options.asset_root), std::move(open_folder));
   if (!launcher->init()) return nullptr;
   return launcher;
 }

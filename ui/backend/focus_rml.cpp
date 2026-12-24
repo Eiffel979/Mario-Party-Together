@@ -53,6 +53,31 @@ void collect(Rml::Element* element, Rml::Element* root, FocusTargets& out, std::
   }
 }
 
+// Where the margin box of `item` starts and ends in the content of `list`.
+struct Span {
+  float top = 0;
+  float bottom = 0;
+};
+Span span_in(Rml::Element* list, Rml::Element* item) {
+  const Rml::Box& box = item->GetBox();
+  const float top = item->GetAbsoluteTop() - list->GetAbsoluteTop() + list->GetScrollTop();
+  return Span{top - box.GetEdge(Rml::BoxArea::Margin, Rml::BoxEdge::Top),
+              top + box.GetSize(Rml::BoxArea::Border).y + box.GetEdge(Rml::BoxArea::Margin, Rml::BoxEdge::Bottom)};
+}
+
+constexpr float kHalfPixel = 0.5f;
+
+// Scrolls `box`, whose content ends at `end`, to `start`. Its "tail" makes up the room that
+// is missing when `start` is near the end.
+void scroll_to(Rml::Element* box, float start, float end) {
+  if (Rml::Element* tail = box->QuerySelector(".tail")) {
+    const float room = start > kHalfPixel ? std::max(0.0f, start + box->GetClientHeight() - end) : 0.0f;
+    tail->SetProperty(Rml::PropertyId::Height, Rml::Property(room, Rml::Unit::PX));
+    if (Rml::ElementDocument* doc = box->GetOwnerDocument()) doc->UpdateDocument();
+  }
+  box->SetScrollTop(start);
+}
+
 }  // namespace
 
 FocusTargets collect_focus_targets(Rml::Element* root) {
@@ -76,6 +101,62 @@ bool step_focus(Rml::Element* doc, NavDir dir) {
   if (!element->Focus(/*focus_visible=*/true)) return false;
   element->ScrollIntoView(Rml::ScrollIntoViewOptions(Rml::ScrollAlignment::Nearest));
   return true;
+}
+
+void snap_list(Rml::Element* focus) {
+  Rml::Element* list = focus ? focus->Closest(".snap") : nullptr;
+  if (!list || !focus->GetOwnerDocument()) return;
+  const float height = list->GetClientHeight();
+  const Span focused = span_in(list, focus);
+  // The first whole row at or below the top, as long as the focused row stays in view.
+  const float lowest = std::max(list->GetScrollTop(), focused.bottom - height);
+  float start = focused.top;
+  float end = 0;
+  Rml::ElementList items;
+  list->QuerySelectorAll(items, ".row, .btn");
+  for (Rml::Element* item : items) {
+    if (!item->IsVisible()) continue;
+    const Span span = span_in(list, item);
+    end = std::max(end, span.bottom);
+    if (!item->IsClassSet("section") && span.top >= lowest - kHalfPixel) start = std::min(start, span.top);
+  }
+  scroll_to(list, start, end);
+}
+
+void scroll_text(Rml::Element* text, NavDir dir, float step) {
+  const float now = text->GetScrollTop();
+  Rml::ElementList paragraphs;
+  text->QuerySelectorAll(paragraphs, "p");
+  std::erase_if(paragraphs, [](Rml::Element* p) { return !p->IsVisible(true); });
+  if (paragraphs.empty()) return;
+  const float end = span_in(text, paragraphs.back()).bottom;
+  if (dir == NavDir::down && now + text->GetClientHeight() >= end - kHalfPixel) return;  // all of it is read
+  float start = dir == NavDir::down ? now : 0.0f;
+  for (Rml::Element* p : paragraphs) {
+    const float top = span_in(text, p).top;
+    if (dir == NavDir::up && top <= now - step && p != paragraphs.front()) start = top;
+    if (dir == NavDir::down && top >= now + step) {
+      start = top;
+      break;
+    }
+  }
+  scroll_to(text, start, end);
+}
+
+void reset_text(Rml::Element* text) { scroll_to(text, 0, 0); }
+
+Rml::String top_group(Rml::ElementDocument* doc) {
+  Rml::Element* list = doc ? doc->QuerySelector(".snap") : nullptr;
+  if (!list) return {};
+  Rml::ElementList sections;
+  list->QuerySelectorAll(sections, ".section");
+  Rml::String group;
+  for (Rml::Element* section : sections) {
+    // The first heading is not drawn in the list, so it has no place there.
+    if (section != sections.front() && span_in(list, section).top > list->GetScrollTop() + kHalfPixel) break;
+    group = section->GetAttribute<Rml::String>("group", "");
+  }
+  return group;
 }
 
 }  // namespace mpt::ui

@@ -1,7 +1,7 @@
 # ui/
 
 Owner: `frontend-ui`. The player-facing launcher, built on RmlUi and drawn through the
-shell's presenter (ADR 0010). Phase 1 (P1-23, D6) has exactly these screens:
+shell's presenter (ADR 0010). Its screens:
 
 | Screen | What it does |
 |---|---|
@@ -11,6 +11,10 @@ shell's presenter (ADR 0010). Phase 1 (P1-23, D6) has exactly these screens:
 | Import | Identify, then build progress, then "ready" or a specific rejection (E11). Cancel stops the build. |
 | Players | Each seat shows its device: "Keyboard", the controller's own name, or "Computer (CPU)". Select a device to change its seat; a new controller joins with any button. "Keyboard + controller, 2 computer players" sets up E1 in one step (ruling M4-U1). Empty seats are computer players, chosen in the game's own setup. A hint says the game may show a black screen at boot and to press START. |
 | Pause | Opened by the host pause action (input/'s reserved binding: Esc, or the gamepad Guide button). "Turn x/y" while a party runs (left out when the title does not report the turn count). Resume, Quit to library, Exit. By controller: South selects; East, Start or Guide resumes. Back does nothing here, so a Back + Start combination never hands its Start to the game. |
+| Rulesets | The built-in presets and the player's own rulesets, each with its description and whether it works with the titles in the library. New from a title's defaults. A `.json` dropped on the window is added; "Open folder" opens the rulesets folder, and nothing else, in the file manager. (P2-61) |
+| Ruleset | What one ruleset sets and what is wrong with it. Use for my next room, edit (a preset: edit a copy), copy, rename, delete (asks first). |
+| Edit ruleset, Minigames | Every option of the ruleset, and its minigame pool. See "Rulesets" below. |
+| Text entry, Please confirm | A name or description, typed or picked from on-screen keys; a question before something is lost. |
 | Party over | After a session stops (Quit to library, or by itself): "Party finished" when the Director reported `finished`, else the phase it ended in. The replay path relative to the user dir, and no other path (ruling M4-C). Back to library. |
 
 ## Controller and keyboard navigation
@@ -28,13 +32,61 @@ theme: the launcher never sends RmlUi arrow keys.
 South confirms and East goes back, by position. Back (Select) also goes back, except on
 the pause screen.
 
+In the ruleset editor, left and right change the focused option (by ten with a shoulder
+button held, or with Page Up and Page Down), South goes back to the game's default or picks
+the next choice, and Start or Ctrl+S saves.
+
+## Rulesets (P2-61)
+
+- **Everything comes from `rules::TitleRules`**: ranges, defaults, boards, minigames, title
+  options and which options are supported. `ui/` names no title's options. Content is
+  named by `content_name()` (`ruleset_text`) alone: the title data's name, else the content ID.
+  Only `Capability::reason` is shown, never `note` or a hook; the screen tests check every screen.
+- **An option the title cannot honour** is a disabled row with the reason from
+  `rules/titles/<id>.json`, in the last section, "Not available in <title>", which is folded
+  until selected. If a file sets it anyway, the row stays in its usual place with the error,
+  and selecting it removes the option. Options that `ResolvedRuleset` v1 has no field for (ADR 0016 E-2) are
+  disabled for every title.
+- **Messages** come only from `validate_ruleset`. `RulesetEditor` puts each at the row its
+  JSON pointer names, and `ruleset_text` says it in plain words. Errors start with "Problem:",
+  warnings with "Note:".
+- **Files**: one ruleset v1 file each in `<user data>/rulesets/`, written with the shell's
+  atomic write. A ruleset with errors is saved as a draft and cannot be picked for a room; a
+  draft is not marked in the file, it is what `validate_ruleset` says today. Files go through
+  `parse_ruleset`, and one it refuses is listed with the reason. Text from a file reaches a
+  document only through `{{...}}` text bindings and `plain_text()`, never as markup.
+- **Changes from outside.** Each entry keeps a hash of its file's bytes, compared right before a
+  save or a delete. A save over a changed file asks (save as a copy, replace, keep editing); a
+  delete asks again with the current name; a rename applies to what the file holds now. The
+  folder is read again when the window gets the focus on the picker or a ruleset.
+- **Limits.** The first 200 files by file name are read, and the picker says how many are left
+  out. Files whose names are not valid Unicode are skipped. All of `ui/` converts paths with
+  `path_text.h`, which never throws; `std::filesystem`'s `u8string()` and `string()` do.
+- **Names and descriptions** from files are shown through `one_line()`, without control and
+  direction characters. A name with nothing to see shows the file name.
+- **Minigame filters** by type, tag or title are kept exactly as they are until the player
+  changes the pool, which writes it as a plain list. The Minigames screen says so first.
+- **A copy of a preset** starts without the preset's description. A copy of the player's own
+  ruleset keeps it.
+- **The choice for the next room** is kept in `<user data>/ruleset_choice.json`. When that
+  ruleset is gone, unreadable, a draft or without its game, `chosen()` is empty and
+  `problem()` says why.
+- **Lists** (class `snap`, `backend/focus_rml.h`) start with a whole row after every step by
+  keyboard or controller, below a bar with the heading of the rows at the top.
+- **For the room screens (P2-60)**: `RulesetChoice` (`model/` `ruleset_choice.h`), from
+  `RulesetScreens::choice()`. `chosen()` is empty unless the picked ruleset resolves with the
+  player's titles now; show `problem()` then. `RulesetEditor::summary()` gives the lines for a lobby.
+- **"... does not apply custom rules yet"** (P2-12): the titles are the one list
+  `kNoRuleHooks` in `model/src/ruleset_text.cpp`. Take the title out when its adapter applies
+  rulesets, and the notices go away.
+
 ## Layout
 
 | Path | Contents | Depends on |
 |---|---|---|
-| `model/` | View models and flow state machines: `ImportFlow`, `Library`, `FileBrowser`, `Seating`, `LauncherFlow`, `NavRepeat`, `next_focus`. | `core/`, `asset-import/`, `input/` (pure core). **No RmlUi, no SDL.** |
+| `model/` | View models and flow state machines: `ImportFlow`, `Library`, `FileBrowser`, `Seating`, `LauncherFlow`, `RulesetStore`, `RulesetEditor`, `TextEntry`, `NavRepeat`, `next_focus`. | `core/`, `asset-import/`, `rules/`, `input/` (pure core). **No RmlUi, no SDL.** |
 | `backend/` | RmlUi render interface on `SDL_Renderer`, host-time system interface, UTF-8 file interface, SDL key mapping, directional focus on RmlUi documents. | RmlUi, SDL3 |
-| `screens/` | `launcher.cpp` (the `IOverlay`) and one RML document per screen. | RmlUi, SDL3 |
+| `screens/` | `launcher.cpp` (the `IOverlay`), `ruleset_screens.cpp` (the ruleset screens' bindings) and one RML document per screen. | RmlUi, SDL3 |
 | `assets/` | `theme.rcss` (every colour and size) and the one font, `fonts/LatoLatin-Regular.ttf`, with `fonts/OFL.txt`. | - |
 | `include/mpt/ui/launcher.h` | `make_launcher(UiHost)`, which `core/shell/main.cpp` hands to `run()`. | |
 
@@ -81,9 +133,9 @@ dump's SHA-256 and the path to the user's file. It is the user's own local data:
 and hashes, never game bytes. After a restart, "Play" re-checks the file through
 asset-import (identify, then a build-cache hit) to get a fresh `VerifiedDump`.
 
-## Not in Phase 1
+## Not yet
 
-Lobby, room browser, chat, ruleset editor, settings and rebinding, text input, replay
+Lobby, room browser, chat, settings and rebinding, replay
 export. When replay export arrives it must warn before exporting a replay that embeds
 save media (ADR 0006).
 

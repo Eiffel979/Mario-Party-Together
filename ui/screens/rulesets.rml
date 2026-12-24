@@ -1,0 +1,38 @@
+<rml>
+<head>
+  <title>Rulesets</title>
+  <link type="text/rcss" href="../assets/theme.rcss"/>
+</head>
+<body class="dense" data-model="ui">
+  <h1>Rulesets</h1>
+  <p class="notice" data-if="rs_notice != ''">{{rs_notice}}</p>
+  <div class="actions">
+    <div class="btn" data-for="t, i : rs_new_titles" data-event-click="rs_new(i)">New for {{t}}</div>
+    <div class="btn" data-event-click="rs_folder">Open folder</div>
+    <div class="btn" data-event-click="back">Back</div>
+  </div>
+  <p class="notice" data-if="rs_lost != ''">{{rs_lost}}</p>
+  <p class="notice" data-if="rs_left_out != ''">{{rs_left_out}}</p>
+  <p class="good" data-if="rs_message != ''">{{rs_message}}</p>
+  <p class="error" data-if="rs_error != ''">{{rs_error}}</p>
+
+  <div class="group-bar">{{list_group}}</div>
+  <div class="list tall snap">
+    <div class="group" data-for="r, i : rs_cards">
+      <p class="heading" data-if="r.heading != ''" data-class-section="r.heading != ''" data-class-first="i == 0" data-attr-group="r.heading">{{r.heading}}</p>
+      <div class="btn card" data-event-click="rs_open(i)" autofocus="">
+        <p class="name">{{r.name}}</p>
+        <p class="detail small">{{r.description}}</p>
+        <p class="small"><span class="state" data-attr-state="r.state">{{r.status}}</span><span class="picked" data-if="r.chosen">. Chosen for your next room</span></p>
+      </div>
+    </div>
+    <div class="tail"></div>
+  </div>
+  <p class="muted small">Drop a ruleset file onto this window to add it, or open the folder and put it there.</p>
+
+  <div class="hints">
+    <span class="hint"><span class="glyph south"><span class="d n"></span><span class="d w"></span><span class="d e"></span><span class="d s"></span></span>Open</span>
+    <span class="hint"><span class="glyph east"><span class="d n"></span><span class="d w"></span><span class="d e"></span><span class="d s"></span></span>Back</span>
+  </div>
+</body>
+</rml>

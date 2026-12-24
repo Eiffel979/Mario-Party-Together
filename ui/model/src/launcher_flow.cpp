@@ -1,6 +1,9 @@
 #include "mpt/ui/model/launcher_flow.h"
 
+#include <algorithm>
 #include <system_error>
+
+#include "mpt/ui/model/path_text.h"
 
 namespace mpt::ui {
 
@@ -14,8 +17,6 @@ fs::path normal_absolute(const fs::path& path) {
   if (ec) abs = path;
   return abs.lexically_normal();
 }
-
-std::string utf8(const std::u8string& s) { return std::string(s.begin(), s.end()); }
 
 bool in_party(PartyPhase phase) {
   return phase == PartyPhase::board || phase == PartyPhase::minigame || phase == PartyPhase::results;
@@ -44,7 +45,11 @@ std::string replay_display_path(const fs::path& replay, const fs::path& user_dir
   if (replay.empty()) return {};
   const fs::path rel = normal_absolute(replay).lexically_relative(normal_absolute(user_dir));
   const bool inside = !user_dir.empty() && !rel.empty() && *rel.begin() != ".." && !rel.is_absolute() && rel != ".";
-  return utf8(inside ? rel.generic_u8string() : replay.filename().generic_u8string());
+  std::string text = to_utf8(inside ? rel : replay.filename());
+#ifdef _WIN32
+  std::replace(text.begin(), text.end(), '\\', '/');
+#endif
+  return text;
 }
 
 SessionEnd describe_session_end(const SessionView& s, const fs::path& user_dir) {
@@ -91,6 +96,17 @@ bool LauncherFlow::back() {
 void LauncherFlow::to_library() {
   screen_ = Screen::library;
   stack_.clear();
+}
+
+void LauncherFlow::back_to(Screen screen) {
+  while (screen_ != screen) {
+    if (stack_.empty()) {
+      to_library();
+      return;
+    }
+    screen_ = stack_.back();
+    stack_.pop_back();
+  }
 }
 
 void LauncherFlow::begin_start(std::uint64_t start_failures_now) {

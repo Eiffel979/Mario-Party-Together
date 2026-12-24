@@ -10,13 +10,6 @@
 namespace mpt::ui {
 namespace fs = std::filesystem;
 
-std::string to_utf8(const fs::path& path) {
-  const std::u8string s = path.u8string();
-  return std::string(s.begin(), s.end());
-}
-
-fs::path from_utf8(const std::string& text) { return fs::path(std::u8string(text.begin(), text.end())); }
-
 namespace {
 
 std::string lower(std::string s) {
@@ -78,7 +71,9 @@ void FileBrowser::open(const fs::path& folder) {
     if (ec) break;
     const fs::directory_entry& entry = *it;
     std::error_code type_ec;
-    const std::string name = to_utf8(entry.path().filename());
+    const std::optional<std::string> text = path_text(entry.path().filename());
+    if (!text) continue;  // not Unicode: neither asset-import nor the library list can hold such a path
+    const std::string& name = *text;
     if (name.empty() || name.front() == '.') continue;  // hidden on Unix; never a dump folder we need
     if (entry.is_directory(type_ec)) {
       folders.push_back(FileEntry{FileEntry::Kind::folder, name, entry.path()});
