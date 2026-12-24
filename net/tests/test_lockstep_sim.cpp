@@ -182,8 +182,9 @@ struct Party {
     }
     REQUIRE(host_side);
     if (!host_driver->rejoin(static_cast<PeerId>(i + 1), *host_side, kind)) return false;
-    // The delay in force now, as rejoin() asks of the app (A6).
-    auto d = makePeerDriver(i, *p, conn, host_driver->core().schedule().current());
+    // Built with the session's first delay, all the app knew: RejoinAccepted brings the schedule
+    // in force (A6, item 17).
+    auto d = makePeerDriver(i, *p, conn, input_delay);
     d->enableRecovery(PeerRecovery{identity, &compressor, kind, true, resim_per_tick});
     peer_drivers[i] = std::move(d);
     peers[i] = std::move(p);
@@ -1035,7 +1036,8 @@ void sendObject(Endpoint& from, ConnectionId to, const OutgoingTransfer& t) {
 // A rejoining peer whose "host" is the test: the host's endpoint takes the connection, but the
 // HostDriver is never told, so only what the test sends reaches the peer.
 struct HostileRejoin {
-  HostileRejoin(Party& p, JoinKind kind) : party(p) {
+  // `accept`: the scripted host first answers with RejoinAccepted, as HostDriver::rejoin() does.
+  HostileRejoin(Party& p, JoinKind kind, bool accept = true) : party(p) {
     proc = std::make_unique<Process>(party.net);
     conn = proc->endpoint.connect(party.host->socket.address(), party.host_public, party.net.now());
     std::optional<ConnectionId> side;
@@ -1050,6 +1052,10 @@ struct HostileRejoin {
     host_side = *side;
     driver = party.makePeerDriver(0, *proc, conn);
     driver->enableRecovery(PeerRecovery{party.identity, &party.compressor, kind, true, 600});
+    if (accept) {
+      REQUIRE(party.host->endpoint.sendReliable(host_side, type(RecoveryMsg::rejoin_accepted),
+                                                encodeRejoinAccepted(RejoinAccepted{party.input_delay, 0, 0}), true));
+    }
   }
   void ticks(int n) {
     for (int t = 0; t < n; ++t) {
@@ -1380,4 +1386,67 @@ TEST_CASE("net_sim_fake lan (#167 A7): after a load, a Resume for another frame 
       CHECK(peer.endReason() == EndReason::malformed);
     }
   }
+}
+
+TEST_CASE("net_sim_fake lan (#168): RejoinAccepted comes once, to a rejoiner, before its transfers") {
+  PartyOptions opts;
+  opts.recovery = true;
+  SUBCASE("a transfer before it is malformed") {
+    Party party(93, "lan", 2, opts);
+    party.runFrames(100);
+    HostileRejoin r(party, JoinKind::public_room, false);
+    sendObject(party.host->endpoint, r.host_side,
+               makeTransfer(1, TransferKind::input_log, TransferPurpose::rejoin, 130, party.identity,
+                            encodeInputLog(blankFrames(130)), party.compressor));
+    r.ticks(30);
+    CHECK(r.driver->endReason() == EndReason::malformed);
+    CHECK_FALSE(r.driver->rejoinAccepted());
+  }
+  SUBCASE("a second one is malformed") {
+    Party party(93, "lan", 2, opts);
+    party.runFrames(100);
+    HostileRejoin r(party, JoinKind::public_room);
+    r.ticks(10);
+    REQUIRE(r.driver->rejoinAccepted());
+    REQUIRE(r.driver->state() != SessionState::ended);
+    REQUIRE(party.host->endpoint.sendReliable(r.host_side, type(RecoveryMsg::rejoin_accepted),
+                                              encodeRejoinAccepted(RejoinAccepted{party.input_delay, 0, 0}), true));
+    r.ticks(30);
+    CHECK(r.driver->endReason() == EndReason::malformed);
+  }
+  SUBCASE("one to a peer that is not rejoining is malformed") {
+    Party party(93, "lan", 2, opts);
+    party.runFrames(100);
+    REQUIRE(party.host->endpoint.sendReliable(party.host_conns.at(1), type(RecoveryMsg::rejoin_accepted),
+                                              encodeRejoinAccepted(RejoinAccepted{party.input_delay, 0, 0}), true));
+    REQUIRE(runUntil(party, 60, [&] { return party.peer_drivers[0]->state() == SessionState::ended; }));
+    CHECK(party.peer_drivers[0]->endReason() == EndReason::malformed);
+  }
+  SUBCASE("it sets the rejoiner's schedule, pending change included") {
+    Party party(93, "lan", 2, opts);
+    party.runFrames(100);
+    HostileRejoin r(party, JoinKind::public_room, false);
+    REQUIRE(party.host->endpoint.sendReliable(r.host_side, type(RecoveryMsg::rejoin_accepted),
+                                              encodeRejoinAccepted(RejoinAccepted{7, 11, 500}), true));
+    r.ticks(10);
+    REQUIRE(r.driver->rejoinAccepted());
+    CHECK(r.driver->core().schedule().delayFor(499) == 7);
+    CHECK(r.driver->core().schedule().delayFor(500) == 11);
+  }
+}
+
+TEST_CASE("RejoinAccepted round-trips and rejects anything else") {
+  const RejoinAccepted a{4, 9, 1234};
+  CHECK(decodeRejoinAccepted(encodeRejoinAccepted(a)) == a);
+  CHECK(decodeRejoinAccepted(encodeRejoinAccepted(RejoinAccepted{15, 0, 0})) == RejoinAccepted{15, 0, 0});
+  CHECK_FALSE(decodeRejoinAccepted(encodeRejoinAccepted(RejoinAccepted{1, 0, 0})));     // delay below 2
+  CHECK_FALSE(decodeRejoinAccepted(encodeRejoinAccepted(RejoinAccepted{16, 0, 0})));    // above 15
+  CHECK_FALSE(decodeRejoinAccepted(encodeRejoinAccepted(RejoinAccepted{4, 16, 9})));    // pending above 15
+  CHECK_FALSE(decodeRejoinAccepted(encodeRejoinAccepted(RejoinAccepted{4, 0, 9})));     // no change, a frame
+  CHECK_FALSE(decodeRejoinAccepted(encodeRejoinAccepted(RejoinAccepted{4, 9, 0})));     // a change, no frame
+  auto body = encodeRejoinAccepted(a);
+  CHECK(body.size() == 10);
+  body.push_back(std::byte{0});
+  CHECK_FALSE(decodeRejoinAccepted(body));
+  CHECK_FALSE(decodeRejoinAccepted(std::span(body).first(9)));
 }

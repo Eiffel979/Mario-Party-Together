@@ -61,6 +61,8 @@ class DelaySchedule {
   void retire(std::uint64_t next);
   // A change whose effective_frame is after `next` is still to come.
   bool pending() const { return !changes_.empty(); }
+  // The changes still to come (effective_frame, new delay), ascending.
+  const std::vector<std::pair<std::uint64_t, std::uint8_t>>& changes() const { return changes_; }
 
  private:
   std::uint8_t base_;
@@ -159,6 +161,9 @@ class PeerCore {
   // it is not after a change still pending (out of order).
   bool onSetInputDelay(const SetInputDelay& change);
   const DelaySchedule& schedule() const { return schedule_; }
+  // A rejoining peer, before it has stepped anything: the host's schedule replaces the one this
+  // core was built with (RejoinAccepted). False if `pending` is out of order.
+  bool adoptSchedule(std::uint8_t delay, std::optional<SetInputDelay> pending);
   std::uint8_t seatMask() const { return mask_; }
 
  private:

@@ -595,6 +595,11 @@ void fuzzTransfer(std::span<const std::byte> in) {
     require(again.size() == in.size() && std::equal(again.begin(), again.end(), in.begin()));
   }
   (void)ls::decodeResume(in);
+  if (const auto a = ls::decodeRejoinAccepted(in)) {
+    require(ls::validInputDelay(a->input_delay) && (a->new_delay == 0) == (a->effective_frame == 0));
+    const auto again = ls::encodeRejoinAccepted(*a);
+    require(again.size() == in.size() && std::equal(again.begin(), again.end(), in.begin()));
+  }
 
   static ls::ZstdCompressor zstd;
   // The declared sizes a receiver might hold: none, the input's own, a small and a 1 MiB buffer.

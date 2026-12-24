@@ -135,22 +135,39 @@ bool HostDriver::rejoin(PeerId peer, ConnectionId connection, JoinKind kind) {
   if (endpoint_.connection(connection) == nullptr) return false;
   beginSync();
   const std::uint64_t frame = *sync_frame_;
+  std::vector<OutgoingTransfer> objects;
   if (kind == JoinKind::private_room) {
     const auto state = stepper_.saveState();
     if (!state) return false;
-    sendTransfer(peer, makeTransfer(next_transfer_id_++, TransferKind::state, TransferPurpose::rejoin, state->frame,
-                                    recovery_->identity, state->data, *recovery_->compressor,
-                                    static_cast<std::uint8_t>(state->title), state->format_version));
+    objects.push_back(makeTransfer(next_transfer_id_++, TransferKind::state, TransferPurpose::rejoin, state->frame,
+                                   recovery_->identity, state->data, *recovery_->compressor,
+                                   static_cast<std::uint8_t>(state->title), state->format_version));
   } else {
     // Rule 9: re-simulation from frame 0 with the confirmed inputs and the checkpoint trail.
     const auto& log = core_.confirmed();
     const auto log_raw = encodeInputLog(std::span(log).first(static_cast<std::size_t>(frame)));
     if (log_raw.size() > kInputLogRawCap) return false;
-    sendTransfer(peer, makeTransfer(next_transfer_id_++, TransferKind::input_log, TransferPurpose::rejoin, frame,
-                                    recovery_->identity, log_raw, *recovery_->compressor));
-    sendTransfer(peer, makeTransfer(next_transfer_id_++, TransferKind::trail, TransferPurpose::rejoin, frame,
-                                    recovery_->identity, encodeTrail(trail_, party_digests_, frame), *recovery_->compressor));
+    objects.push_back(makeTransfer(next_transfer_id_++, TransferKind::input_log, TransferPurpose::rejoin, frame,
+                                   recovery_->identity, log_raw, *recovery_->compressor));
+    objects.push_back(makeTransfer(next_transfer_id_++, TransferKind::trail, TransferPurpose::rejoin, frame,
+                                   recovery_->identity, encodeTrail(trail_, party_digests_, frame), *recovery_->compressor));
   }
+  // Item 17: the schedule from the pause frame on, ahead of the transfers (pumpTransfers sends
+  // them later, on the same reliable stream). The host holds one pending change at most (qa A1).
+  const DelaySchedule& schedule = core_.schedule();
+  RejoinAccepted accepted;
+  accepted.input_delay = schedule.delayFor(frame);
+  for (const auto& [effective, delay] : schedule.changes()) {
+    if (effective > frame) {
+      accepted.new_delay = delay;
+      accepted.effective_frame = effective;
+      break;
+    }
+  }
+  if (!endpoint_.sendReliable(connection, type(RecoveryMsg::rejoin_accepted), encodeRejoinAccepted(accepted), true)) {
+    return false;
+  }
+  for (OutgoingTransfer& t : objects) sendTransfer(peer, std::move(t));
   recovery_->join_kinds[peer] = kind;
   peers_[peer] = connection;
   pause_undelivered_.erase(peer);  // a new connection: no Pause went out on it
@@ -668,9 +685,26 @@ void PeerDriver::handle(const EndpointEvent& e) {
     end(EndReason::malformed);
   };
   switch (static_cast<RecoveryMsg>(m.type)) {
+    case RecoveryMsg::rejoin_accepted: {
+      // Once, to a rejoiner, before any of its transfers (item 17).
+      const auto a = decodeRejoinAccepted(m.body);
+      if (!a || !recovery_ || !recovery_->rejoining || rejoin_accepted_ || incoming_ || resim_log_ || resim_trail_ ||
+          awaiting_resume_) {
+        return malformed();
+      }
+      std::optional<SetInputDelay> pending;
+      if (a->new_delay != 0) pending = SetInputDelay{a->new_delay, a->effective_frame};
+      if (!core_.adoptSchedule(a->input_delay, pending)) return malformed();
+      rejoin_accepted_ = true;
+      return;
+    }
     case RecoveryMsg::transfer_begin: {
       const auto h = decodeTransferBegin(m.body);
       if (!h || incoming_) return malformed();  // one object at a time
+      // A rejoiner takes its objects only after RejoinAccepted (item 17).
+      if (recovery_ && recovery_->rejoining && !rejoin_accepted_) {
+        return malformed();
+      }
       return onTransferBegin(*h);
     }
     case RecoveryMsg::transfer_chunk: {

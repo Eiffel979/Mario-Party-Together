@@ -3,6 +3,7 @@
 #include <algorithm>
 
 #include "mpt/net/crypto/noise.h"
+#include "mpt/net/lockstep/core.h"
 #include "mpt/net/lockstep/messages.h"
 #include "mpt/net/wire/byte_io.h"
 
@@ -80,6 +81,29 @@ std::optional<TransferChunk> decodeTransferChunk(std::span<const std::byte> body
   c.bytes = r.rest();
   if (!r.ok() || c.transfer_id == 0) return std::nullopt;
   return c;
+}
+
+std::vector<std::byte> encodeRejoinAccepted(const RejoinAccepted& a) {
+  std::vector<std::byte> out;
+  ByteWriter w(out, 10);
+  w.u8(a.input_delay);
+  w.u8(a.new_delay);
+  w.u64(a.effective_frame);
+  return out;
+}
+
+std::optional<RejoinAccepted> decodeRejoinAccepted(std::span<const std::byte> body) {
+  if (body.size() != 10) return std::nullopt;
+  ByteReader r(body);
+  RejoinAccepted a;
+  a.input_delay = r.u8();
+  a.new_delay = r.u8();
+  a.effective_frame = r.u64();
+  if (!validInputDelay(a.input_delay)) return std::nullopt;
+  if (a.new_delay == 0 ? a.effective_frame != 0 : (!validInputDelay(a.new_delay) || a.effective_frame == 0)) {
+    return std::nullopt;
+  }
+  return a;
 }
 
 std::vector<std::byte> encodeResume(std::uint64_t frame) {

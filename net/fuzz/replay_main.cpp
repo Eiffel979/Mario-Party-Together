@@ -169,6 +169,8 @@ std::vector<Bytes> seeds() {
   begin.compressed_size = frame.size();
   out.push_back(toU8(ls::encodeTransferBegin(begin)));
   out.push_back(toU8(ls::encodeTransferChunk(5, 0, frame)));
+  out.push_back(toU8(ls::encodeRejoinAccepted(ls::RejoinAccepted{4, 9, 1234})));  // item 17
+  out.push_back(toU8(ls::encodeRejoinAccepted(ls::RejoinAccepted{15, 0, 0})));
   // The lobby's save media (P2-34 item 7): kind save_media for lobby_start, frame 0, no build.
   ls::TransferBegin media = begin;
   media.kind = ls::TransferKind::save_media;

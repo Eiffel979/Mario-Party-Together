@@ -149,9 +149,9 @@ class HostDriver {
   // frame is within the transfer frame cap.
   //
   // It trusts its caller: nothing here checks that the connection belongs to the player who held
-  // `peer`'s seats. Identifying a returning player is the app's (#168).
-  // The app must start the rejoiner's PeerDriver with core().schedule().current() as its input
-  // delay, the delay in force now, not the one the session started with.
+  // `peer`'s seats (lobby::SessionGate does, with the RejoinKey: ADR 0015 P2-34 item 17).
+  // On true it has sent RejoinAccepted on `connection`, ahead of every transfer: the delay in
+  // force at the pause frame and any change still pending. On false it sent nothing.
   bool rejoin(PeerId peer, ConnectionId connection, JoinKind kind);
   std::uint32_t recoveries() const { return recoveries_; }
   // The frame of the last Resume.
@@ -264,10 +264,14 @@ class PeerDriver {
   // §3.6: leave cleanly. Sends Leave and goes to ended(left); later ticks close the connection
   // once Leave is acknowledged (or the host closes it first).
   void leave();
-  // ADR 0014. With `rejoining`, the driver starts paused and waits for the host's transfers.
+  // ADR 0014. With `rejoining`, the driver starts paused and waits for RejoinAccepted, then the
+  // host's transfers. RejoinAccepted's schedule replaces the input delay the driver was built
+  // with, so a rejoiner may be built with any valid delay (the session's first, say).
   void enableRecovery(const PeerRecovery& recovery);
   // The frame this peer loaded or re-simulated to and now waits to resume from.
   std::optional<std::uint64_t> awaitingResume() const { return awaiting_resume_; }
+  // A rejoiner: the host's RejoinAccepted arrived (the claim was taken).
+  bool rejoinAccepted() const { return rejoin_accepted_; }
 
   SessionState state() const { return state_; }
   PauseCause pauseCause() const { return pause_cause_; }
@@ -334,6 +338,7 @@ class PeerDriver {
   std::optional<std::map<std::uint64_t, TrailEntry>> resim_trail_;
   std::uint64_t resim_frame_ = 0;  // the frame both objects are for
   std::optional<std::uint64_t> awaiting_resume_;
+  bool rejoin_accepted_ = false;
 };
 
 }  // namespace mpt::net::lockstep

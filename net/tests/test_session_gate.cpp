@@ -40,7 +40,7 @@ ls::Pads padsAt(std::uint64_t t) {
 }
 
 struct Proc {
-  explicit Proc(NetworkSim& net) : socket(net, net.addEndpoint()), endpoint(socket) {}
+  explicit Proc(NetworkSim& net) : ep(net.addEndpoint()), socket(net, ep), endpoint(socket) {}
   void boot(std::uint64_t seed) {
     VerifiedDump dump;
     dump.title = TitleId::mp4;
@@ -48,6 +48,7 @@ struct Proc {
     config.seed = seed;
     REQUIRE(runtime.boot(dump, config).ok());
   }
+  EndpointId ep;
   SimSocket socket;
   Endpoint endpoint;
   test::FakeRuntime runtime;
@@ -100,6 +101,7 @@ struct Raw {
       if (const auto* c = std::get_if<EvClosed>(&e)) closed = c->reason;
       if (auto* m = std::get_if<EvMessage>(&e)) {
         if (m->message.type == static_cast<std::uint16_t>(lb::MsgType::refuse)) refused = lb::decodeRefuse(m->message.body);
+        if (m->message.type == static_cast<std::uint16_t>(ls::RecoveryMsg::rejoin_accepted)) accepted = true;
       }
     }
   }
@@ -114,6 +116,7 @@ struct Raw {
   bool polled = true;  // false: it reads and acknowledges nothing
   std::optional<CloseReason> closed;
   std::optional<lb::Refuse> refused;
+  bool accepted = false;  // a RejoinAccepted arrived
 };
 
 // A host and two peers through the lobby to Go, then lockstep with recovery on and the gate.
@@ -331,27 +334,29 @@ TEST_CASE("after Go at most 16 refused connections wait to close, and the record
   CHECK(s.hd->state() == ls::SessionState::running);
 }
 
-TEST_CASE("a returning player with its seat's RejoinKey is passed to rejoin, and play resumes") {
-  GateRoom s;
-  s.go();
-  s.ticks(300);
-  // Peer 1 leaves; its seat is lost and the session pauses.
+// Peer 1 comes back as a new process that knows only what the lobby gave it at Go: its seat's
+// key and the session's first input delay. Everything else comes over the wire.
+void comeBack(GateRoom& s, std::uint64_t pause_frame) {
+  const lb::StartedSession& known = *s.pls[0]->started();
   const auto id1 = static_cast<ls::PeerId>(*s.pls[0]->self());
-  s.pds[0]->leave();
-  REQUIRE(s.until(120, [&] { return s.hd->state() == ls::SessionState::paused; }));
-  const std::uint64_t pause_frame = s.hd->core().nextFrame();
-  s.ticks(30);
-  // It comes back as a new process: Hello with its seat's key, then a rejoining driver.
   const lb::HelloRejoin claim = s.claim(0);
   Raw& back = s.raw();
   REQUIRE(s.until(120, [&] { return back.connected; }));
   back.hello(1, claim);
   back.polled = false;  // from here its driver reads the connection
   back.proc.boot(0xFEED);
-  auto d = std::make_unique<ls::PeerDriver>(back.proc.endpoint, back.conn, s.seats, id1, s.hd->core().schedule().current(),
+  auto d = std::make_unique<ls::PeerDriver>(back.proc.endpoint, back.conn, known.seats, id1, known.input_delay,
                                             back.proc.stepper, padsAt);
   d->enableRecovery(ls::PeerRecovery{s.identity, &s.compressor, ls::JoinKind::private_room, true, 600});
   s.pds[0] = std::move(d);
+  // While the host is still paused: the rejoiner's schedule is the host's from the pause frame on.
+  // (A wrong one would not split the hashes, the host's confirmed inputs rule, but it would give
+  // the player another input delay than the room's.)
+  REQUIRE(s.until(600, [&] { return s.pds[0]->rejoinAccepted(); }));
+  REQUIRE(s.hd->state() == ls::SessionState::paused);
+  for (std::uint64_t f = pause_frame; f < pause_frame + 200; ++f) {
+    CHECK(s.pds[0]->core().schedule().delayFor(f) == s.hd->core().schedule().delayFor(f));
+  }
   REQUIRE(s.until(600, [&] { return s.hd->lastResume().has_value(); }));
   CHECK(*s.hd->lastResume() == pause_frame);
   REQUIRE(s.gate->rejoined().size() == 1);
@@ -360,12 +365,52 @@ TEST_CASE("a returning player with its seat's RejoinKey is passed to rejoin, and
   CHECK(s.hd->state() == ls::SessionState::running);
   for (const auto& p : s.pds) {
     CHECK(p->state() == ls::SessionState::running);
+    CHECK(p->core().schedule().current() == s.hd->core().schedule().current());
     const auto& t = p->trail();
     const std::size_t n = std::min(t.size(), s.hd->trail().size());
     REQUIRE(n > pause_frame + 300);
     CHECK(std::equal(t.begin() + static_cast<std::ptrdiff_t>(pause_frame), t.begin() + static_cast<std::ptrdiff_t>(n),
                      s.hd->trail().begin() + static_cast<std::ptrdiff_t>(pause_frame)));
   }
+}
+
+TEST_CASE("a returning player with its seat's RejoinKey is passed to rejoin, and play resumes") {
+  GateRoom s;
+  s.go();
+  s.ticks(300);
+  // Peer 1 leaves; its seat is lost and the session pauses.
+  s.pds[0]->leave();
+  REQUIRE(s.until(120, [&] { return s.hd->state() == ls::SessionState::paused; }));
+  const std::uint64_t pause_frame = s.hd->core().nextFrame();
+  s.ticks(30);
+  comeBack(s, pause_frame);
+}
+
+TEST_CASE("a returning player learns the input delay it missed from RejoinAccepted (#168)") {
+  GateRoom s;
+  s.go();
+  s.ticks(300);
+  const std::uint8_t first = s.pls[0]->started()->input_delay;
+  const auto next = static_cast<std::uint8_t>(first == 9 ? 12 : 9);
+  SUBCASE("the change is in force at the pause, and the app lost it with its process") {
+    REQUIRE(s.hd->changeInputDelay(next));
+    REQUIRE(s.until(300, [&] { return !s.hd->core().schedule().pending(); }));
+    s.ticks(60);
+    REQUIRE(s.pds[0]->core().schedule().current() == next);
+  }
+  SUBCASE("the change is still pending at the pause, and the player never got it") {
+    // Peer 1 hears nothing from the host from here: the change reaches only peer 2.
+    s.net.addLinkOutage(s.host.ep, s.peers[0]->ep, s.net.now(), s.net.now() + 60'000'000);
+    REQUIRE(s.hd->changeInputDelay(next));
+    REQUIRE(s.hd->core().schedule().pending());
+  }
+  s.pds[0]->leave();
+  REQUIRE(s.until(120, [&] { return s.hd->state() == ls::SessionState::paused; }));
+  const std::uint64_t pause_frame = s.hd->core().nextFrame();
+  s.ticks(30);
+  CHECK(s.hd->core().schedule().current() == next);
+  comeBack(s, pause_frame);
+  CHECK(s.pds[0]->core().schedule().delayFor(pause_frame + 200) == next);
 }
 
 TEST_CASE("a Hello with the key of a player who is still connected is refused with in_session") {
@@ -378,6 +423,7 @@ TEST_CASE("a Hello with the key of a player who is still connected is refused wi
   s.ticks(60);
   REQUIRE(twin.refused);
   CHECK(twin.refused->reason == lb::RefuseReason::in_session);
+  CHECK_FALSE(twin.accepted);  // rejoin() refused it: nothing was sent
   CHECK(s.gate->rejoined().empty());
   CHECK(s.hd->state() == ls::SessionState::running);
 }
@@ -429,6 +475,7 @@ TEST_CASE("a returning Hello without the lost seat's key is refused with in_sess
     r.hello(1, lb::HelloRejoin{static_cast<lb::PeerId>(own.peer + 50), own.key});
     REQUIRE(s.until(120, [&] { return r.refused.has_value(); }));
     CHECK(r.refused->reason == lb::RefuseReason::in_session);
+    CHECK_FALSE(r.accepted);
   }
   CHECK(s.gate->rejoined().empty());
   CHECK(s.hd->state() == ls::SessionState::paused);

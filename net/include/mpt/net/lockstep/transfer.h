@@ -7,6 +7,9 @@
 //   0x0302 TransferChunk  host -> peer  {transfer_id u32, offset u64, bytes 1..kChunkSize}
 //   0x0303 Synced         peer -> host  {frame u64, hash u64}: loaded or re-simulated to `frame`
 //   0x0304 Resume         host -> peer  {frame u64}: running again from `frame`
+//   0x0305 RejoinAccepted host -> peer  {input_delay u8, new_delay u8, effective_frame u64}: the
+//                                       host took this connection's rejoin; the delay schedule
+//                                       from the pause frame on (ADR 0015 P2-34 item 17)
 //
 // A bulk object is a raw state (private peers only), or for a public rejoin the confirmed input
 // log and the host's checkpoint trail. Each is compressed (zstd level 3 in the shell; an identity
@@ -38,6 +41,7 @@ enum class RecoveryMsg : std::uint16_t {
   transfer_chunk = 0x0302,
   synced = 0x0303,
   resume = 0x0304,
+  rejoin_accepted = 0x0305,
 };
 
 // ADR 0014 rule 6: how a peer joined this session.
@@ -110,6 +114,19 @@ std::optional<TransferChunk> decodeTransferChunk(std::span<const std::byte> body
 // Synced reuses the FrameHash layout; Resume is a bare frame.
 std::vector<std::byte> encodeResume(std::uint64_t frame);
 std::optional<std::uint64_t> decodeResume(std::span<const std::byte> body);
+
+// The host's answer to an accepted rejoin, before the first TransferBegin on that connection: the
+// input delay in force at the pause frame and the change still pending after it, if any (the host
+// holds one at most, qa A1). new_delay 0 means none, and then effective_frame is 0.
+struct RejoinAccepted {
+  std::uint8_t input_delay = 0;
+  std::uint8_t new_delay = 0;
+  std::uint64_t effective_frame = 0;
+  friend bool operator==(const RejoinAccepted&, const RejoinAccepted&) = default;
+};
+std::vector<std::byte> encodeRejoinAccepted(const RejoinAccepted& a);
+// Nullopt unless 10 bytes, both delays 2-15 (or new_delay 0 with effective_frame 0).
+std::optional<RejoinAccepted> decodeRejoinAccepted(std::span<const std::byte> body);
 
 // The compression behind every transfer. decompress() fills exactly raw_size bytes and fails
 // (nullopt) if the data declares another size, would overflow it, or is corrupt (rule 10).

@@ -161,6 +161,7 @@ struct World {
       for (auto& p : peers) p.proc->endpoint.poll(net.now());
     }
     if (host_conns.size() < n) return;  // never on the profiles used; such a seed checks nothing
+    start_delay = delay;
     host_driver = std::make_unique<HostDriver>(host->endpoint, seats, host_conns, delay, host->stepper,
                                                [](std::uint64_t t) { return padsFor(t, 0, 0); });
     identity.build_id.fill(9);
@@ -196,6 +197,7 @@ struct World {
   std::size_t pad;
   std::unique_ptr<Proc> host;
   std::unique_ptr<HostDriver> host_driver;
+  std::uint8_t start_delay = 0;  // the session's first input delay
   std::vector<Peer> peers;
   std::vector<Peer> gone;  // replaced by a rejoin; kept alive, their drivers are not ticked
   SeatTable seats;
@@ -325,8 +327,8 @@ std::optional<std::string> runSeed(std::uint64_t seed, std::string& profile_out)
         if (c.remote != it->peer.proc->socket.address()) continue;
         const std::size_t i = it->i;
         if (w.host_driver->rejoin(static_cast<PeerId>(i + 1), c.id, it->kind)) {
-          // The delay in force now, as rejoin() asks of the app.
-          it->peer.driver = w.makeDriver(i, *it->peer.proc, it->peer.conn, w.host_driver->core().schedule().current());
+          // Built with the session's first delay: RejoinAccepted brings the schedule in force.
+          it->peer.driver = w.makeDriver(i, *it->peer.proc, it->peer.conn, w.start_delay);
           it->peer.driver->enableRecovery(PeerRecovery{w.identity, &w.compressor, it->kind, true, 600});
           it->peer.rejoined = true;
           w.gone.push_back(std::move(w.peers[i]));
