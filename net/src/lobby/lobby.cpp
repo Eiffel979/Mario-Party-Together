@@ -60,9 +60,22 @@ HostLobby::HostLobby(Endpoint& endpoint, Config config) : endpoint_(endpoint), c
   offer_hash_ = hashOf(offer_);
 }
 
+HostLobby::~HostLobby() {
+  for (auto& [peer, key] : keys_) crypto::wipe(key.data(), key.size());
+}
+
 std::vector<PeerId> HostLobby::peers() const {
   std::vector<PeerId> out;
   for (const auto& [id, m] : members_) out.push_back(id);
+  return out;
+}
+
+std::vector<PeerId> HostLobby::notLoaded() const {
+  std::vector<PeerId> out;
+  if (phase_ != LobbyPhase::starting) return out;
+  for (const auto& [id, m] : members_) {
+    if (!m.loaded) out.push_back(id);
+  }
   return out;
 }
 
@@ -96,7 +109,13 @@ Sha256 HostLobby::mediaHash() const { return media_ ? hashOf(*media_) : Sha256{}
 
 void HostLobby::sendOffer(ConnectionId conn) { (void)send(conn, MsgType::ruleset_offer, offer_); }
 
+// Every change only marks the state (and a new offer) as due; flushLobby() sends each member at
+// most one of each per tick, so no caller, member or host, can queue them faster (item 18).
 void HostLobby::broadcastState() {
+  for (auto& [id, m] : members_) m.state_due = true;
+}
+
+std::vector<std::byte> HostLobby::stateBody() {
   LobbyState s;
   s.offer_hash = offer_hash_;
   s.save_media_mode = static_cast<std::uint8_t>(media_ ? SaveMediaMode::host_image : SaveMediaMode::blank);
@@ -112,11 +131,27 @@ void HostLobby::broadcastState() {
     }
     s.peers.push_back(p);
   }
-  const auto body = encodeLobbyState(s);
-  std::vector<ConnectionId> conns;
-  for (const auto& [id, m] : members_) conns.push_back(m.conn);
-  for (ConnectionId c : conns) (void)send(c, MsgType::lobby_state, body);
-  last_refresh_us_ = now_us_;
+  return encodeLobbyState(s);
+}
+
+void HostLobby::flushLobby() {
+  if (phase_ != LobbyPhase::lobby) return;
+  std::optional<std::vector<std::byte>> state;
+  for (auto& [id, m] : members_) {
+    if (m.offer_due) {
+      // The latest offer, once the link has room; the state that names its hash waits behind it.
+      Connection* c = endpoint_.connection(m.conn);
+      if (c != nullptr && c->link().queuedBytes() + offer_.size() > kOfferQueueBudget) continue;
+      m.offer_due = false;
+      sendOffer(m.conn);
+    }
+    if (m.state_due) {
+      m.state_due = false;
+      if (!state) state = stateBody();
+      (void)send(m.conn, MsgType::lobby_state, *state);
+      last_refresh_us_ = now_us_;
+    }
+  }
 }
 
 void HostLobby::clearReady(const std::set<PeerId>& peers) {
@@ -258,6 +293,7 @@ void HostLobby::tick(std::uint64_t now_us) {
   if (phase_ == LobbyPhase::lobby && !members_.empty() && now_us - last_refresh_us_ >= kLobbyRefreshUs) {
     broadcastState();
   }
+  flushLobby();
   pumpMedia();
   finishClosing(now_us);
   pump(now_us);  // send now, not a tick later
@@ -353,6 +389,7 @@ void HostLobby::onMemberMessage(PeerId peer, const DeliveredMessage& m) {
       if (!r) return protocolFault();
       if (phase_ != LobbyPhase::lobby) return;  // crossed StartSession: an honest race, ignored
       if (r->ruleset_hash != offer_hash_) return;  // for an older offer: does not count
+      if (members_.at(peer).ready == r->ready) return;  // nothing changes, nothing is sent
       members_.at(peer).ready = r->ready;
       return broadcastState();
     }
@@ -451,7 +488,7 @@ bool HostLobby::setRuleset(std::span<const std::byte> canonical) {
   offer_.assign(canonical.begin(), canonical.end());
   offer_hash_ = hashOf(offer_);
   clearAllReady();
-  for (const auto& [id, m] : members_) sendOffer(m.conn);
+  for (auto& [id, m] : members_) m.offer_due = true;  // at the next flush, then the state naming it
   broadcastState();
   return true;
 }
@@ -507,6 +544,8 @@ bool HostLobby::kick(PeerId peer, bool ban) {
 
 bool HostLobby::start() {
   if (phase_ != LobbyPhase::lobby || members_.empty()) return false;
+  // Not while a member still waits for the offer StartSession would name.
+  if (std::any_of(members_.begin(), members_.end(), [](const auto& kv) { return kv.second.offer_due; })) return false;
   if (!std::all_of(members_.begin(), members_.end(), [](const auto& kv) { return kv.second.ready; })) return false;
   if (!validSeats(seats_) || last_start_id_ == 0xFFFF) return false;
   StartSession s;
@@ -530,6 +569,7 @@ bool HostLobby::start() {
                                    *media_, *config_.compressor);
     if (media->data->size() > kSaveMediaCompressedCap) return false;  // never for zstd's bound
   }
+  flushLobby();  // the state that is due goes out before StartSession
   const auto body = encodeStartSession(s);
   start_ = s;
   phase_ = LobbyPhase::starting;
@@ -541,9 +581,24 @@ bool HostLobby::start() {
       if (next_transfer_id_ == 0) next_transfer_id_ = 1;  // 0 is not a transfer id
     }
   }
-  for (ConnectionId c : conns) (void)send(c, MsgType::start_session, body);
-  pumpMedia();  // after StartSession on each link
-  return true;
+  for (ConnectionId c : conns) {
+    // A peer whose StartSession cannot be queued is dropped, which cancels this attempt (A7).
+    if (phase_ != LobbyPhase::starting) break;
+    if (!endpoint_.sendReliable(c, type(MsgType::start_session), body, true)) fault(c, CloseReason::timeout);
+  }
+  if (phase_ == LobbyPhase::starting) pumpMedia();  // after StartSession on each link
+  return phase_ == LobbyPhase::starting && start_ && start_->start_id == s.start_id;
+}
+
+void HostLobby::markListed() {
+  if (config_.ever_listed) return;
+  config_.ever_listed = true;  // for good (R15-21)
+  if (!media_) return;
+  if (phase_ == LobbyPhase::starting) abortStart();
+  if (phase_ != LobbyPhase::lobby) return;
+  media_.reset();
+  clearAllReady();
+  broadcastState();
 }
 
 HostLobby::Handoff HostLobby::handOff() {
@@ -576,6 +631,19 @@ PeerLobby::PeerLobby(Endpoint& endpoint, ConnectionId host, Hello hello, PeerLim
       limits_(limits),
       compressor_(compressor) {}
 
+namespace {
+void wipeKey(std::optional<RejoinKey>& key) {
+  if (key) crypto::wipe(key->data(), key->size());
+  key.reset();
+}
+}  // namespace
+
+PeerLobby::~PeerLobby() {
+  wipeKey(rejoin_key_);
+  if (hello_.rejoin) crypto::wipe(hello_.rejoin->key.data(), hello_.rejoin->key.size());
+  if (started_) wipeKey(started_->rejoin_key);
+}
+
 bool PeerLobby::send(MsgType t, const std::vector<std::byte>& body) {
   if (endpoint_.sendReliable(host_, type(t), body, true)) return true;
   endpoint_.close(host_, CloseReason::timeout);
@@ -600,6 +668,7 @@ void PeerLobby::tick(std::uint64_t now_us) {
     hello_sent_ = true;
     auto body = encodeHello(hello_);
     if (hello_.room_password) wipeString(*hello_.room_password);
+    if (hello_.rejoin) crypto::wipe(hello_.rejoin->key.data(), hello_.rejoin->key.size());
     (void)send(MsgType::hello, body);
     crypto::wipe(body.data(), body.size());
     pump(now_us);
@@ -625,7 +694,17 @@ void PeerLobby::handle(const EndpointEvent& e) {
     return;
   }
   if (const auto* m = std::get_if<EvMessage>(&e)) {
-    if (m->id == host_) onMessage(m->message);
+    if (m->id != host_) return;
+    // B1: once every peer is Ready the host's driver runs, and its unreliable ConfirmedInputs can
+    // overtake a Go that was lost and is being resent. Kept for the driver, in order; a host that
+    // sends more than the bound before Go is broken (item 13).
+    if (phase_ == LobbyPhase::starting && ready_sent_ && !m->message.reliable &&
+        m->message.type == static_cast<std::uint16_t>(lockstep::MsgType::confirmed_inputs)) {
+      if (leftover_.size() >= HostLobby::kMaxLeftover) return malformed();
+      leftover_.push_back(e);
+      return;
+    }
+    onMessage(m->message);
     return;
   }
   if (const auto* c = std::get_if<EvClosed>(&e)) {
@@ -722,8 +801,10 @@ void PeerLobby::onMessage(const DeliveredMessage& m) {
       start_.reset();
       media_.reset();
       media_in_.reset();
-      rejoin_key_.reset();
+      wipeKey(rejoin_key_);
       media_wanted_ = false;
+      ready_sent_ = false;
+      leftover_.clear();  // early lockstep messages of the cancelled attempt
       phase_ = LobbyPhase::lobby;
       return;
     }
@@ -748,7 +829,8 @@ void PeerLobby::onMessage(const DeliveredMessage& m) {
       s.input_delay = start_->input_delay;
       s.ruleset = offer_;
       s.save_media = media_;
-      s.rejoin_key = std::exchange(rejoin_key_, std::nullopt);
+      s.rejoin_key = rejoin_key_;
+      wipeKey(rejoin_key_);
       started_ = std::move(s);
       phase_ = LobbyPhase::started;
       return;
@@ -775,7 +857,7 @@ void PeerLobby::sendReady() {
   r.start_id = start_->start_id;
   r.ruleset_hash = offer_hash_.value_or(Sha256{});
   r.save_media_hash = media_ ? hashOf(*media_) : Sha256{};
-  (void)send(MsgType::ready, encodeReady(r));
+  if (send(MsgType::ready, encodeReady(r))) ready_sent_ = true;
 }
 
 void PeerLobby::onTransfer(const DeliveredMessage& m) {

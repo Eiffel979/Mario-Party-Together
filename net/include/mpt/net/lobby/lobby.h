@@ -76,6 +76,9 @@ class HostLobby {
   // After Go the lobby still polls when ticked (so Go and Close go out) and keeps what arrives for
   // the driver, up to this many events. The driver should take over at once.
   static constexpr std::size_t kMaxLeftover = 4096;
+  // An offer waits while the member's link already holds this much, so a host that changes the
+  // ruleset quickly cannot fill a slow member's queue; only the latest offer goes out (item 18).
+  static constexpr std::size_t kOfferQueueBudget = 256 * 1024;
 
   struct Config {
     HostIdentity identity;
@@ -89,6 +92,9 @@ class HostLobby {
   };
 
   HostLobby(Endpoint& endpoint, Config config);
+  ~HostLobby();  // wipes the RejoinKeys handOff() did not take
+  HostLobby(const HostLobby&) = delete;
+  HostLobby& operator=(const HostLobby&) = delete;
 
   void tick(std::uint64_t now_us);
 
@@ -101,14 +107,23 @@ class HostLobby {
   bool setSeat(std::size_t index, SeatWire kind);  // empty or cpu, for a seat no peer holds
   bool setInputDelay(std::uint8_t delay);           // 2-15
   bool kick(PeerId peer, bool ban);
-  bool start();  // every peer lobby-ready: sends StartSession with the next start id
+  // Every peer lobby-ready: sends StartSession with the next start id. False if it did not, or if
+  // the attempt was already cancelled inside the call (a peer's StartSession or media could not
+  // be queued, so that peer was dropped).
+  bool start();
   bool cancelStart();  // starting: sends StartCancelled, back to the lobby
   void close();  // the host leaves the lobby: the room closes
+  // The room was listed publicly: from now on blank media only (R15-21). A host_image is
+  // dropped (an attempt that sends it is cancelled). It cannot be undone.
+  void markListed();
 
   LobbyPhase phase() const { return phase_; }
   const std::vector<SeatEntry>& seats() const { return seats_; }
   std::vector<PeerId> peers() const;
   bool isReady(PeerId peer) const;
+  // While starting: the peers whose Ready has not arrived. `starting` has no time limit of its
+  // own; the host's user cancels or kicks (amendment item 14).
+  std::vector<PeerId> notLoaded() const;
   std::size_t awaitingHello() const { return awaiting_.size(); }
   std::size_t closingCount() const { return closing_.size(); }
   const Sha256& offerHash() const { return offer_hash_; }
@@ -144,6 +159,8 @@ class HostLobby {
     bool ready = false;
     std::optional<Ready> loaded;  // starting: its Ready
     std::optional<lockstep::OutgoingTransfer> media_out;  // starting: the image on its way
+    bool offer_due = false;  // the latest offer has not gone out to it yet
+    bool state_due = false;  // a LobbyState is due (after any due offer)
   };
   struct Ban {
     PeerTag tag{};
@@ -165,7 +182,9 @@ class HostLobby {
   void clearReady(const std::set<PeerId>& peers);
   void clearAllReady();
   void sendOffer(ConnectionId conn);
-  void broadcastState();
+  void broadcastState();  // marks the state as due
+  void flushLobby();      // sends each member its due offer, then its due state (lobby phase only)
+  std::vector<std::byte> stateBody();
   bool send(ConnectionId conn, MsgType t, const std::vector<std::byte>& body);
   std::uint8_t seatCount(PeerId peer) const;
   bool hasEmptySeat() const;
@@ -209,6 +228,9 @@ class PeerLobby {
   // refused (field save_media_mode). Not owned.
   PeerLobby(Endpoint& endpoint, ConnectionId host, Hello hello, PeerLimits limits,
             lockstep::ICompressor* compressor = nullptr);
+  ~PeerLobby();  // wipes the RejoinKey it holds
+  PeerLobby(const PeerLobby&) = delete;
+  PeerLobby& operator=(const PeerLobby&) = delete;
 
   void tick(std::uint64_t now_us);
 
@@ -264,6 +286,7 @@ class PeerLobby {
   StartId last_start_id_ = 0;  // the highest StartSession id seen
   bool media_wanted_ = false;
   std::optional<RejoinKey> rejoin_key_;  // this start's, from RejoinKey before Go
+  bool ready_sent_ = false;              // this attempt's Ready went out
   std::optional<std::vector<std::byte>> media_;
   std::optional<StartedSession> started_;
   std::vector<EndpointEvent> leftover_;

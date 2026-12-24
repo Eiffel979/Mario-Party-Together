@@ -98,8 +98,10 @@ std::optional<T> canonical(std::span<const std::byte> body, Decode decode, Encod
   ByteReader r(body);
   auto v = decode(r);
   if (!v || !r.atEnd()) return std::nullopt;
-  const auto again = encode(*v);
-  if (again.size() != body.size() || !std::equal(again.begin(), again.end(), body.begin())) return std::nullopt;
+  auto again = encode(*v);
+  const bool same = again.size() == body.size() && std::equal(again.begin(), again.end(), body.begin());
+  crypto::wipe(again.data(), again.size());  // a Hello's copy holds its password and RejoinKey
+  if (!same) return std::nullopt;
   return v;
 }
 
