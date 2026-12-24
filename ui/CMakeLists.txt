@@ -81,7 +81,7 @@ if(MPT_BUILD_TESTS)
     tests/test_text_entry.cpp
   )
   target_link_libraries(mpt_ui_model_tests PRIVATE mpt::ui_model doctest::doctest)
-  target_include_directories(mpt_ui_model_tests PRIVATE "${PROJECT_SOURCE_DIR}/tests/support")  # FakeRuntime
+  target_include_directories(mpt_ui_model_tests PRIVATE "${PROJECT_SOURCE_DIR}/tests")  # support/fake_runtime.h
   mpt_set_warnings(mpt_ui_model_tests)
   add_test(NAME ui_model COMMAND mpt_ui_model_tests)
 
