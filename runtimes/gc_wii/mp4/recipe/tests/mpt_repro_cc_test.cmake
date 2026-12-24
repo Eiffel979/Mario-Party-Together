@@ -4,7 +4,8 @@
 #
 # Checks the prefix maps for every root, the source passed relative to the deepest root holding it with
 # -working-directory there, relative output paths made absolute, a compiler's failure passed on, a
-# source in no root refused, and a dependency file with spaces turned back into absolute paths.
+# source in no root refused, SOURCE_DATE_EPOCH=0 in the compiler's environment, and a dependency file with
+# spaces turned back into absolute paths.
 # Needs no compiler: the "compiler" is this CMake running fake_cc.cmake, written below.
 cmake_minimum_required(VERSION 3.25)
 foreach(_v LAUNCHER WORK)
@@ -47,6 +48,7 @@ foreach(_i RANGE ${_last})
   endif()
 endforeach()
 file(WRITE "$ENV{FAKE_LOG}" "${_args}")
+file(WRITE "$ENV{FAKE_LOG}.epoch" "$ENV{SOURCE_DATE_EPOCH}")
 if(_mf)
   file(WRITE "${_mf}" "obj/a.obj: a.c inc\\ dir/x.h \\\n  C:/abs/y.h $ENV{FAKE_EXTRA}\n")
 endif()
@@ -85,9 +87,14 @@ function(launch source rc)
   set(_log "${_log}" PARENT_SCOPE)
 endfunction()
 
-# Mapping, deepest root, absolute outputs, the dependency file.
+# Mapping, deepest root, absolute outputs, the dependency file. The caller's own SOURCE_DATE_EPOCH must
+# not reach the compiler.
+set(ENV{SOURCE_DATE_EPOCH} 1234567890)
 launch("${_inner}/a.c" 0)
 check("_rc EQUAL 0" "a passing compile exits 0")
+file(READ "${WORK}/args.txt.epoch" _epoch)
+check("_epoch STREQUAL \"0\"" "the compiler runs with SOURCE_DATE_EPOCH=0")
+unset(ENV{SOURCE_DATE_EPOCH})
 list(FIND _log "/clang:-ffile-prefix-map=${_outer}=mpt" _m1)
 list(FIND _log "/clang:-ffile-prefix-map=${_inner}=pkg" _m2)
 list(FIND _log "/clang:-ffile-prefix-map=${_build}=build" _m3)
@@ -131,14 +138,16 @@ list(FIND _log "/clang:-ffile-prefix-map=${WORK}/long spelling=pkg" _long)
 check("_long GREATER_EQUAL 0" "a root's long spelling maps to the root's name")
 
 # Headers below a prefix root: only those whose content the build ID holds.
-set(_extra "${WORK}/vcpkg/include/SDL3/SDL_stdinc.h ${WORK}/vcpkg/include/xxhash.h")
+# FAKE_EXTRA goes into the dependency file as it is, so its paths are escaped as a compiler does.
+string(REPLACE " " "\\ " _work_esc "${WORK}")
+set(_extra "${_work_esc}/vcpkg/include/SDL3/SDL_stdinc.h ${_work_esc}/vcpkg/include/xxhash.h")
 launch("${_inner}/a.c" 0)
 check("_rc EQUAL 0" "listed vcpkg headers pass")
-set(_extra "${WORK}/vcpkg/include/absl/base/config.h")
+set(_extra "${_work_esc}/vcpkg/include/absl/base/config.h")
 launch("${_inner}/a.c" 0)
 string(FIND "${_err}" "absl/base/config.h" _named)
 check("NOT _rc EQUAL 0 AND _named GREATER_EQUAL 0" "a header of an unlisted vcpkg port fails the compile")
-set(_extra "${WORK}/vcpkg/share/SDL3/x.h")
+set(_extra "${_work_esc}/vcpkg/share/SDL3/x.h")
 launch("${_inner}/a.c" 0)
 check("NOT _rc EQUAL 0" "a prefix file outside include/ fails the compile")
 set(_extra "")
@@ -157,7 +166,8 @@ if(CMAKE_HOST_WIN32)
   file(MAKE_DIRECTORY "${_long_dir}")
   file(TO_NATIVE_PATH "${_long_dir}" _native)
   file(WRITE "${WORK}/short_name.cmd" "@echo %~s1\n")
-  execute_process(COMMAND cmd /c "${WORK}/short_name.cmd" "${_native}"
+  # Run by its bare name: cmd /c drops the quotes of a command that starts with a quoted path.
+  execute_process(COMMAND cmd /c ".\\short_name.cmd" "${_native}" WORKING_DIRECTORY "${WORK}"
                   OUTPUT_VARIABLE _short OUTPUT_STRIP_TRAILING_WHITESPACE)
   string(REPLACE "\\" "/" _short "${_short}")
   string(TOLOWER "${_short}" _short_low)

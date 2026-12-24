@@ -1,12 +1,19 @@
 # check_module_link.cmake: the game module's linker launcher on Windows (ADR 0009, P2-21 amendment
 # items 7 and 8). It runs the link with /verbose and checks every file lld-link reads, as lld-link
-# resolved it (whatever the command line's spelling: a /LIBPATH and a bare name, /DEFAULTLIB:,
-# /WHOLEARCHIVE:, a directive in an object, an .obj or .a, "..", an 8.3 short name). Each must be
+# resolved it (whatever the command line's spelling: a /LIBPATH and a bare name, /DEFAULTLIB:, a
+# directive in an object, an .obj or .a, "..", an 8.3 short name). Each must be
 #  - below an "allow" folder of RECORD: the build folder, the Dawn prefix (Dawn's pin is in the build
 #    ID) and, for a sanitizer build, the compiler's own folder, or
 #  - a "lib <path>=<sha256>" of RECORD, a toolchain library the build ID holds by content
 #    (mpt_mp4_toolchain_files), with the same content now.
 # So a vcpkg library, another CRT or a library changed since the configure fails the link.
+# lld-link does not list an archive that /WHOLEARCHIVE:<path> names, only its members, by file name
+# ("fmt.lib(os.cc.obj)"). So the paths of those options (command line, response files; lld-link refuses
+# them in a directive) are checked like the files read, and must be real paths, not a name lld-link
+# finds through /LIBPATH. A member of an archive that neither list names fails the link; so does
+# /WHOLEARCHIVE without a path, which hides every archive.
+# Files lld-link reads for an option are not listed either: /DEF, /ORDER, /MANIFESTINPUT and /NATVIS
+# files must be below an "allow" folder. A .res file is an input and is listed.
 #   cmake -DRECORD=<file> -DLOG=<file> -P check_module_link.cmake -- <lld-link> <args...>
 # The whole /verbose output goes to LOG; warnings and errors are passed on.
 cmake_minimum_required(VERSION 3.25)
@@ -35,11 +42,14 @@ string(REPLACE "\r" "" _all "${_out}${_err}")
 string(REPLACE ";" "\\;" _all "${_all}")
 string(REPLACE "\n" ";" _lines "${_all}")
 set(_reads "")
+set(_members "")  # the archives of the members read, by file name
 foreach(_l IN LISTS _lines)
   if(_l MATCHES "^lld-link: Reading (.+)$")
     set(_f "${CMAKE_MATCH_1}")
-    # An archive member ("msvcrt.lib(gs_support.obj)") was read from its archive, already listed.
-    if(NOT _f MATCHES "\\)$")
+    # An archive member is printed as "msvcrt.lib(gs_support.obj)", without the archive's path.
+    if(_f MATCHES "^([^()/\\]+)\\([^/\\]*\\)$")
+      list(APPEND _members "${CMAKE_MATCH_1}")
+    else()
       list(APPEND _reads "${_f}")
     endif()
   elseif(_l MATCHES "(warning|error)" AND NOT _l MATCHES "^lld-link: (Directives|Loaded|Reading|Ignoring|Processing)")
@@ -52,6 +62,44 @@ endif()
 if(NOT _reads)
   message(FATAL_ERROR "check_module_link: lld-link /verbose listed no input; see ${LOG}")
 endif()
+
+# The options that name a file lld-link reads without listing it.
+set(_options "")
+foreach(_a IN LISTS _cmd)
+  if(_a MATCHES "^@(.+)$")
+    file(READ "${CMAKE_MATCH_1}" _rsp)
+    string(APPEND _options " ${_rsp}")
+  else()
+    string(APPEND _options " \"${_a}\"")
+  endif()
+endforeach()
+string(REGEX REPLACE "[\r\n\t]" " " _options "${_options}")
+string(REPLACE ";" "?" _options "${_options}")  # such a path is then not found, and refused
+set(_whole "")
+set(_local "")
+# A value is quoted as a whole ("/opt:a b"), after the colon (/opt:"a b"), or has no space.
+string(REGEX MATCHALL " (\"[/-][^\"]*\"|[/-][A-Za-z]+(:(\"[^\"]*\"|[^ \"]*))?)" _opts "${_options}")
+foreach(_o IN LISTS _opts)
+  string(REPLACE "\"" "" _o "${_o}")
+  string(STRIP "${_o}" _o)
+  if(NOT _o MATCHES "^[/-]([A-Za-z]+)(:(.*))?$")
+    continue()
+  endif()
+  set(_value "${CMAKE_MATCH_3}")
+  string(TOLOWER "${CMAKE_MATCH_1}" _name)
+  if(_name STREQUAL "wholearchive")
+    if(_value STREQUAL "")
+      message(FATAL_ERROR "check_module_link: /WHOLEARCHIVE without a library hides which archives were read")
+    endif()
+    list(APPEND _whole "${_value}")
+  elseif(_name MATCHES "^(def|manifestinput|natvis)$" AND NOT _value STREQUAL "")
+    list(APPEND _local "${_value}")
+  elseif(_name STREQUAL "order")
+    string(REGEX REPLACE "^@" "" _value "${_value}")
+    list(APPEND _local "${_value}")
+  endif()
+endforeach()
+list(APPEND _reads ${_whole})
 
 function(_norm path out_var)
   string(REPLACE "\\" "/" _p "${path}")
@@ -91,6 +139,38 @@ endforeach()
 
 set(_bad "")
 set(_changed "")
+# Every member's archive must be one of the files checked below.
+set(_archives "")
+foreach(_f IN LISTS _reads)
+  string(REGEX REPLACE "^.*[/\\]" "" _b "${_f}")
+  _key("${_b}" _b)
+  list(APPEND _archives "${_b}")
+  _norm("${_f}" _real)  # an 8.3 name is listed as given, its members as well; accept both names
+  get_filename_component(_b "${_real}" NAME)
+  _key("${_b}" _b)
+  list(APPEND _archives "${_b}")
+endforeach()
+list(REMOVE_DUPLICATES _members)
+foreach(_m IN LISTS _members)
+  _key("${_m}" _b)
+  if(NOT _b IN_LIST _archives)
+    list(APPEND _bad "${_m} (members only: lld-link did not say which file this is)")
+  endif()
+endforeach()
+foreach(_f IN LISTS _local)
+  _norm("${_f}" _real)
+  _key("${_real}" _n)
+  set(_ok FALSE)
+  foreach(_a IN LISTS _allowed)
+    string(FIND "${_n}" "${_a}" _at)
+    if(_at EQUAL 0)
+      set(_ok TRUE)
+    endif()
+  endforeach()
+  if(NOT _ok)
+    list(APPEND _bad "${_f} (named by an option)")
+  endif()
+endforeach()
 list(REMOVE_DUPLICATES _reads)
 foreach(_f IN LISTS _reads)
   _norm("${_f}" _real)
@@ -112,7 +192,9 @@ foreach(_f IN LISTS _reads)
       continue()
     endif()
   endif()
-  if(NOT _ok)
+  if(NOT EXISTS "${_real}")
+    list(APPEND _bad "${_f} (no such file: name it by its path)")
+  elseif(NOT _ok)
     list(APPEND _bad "${_f}")
   endif()
 endforeach()

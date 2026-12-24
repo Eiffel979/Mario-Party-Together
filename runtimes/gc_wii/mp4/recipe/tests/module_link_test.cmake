@@ -1,8 +1,10 @@
 # check_module_link.cmake accepts a link that reads only files built here, Dawn's and the toolchain
 # libraries the build ID hashed, and refuses every other input, however the command line named it
 # (ADR 0009, P2-21 amendment items 7 and 8). A fake linker prints lld-link's /verbose "Reading" lines;
-# every file is synthetic.
-#   cmake -DCHECK=<mp4/tools/check_module_link.cmake> -DWORK=<scratch dir> -P module_link_test.cmake
+# every file is synthetic. Then the real lld-link links a small DLL from our own objects and archives, so
+# that what it really prints is covered too (issue #191).
+#   cmake -DCHECK=<mp4/tools/check_module_link.cmake> -DWORK=<scratch dir>
+#         [-DCLANG_CL=<clang-cl> -DLLD_LINK=<lld-link>] -P module_link_test.cmake
 cmake_minimum_required(VERSION 3.25)
 file(REMOVE_RECURSE "${WORK}")
 set(_build "${WORK}/build dir")
@@ -44,7 +46,7 @@ function(run_check what expect)
   set(ENV{FAKE_RC} "${A_RC}")
   execute_process(COMMAND "${CMAKE_COMMAND}" "-DRECORD=${WORK}/record.txt" "-DLOG=${WORK}/link.log"
                           -P "${CHECK}" -- "${CMAKE_COMMAND}" -P "${WORK}/fake_link.cmake"
-                          /LIBPATH:x /DEFAULTLIB:y.lib /WHOLEARCHIVE:z.lib @link.rsp
+                          /LIBPATH:x /DEFAULTLIB:y.lib
                   WORKING_DIRECTORY "${_build}" RESULT_VARIABLE _rc OUTPUT_VARIABLE _out ERROR_VARIABLE _err)
   set(_ok TRUE)
   if(expect STREQUAL "pass" AND NOT _rc EQUAL 0)
@@ -70,6 +72,8 @@ string(REPLACE "/" "\\" _crt_win "${_msvc}/msvcrt.lib")
 run_check("own objects and archives, Dawn, the hashed CRT" pass
   READS "obj/a.obj" "${_build}/obj/absl_base.lib" "${_dawn}/lib/webgpu_dawn.lib" "${_crt_win}"
         "msvcrt.lib(gs_support.obj)")
+run_check("a member of an archive that is not listed" fail READS "obj/a.obj" "fmt.lib(os.cc.obj)"
+  SAYS "fmt.lib (members only")
 run_check("a vcpkg library found through /LIBPATH (vcpkg/installed)" fail
   READS "obj/a.obj" "${_vcpkg}/installed/x64-windows/lib/SDL3.lib")
 run_check("an object of vcpkg/packages" fail READS "${_vcpkg}/packages/sdl3_x64-windows/lib/SDL3.obj")
@@ -86,8 +90,9 @@ if(CMAKE_HOST_WIN32)
   file(WRITE "${WORK}/short_name.cmd" "@echo %~s1\n")
   function(short_of path out_var)
     file(TO_NATIVE_PATH "${path}" _native)
-    execute_process(COMMAND cmd /c "${WORK}/short_name.cmd" "${_native}" OUTPUT_VARIABLE _s
-                    OUTPUT_STRIP_TRAILING_WHITESPACE)
+    # Run by its bare name: cmd /c drops the quotes of a command that starts with a quoted path.
+    execute_process(COMMAND cmd /c ".\\short_name.cmd" "${_native}" WORKING_DIRECTORY "${WORK}"
+                    OUTPUT_VARIABLE _s OUTPUT_STRIP_TRAILING_WHITESPACE)
     string(REPLACE "\\" "/" _s "${_s}")
     set(${out_var} "${_s}" PARENT_SCOPE)
   endfunction()
@@ -100,6 +105,84 @@ if(CMAKE_HOST_WIN32)
     run_check("an own object by its 8.3 name" pass READS "${_short_own}")
     run_check("another folder's library by its 8.3 name" fail READS "${_short_other}")
   endif()
+endif()
+
+# The real lld-link, on objects and archives made here.
+if(LLD_LINK AND CLANG_CL)
+  set(_real "${WORK}/real build")
+  set(_far "${WORK}/far lib")
+  file(MAKE_DIRECTORY "${_real}/whole" "${_far}")
+  function(compile text object)
+    file(WRITE "${WORK}/source.c" "${text}")
+    execute_process(COMMAND "${CLANG_CL}" --target=x86_64-pc-windows-msvc /nologo /c /GS- /Zl "/Fo${object}"
+                            -- "${WORK}/source.c"
+                    RESULT_VARIABLE _rc OUTPUT_VARIABLE _out ERROR_VARIABLE _err)
+    if(NOT _rc EQUAL 0)
+      message(FATAL_ERROR "module_link_test: ${CLANG_CL} failed: ${_out}${_err}")
+    endif()
+  endfunction()
+  function(archive library)
+    execute_process(COMMAND "${LLD_LINK}" /lib /nologo "/out:${library}" ${ARGN}
+                    RESULT_VARIABLE _rc OUTPUT_VARIABLE _out ERROR_VARIABLE _err)
+    if(NOT _rc EQUAL 0)
+      message(FATAL_ERROR "module_link_test: lld-link /lib failed: ${_out}${_err}")
+    endif()
+  endfunction()
+  compile("int own(void);\nint start(void) { return own(); }\n" "${_real}/main.obj")
+  compile("int own(void) { return 1; }\n" "${_real}/own.obj")
+  compile("int extra(void) { return 2; }\n" "${_real}/extra.obj")
+  compile("int far_away(void) { return 3; }\n" "${_far}/os.obj")
+  archive("${_real}/own.lib" "${_real}/own.obj")
+  archive("${_real}/whole/fmt.lib" "${_real}/extra.obj")
+  archive("${_far}/fmt.lib" "${_far}/os.obj")
+  file(TO_NATIVE_PATH "${_far}/fmt.lib" _far_native)
+  string(REPLACE "\\" "\\\\" _far_c "${_far_native}")
+  compile("#pragma comment(linker, \"/wholearchive:\\\"${_far_c}\\\"\")\nint d;\n" "${_real}/directive.obj")
+  file(WRITE "${_real}/link.rsp" "own.lib\n/WHOLEARCHIVE:\"${_far_native}\"\n")
+  file(WRITE "${_real}/own.rsp" "own.lib\n/WHOLEARCHIVE:\"${_real}/whole/fmt.lib\"\n")
+  file(WRITE "${_real}/own.def" "EXPORTS\n  start\n")
+  file(WRITE "${_far}/far.def" "EXPORTS\n  start\n")
+  file(WRITE "${WORK}/real_record.txt" "allow ${_real}\n")
+  function(run_real what expect)
+    cmake_parse_arguments(PARSE_ARGV 2 A "LINKER_REFUSES" "SAYS" "ARGS")
+    execute_process(COMMAND "${CMAKE_COMMAND}" "-DRECORD=${WORK}/real_record.txt" "-DLOG=${WORK}/real_link.log"
+                            -P "${CHECK}" -- "${LLD_LINK}" /nologo /dll /noentry /nodefaultlib /machine:x64
+                            /out:real.dll /export:start main.obj ${A_ARGS}
+                    WORKING_DIRECTORY "${_real}" RESULT_VARIABLE _rc OUTPUT_VARIABLE _out ERROR_VARIABLE _err)
+    string(FIND "${_out}${_err}" "${A_SAYS}" _at)
+    string(FIND "${_out}${_err}" "the link failed" _broken)
+    if(A_LINKER_REFUSES)
+      math(EXPR _broken "-1 - ${_broken}")  # the linker must refuse, not the script
+    endif()
+    if((expect STREQUAL "pass" AND _rc EQUAL 0) OR
+       (expect STREQUAL "fail" AND NOT _rc EQUAL 0 AND _at GREATER_EQUAL 0 AND _broken LESS 0))
+      message(STATUS "module_link_test: lld-link: ${what}: ${expect}")
+    else()
+      message(SEND_ERROR "module_link_test: FAILED: lld-link: ${what}: expected ${expect}, got ${_rc}:\n${_out}${_err}")
+      math(EXPR _f "${_failures} + 1")
+      set(_failures ${_f} PARENT_SCOPE)
+    endif()
+  endfunction()
+  run_real("own object and archive" pass ARGS own.lib)
+  run_real("an own archive through /WHOLEARCHIVE, as the ASan build links its runtime" pass
+    ARGS own.lib "/wholearchive:${_real}/whole/fmt.lib")
+  run_real("the same in a response file" pass ARGS @own.rsp)
+  run_real("another folder's archive" fail ARGS own.lib "${_far}/fmt.lib" SAYS "fmt.lib")
+  run_real("another folder's archive through /WHOLEARCHIVE" fail
+    ARGS own.lib "/WHOLEARCHIVE:${_far}/fmt.lib" SAYS "far lib")
+  run_real("the same, spelled -wholearchive:" fail ARGS own.lib "-wholearchive:${_far}/fmt.lib" SAYS "far lib")
+  run_real("the same in a response file" fail ARGS @link.rsp SAYS "far lib")
+  run_real("the same in an object's directive" fail LINKER_REFUSES ARGS own.lib directive.obj
+    SAYS "not allowed in .drectve")
+  run_real("the same beside an own archive of that name" fail
+    ARGS own.lib "${_real}/whole/fmt.lib" "/WHOLEARCHIVE:${_far}/fmt.lib" SAYS "far lib")
+  run_real("a bare name found through /LIBPATH" fail
+    ARGS own.lib "/LIBPATH:${_far}" /WHOLEARCHIVE:fmt.lib SAYS "fmt.lib")
+  run_real("/WHOLEARCHIVE for every archive" fail ARGS own.lib /WHOLEARCHIVE SAYS "without a library")
+  run_real("an own .def file" pass ARGS own.lib "/DEF:${_real}/own.def")
+  run_real("a .def file from outside the build folder" fail ARGS own.lib "/DEF:${_far}/far.def" SAYS "far.def")
+else()
+  message(STATUS "module_link_test: no clang-cl and lld-link given; the real-linker checks are SKIPPED")
 endif()
 
 # The hashed CRT changed after the configure.
