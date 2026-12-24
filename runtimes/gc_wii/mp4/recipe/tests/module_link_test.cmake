@@ -147,7 +147,7 @@ if(LLD_LINK AND CLANG_CL)
     cmake_parse_arguments(PARSE_ARGV 2 A "LINKER_REFUSES" "SAYS" "ARGS")
     execute_process(COMMAND "${CMAKE_COMMAND}" "-DRECORD=${WORK}/real_record.txt" "-DLOG=${WORK}/real_link.log"
                             -P "${CHECK}" -- "${LLD_LINK}" /nologo /dll /noentry /nodefaultlib /machine:x64
-                            /out:real.dll /export:start main.obj ${A_ARGS}
+                            /MANIFEST:EMBED,ID=2 /out:real.dll /export:start main.obj ${A_ARGS}
                     WORKING_DIRECTORY "${_real}" RESULT_VARIABLE _rc OUTPUT_VARIABLE _out ERROR_VARIABLE _err)
     string(FIND "${_out}${_err}" "${A_SAYS}" _at)
     string(FIND "${_out}${_err}" "the link failed" _broken)

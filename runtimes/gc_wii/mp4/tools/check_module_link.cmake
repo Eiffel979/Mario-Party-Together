@@ -49,7 +49,8 @@ foreach(_l IN LISTS _lines)
     # An archive member is printed as "msvcrt.lib(gs_support.obj)", without the archive's path.
     if(_f MATCHES "^([^()/\\]+)\\([^/\\]*\\)$")
       list(APPEND _members "${CMAKE_MATCH_1}")
-    else()
+    elseif(NOT _f STREQUAL "internal .obj file created from .res files")
+      # That one is no file: lld-link makes it from the .res inputs (listed) and the embedded manifest.
       list(APPEND _reads "${_f}")
     endif()
   elseif(_l MATCHES "(warning|error)" AND NOT _l MATCHES "^lld-link: (Directives|Loaded|Reading|Ignoring|Processing)")
