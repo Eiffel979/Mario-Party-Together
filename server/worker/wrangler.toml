@@ -1,0 +1,23 @@
+# The room-listing service players use (ADR 0015 section 5.5). Deployed only by
+# .github/workflows/deploy-room-service.yml. The account ID is never written here: the job passes
+# it from a secret (R15-24).
+name = "mpt-rooms"
+main = "src/index.ts"
+compatibility_date = "2026-12-01"
+compatibility_flags = ["nodejs_compat"]  # node:crypto: HMAC for the counter keys, constant-time compare
+workers_dev = true
+preview_urls = false
+send_metrics = false
+
+# No request logs (section 7.5): neither persistent logs nor trace events.
+logpush = false
+[observability]
+enabled = false
+
+[[durable_objects.bindings]]
+name = "ROOMS"
+class_name = "RoomDirectory"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["RoomDirectory"]
