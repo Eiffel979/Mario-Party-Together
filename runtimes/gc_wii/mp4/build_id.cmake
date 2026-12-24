@@ -294,6 +294,10 @@ function(mpt_mp4_build_id)
   endif()
 endfunction()
 
+# The vcpkg headers the module compiles against, as paths below a prefix's include/ (regular
+# expressions): SDL3's types, fmt (header-only), xxHash (inlined) and Tracy's markers.
+set(MPT_MP4_VCPKG_HEADERS "^SDL3/" "^fmt/" "^xxhash\\.h$" "^xxh3\\.h$" "^tracy/")
+
 # mpt_mp4_recipe_args_identity(TEXT <var> PATHS <var> [INPUTS <var>]
 #                              [VCPKG_TRIPLET <triplet>] [VCPKG_MANIFEST_DIR <dir>] ARGS <arg>...)
 # The path-independent identity of the recipe's module-build arguments, one line each, whose SHA-256 is
@@ -335,9 +339,11 @@ function(mpt_mp4_recipe_args_identity)
         string(APPEND _text "vcpkg ${_vf} ${_vh}\n")
       endforeach()
       # The installed headers by content (ADR 0009, P2-21 amendment item 8): the module links no vcpkg
-      # library but compiles against vcpkg headers (SDL3 types, fmt, xxHash, Tracy), and an installed
-      # tree can be stale or overlaid while the manifest is unchanged. Every file under each prefix's
-      # include/ counts, by its path below include/ and its bytes; the prefix itself never does.
+      # library but compiles against vcpkg headers, and an installed tree can be stale or overlaid while
+      # the manifest is unchanged. Only the ports the module includes count (MPT_MP4_VCPKG_HEADERS), each
+      # file by its path below include/ and its bytes; the prefix itself never does. The compiler
+      # launcher checks every compile's dependency file against the same list (mpt_repro_cc.cmake), so a
+      # new include of another port fails the build instead of slipping past the id.
       string(REPLACE ";" "\n" _prefixes "${CMAKE_MATCH_1}")
       string(REPLACE "\n" ";" _prefixes "${_prefixes}")
       set(_hdr_text "")
@@ -348,6 +354,16 @@ function(mpt_mp4_recipe_args_identity)
         file(GLOB_RECURSE _hdrs LIST_DIRECTORIES false RELATIVE "${_pre}/include" "${_pre}/include/*")
         list(SORT _hdrs)
         foreach(_h IN LISTS _hdrs)
+          set(_used FALSE)
+          foreach(_re IN LISTS MPT_MP4_VCPKG_HEADERS)
+            if(_h MATCHES "${_re}")
+              set(_used TRUE)
+              break()
+            endif()
+          endforeach()
+          if(NOT _used)
+            continue()
+          endif()
           file(SHA256 "${_pre}/include/${_h}" _hh)
           string(APPEND _hdr_text "${_h} ${_hh}\n")
           list(APPEND _inputs "${_pre}/include/${_h}")

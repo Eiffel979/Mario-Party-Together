@@ -23,7 +23,10 @@ file(WRITE "${WORK}/outside.c" "int c;\n")
 file(WRITE "${WORK}/roots.cmake" "set(MPT_REPRO_ROOT_mpt \"${_outer}\")
 set(MPT_REPRO_ROOT_pkg \"${_inner}\")
 set(MPT_REPRO_ROOT_build \"${_build}\")
-set(MPT_REPRO_ROOT_NAMES \"mpt;pkg;build\")
+set(MPT_REPRO_ROOT_prefix0 \"${WORK}/vcpkg\")
+set(MPT_REPRO_ROOT_pkg.long \"${WORK}/long spelling\")
+set(MPT_REPRO_ROOT_NAMES \"mpt;pkg;build;prefix0;pkg.long\")
+set(MPT_REPRO_PREFIX_HEADERS \"^SDL3/;^xxhash\\\\.h$\")
 ")
 # The fake compiler: records its arguments, writes a gcc-style dependency file with relative entries
 # (one holding a space) and an absolute one, and exits with FAKE_RC.
@@ -45,7 +48,7 @@ foreach(_i RANGE ${_last})
 endforeach()
 file(WRITE "$ENV{FAKE_LOG}" "${_args}")
 if(_mf)
-  file(WRITE "${_mf}" "obj/a.obj: a.c inc\\ dir/x.h \\\n  C:/abs/y.h\n")
+  file(WRITE "${_mf}" "obj/a.obj: a.c inc\\ dir/x.h \\\n  C:/abs/y.h $ENV{FAKE_EXTRA}\n")
 endif()
 if("$ENV{FAKE_RC}" AND NOT "$ENV{FAKE_RC}" STREQUAL "0")
   cmake_language(EXIT $ENV{FAKE_RC})
@@ -65,6 +68,7 @@ endmacro()
 
 # Runs the launcher from the build folder, as Ninja does; sets _rc, _log and _err.
 function(launch source rc)
+  set(ENV{FAKE_EXTRA} "${_extra}")
   set(ENV{FAKE_LOG} "${WORK}/args.txt")
   set(ENV{FAKE_RC} "${rc}")
   file(REMOVE "${WORK}/args.txt")
@@ -121,10 +125,55 @@ else()
   check("NOT _rc EQUAL 0" "a failing compile fails")
 endif()
 
+# A root's long spelling (registered when it was given as an 8.3 name or through "..") maps to the
+# root's own name.
+list(FIND _log "/clang:-ffile-prefix-map=${WORK}/long spelling=pkg" _long)
+check("_long GREATER_EQUAL 0" "a root's long spelling maps to the root's name")
+
+# Headers below a prefix root: only those whose content the build ID holds.
+set(_extra "${WORK}/vcpkg/include/SDL3/SDL_stdinc.h ${WORK}/vcpkg/include/xxhash.h")
+launch("${_inner}/a.c" 0)
+check("_rc EQUAL 0" "listed vcpkg headers pass")
+set(_extra "${WORK}/vcpkg/include/absl/base/config.h")
+launch("${_inner}/a.c" 0)
+string(FIND "${_err}" "absl/base/config.h" _named)
+check("NOT _rc EQUAL 0 AND _named GREATER_EQUAL 0" "a header of an unlisted vcpkg port fails the compile")
+set(_extra "${WORK}/vcpkg/share/SDL3/x.h")
+launch("${_inner}/a.c" 0)
+check("NOT _rc EQUAL 0" "a prefix file outside include/ fails the compile")
+set(_extra "")
+
 # A source in no root is refused before the compiler runs.
 launch("${WORK}/outside.c" 0)
 string(FIND "${_err}" "is in no registered root" _no_root)
 check("NOT _rc EQUAL 0 AND _no_root GREATER_EQUAL 0 AND NOT _log" "a source in no root is refused")
+
+# mpt_repro_root registers a folder given by its 8.3 short name under its long spelling too (Windows,
+# on a volume that makes short names; skipped where none is made).
+if(CMAKE_HOST_WIN32)
+  get_filename_component(_cmake_dir "${LAUNCHER}" DIRECTORY)
+  include("${_cmake_dir}/MptReproducible.cmake")
+  set(_long_dir "${WORK}/a folder with a long name")
+  file(MAKE_DIRECTORY "${_long_dir}")
+  file(TO_NATIVE_PATH "${_long_dir}" _native)
+  file(WRITE "${WORK}/short_name.cmd" "@echo %~s1\n")
+  execute_process(COMMAND cmd /c "${WORK}/short_name.cmd" "${_native}"
+                  OUTPUT_VARIABLE _short OUTPUT_STRIP_TRAILING_WHITESPACE)
+  string(REPLACE "\\" "/" _short "${_short}")
+  string(TOLOWER "${_short}" _short_low)
+  string(TOLOWER "${_long_dir}" _long_low)
+  if(_short STREQUAL "" OR _short_low STREQUAL _long_low)
+    message(STATUS "mpt_repro_cc_test: no 8.3 names on this volume; the short-name check is skipped")
+  else()
+    mpt_repro_root(short "${_short}")
+    get_property(_registered GLOBAL PROPERTY MPT_REPRO_ROOTS)
+    string(TOLOWER "${_registered}" _registered)
+    list(FIND _registered "short=${_short_low}" _as_given)
+    list(FIND _registered "short.long=${_long_low}" _as_long)
+    check("_as_given GREATER_EQUAL 0 AND _as_long GREATER_EQUAL 0"
+          "a root given as an 8.3 name is registered under its long spelling too")
+  endif()
+endif()
 
 if(_failures GREATER 0)
   message(FATAL_ERROR "mpt_repro_cc_test: ${_failures} check(s) failed")

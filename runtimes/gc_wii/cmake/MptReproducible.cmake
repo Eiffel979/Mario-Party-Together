@@ -16,16 +16,38 @@
 # and the ELF file symbols still do. Open for that track.
 
 set_property(GLOBAL PROPERTY MPT_REPRO_ROOTS "")
+set_property(GLOBAL PROPERTY MPT_REPRO_PREFIX_HEADERS "")
 
-# Registers a folder whose paths must not reach the module, under a fixed name.
+# Registers a folder whose paths must not reach the module, under a fixed name. A folder given in
+# another spelling than its long name (an 8.3 short name such as C:/PROGRA~1, a "..", a link) is
+# registered under both, so a path in either spelling is mapped to the same name.
 function(mpt_repro_root name path)
   if(path STREQUAL "")
     return()
   endif()
-  get_filename_component(_abs "${path}" ABSOLUTE)
+  # As given (get_filename_component would already expand a short name), without "." and "..".
+  set(_abs "${path}")
+  cmake_path(ABSOLUTE_PATH _abs BASE_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" NORMALIZE)
   string(REPLACE "\\" "/" _abs "${_abs}")
   string(REGEX REPLACE "/+$" "" _abs "${_abs}")
   set_property(GLOBAL APPEND PROPERTY MPT_REPRO_ROOTS "${name}=${_abs}")
+  if(EXISTS "${_abs}")
+    file(REAL_PATH "${_abs}" _long)
+    string(REPLACE "\\" "/" _long "${_long}")
+    string(REGEX REPLACE "/+$" "" _long "${_long}")
+    string(TOLOWER "${_abs}" _a)
+    string(TOLOWER "${_long}" _l)
+    if(NOT _a STREQUAL _l)
+      set_property(GLOBAL APPEND PROPERTY MPT_REPRO_ROOTS "${name}.long=${_long}")
+    endif()
+  endif()
+endfunction()
+
+# The headers a compile may read below a prefix root (CMAKE_PREFIX_PATH, registered as prefix<i>):
+# regular expressions for the path below its include/ folder. Every compile's dependency file is checked
+# against them, so a header from a port whose content is not in the build ID fails the build.
+function(mpt_repro_prefix_headers)
+  set_property(GLOBAL PROPERTY MPT_REPRO_PREFIX_HEADERS "${ARGN}")
 endfunction()
 
 # Turns the launcher on for every target created after this call (module builds only).
@@ -90,6 +112,9 @@ function(mpt_repro_write_roots)
     string(APPEND _text "set(MPT_REPRO_ROOT_${_name} \"${_path}\")\n")
   endforeach()
   string(APPEND _text "set(MPT_REPRO_ROOT_NAMES \"${_names}\")\n")
+  get_property(_hdrs GLOBAL PROPERTY MPT_REPRO_PREFIX_HEADERS)
+  string(REPLACE "\\" "\\\\" _hdrs "${_hdrs}")
+  string(APPEND _text "set(MPT_REPRO_PREFIX_HEADERS \"${_hdrs}\")\n")
   file(CONFIGURE OUTPUT "${CMAKE_BINARY_DIR}/mpt_repro_roots.cmake" CONTENT "${_text}" @ONLY)
 
   set(_script "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/mpt_repro_cc.cmake")

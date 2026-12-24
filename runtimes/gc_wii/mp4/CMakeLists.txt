@@ -286,6 +286,8 @@ if(MPT_MP4_SANITIZE)
   endif()
 endif()
 include("${CMAKE_CURRENT_SOURCE_DIR}/build_id.cmake")
+# Every compile may read only the vcpkg headers whose content the build ID holds (mpt_repro_cc.cmake).
+mpt_repro_prefix_headers(${MPT_MP4_VCPKG_HEADERS})
 if(CMAKE_C_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
   set(_mp4_msvc_frontend TRUE)
 else()
