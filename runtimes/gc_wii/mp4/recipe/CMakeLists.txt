@@ -30,4 +30,9 @@ if(MPT_BUILD_TESTS)
     COMMAND "${CMAKE_COMMAND}" "-DCOMPARE=${CMAKE_CURRENT_SOURCE_DIR}/../tools/compare_module_dirs.cmake"
             "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/compare_module_dirs_test"
             -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/compare_module_dirs_test.cmake")
+  # The reproducible-build compiler launcher (P2-13): prefix maps, deepest root, exit code, dependency file.
+  add_test(NAME mp4_repro_launcher
+    COMMAND "${CMAKE_COMMAND}" "-DLAUNCHER=${CMAKE_CURRENT_SOURCE_DIR}/../../cmake/mpt_repro_cc.cmake"
+            "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/mpt_repro_cc_test"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/mpt_repro_cc_test.cmake")
 endif()

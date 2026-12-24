@@ -135,13 +135,22 @@ function(mpt_mp4_build_id)
   set(_inputs "")
 
   # ---- tree ----
-  file(GLOB_RECURSE _tree_files LIST_DIRECTORIES false ${_cd}
+  # Each folder's own build files (not recursive: tests/ and tools/ below them are not module inputs),
+  # then the folders the module build reads as a whole. build_id_test checks that every other file
+  # under runtimes/gc_wii is in a folder it excuses.
+  file(GLOB _tree_files LIST_DIRECTORIES false ${_cd}
     "${_gc}/CMakeLists.txt"
-    "${_gc}/sdk/CMakeLists.txt" "${_gc}/sdk/*.cmake" "${_gc}/sdk/src/*" "${_gc}/sdk/include/*"
-    "${_gc}/gx/CMakeLists.txt" "${_gc}/gx/*.cmake" "${_gc}/gx/*.lock" "${_gc}/gx/src/*" "${_gc}/gx/include/*"
-    "${_gc}/musyx/CMakeLists.txt" "${_gc}/musyx/*.cmake" "${_gc}/musyx/src/*" "${_gc}/musyx/include/*"
-    "${_gc}/mp4/CMakeLists.txt" "${_gc}/mp4/*.cmake" "${_gc}/mp4/*.lock" "${_gc}/mp4/src/*" "${_gc}/mp4/include/*"
-    "${_gc}/mp4/tools/*")
+    "${_gc}/sdk/CMakeLists.txt" "${_gc}/sdk/*.cmake"
+    "${_gc}/gx/CMakeLists.txt" "${_gc}/gx/*.cmake" "${_gc}/gx/*.lock"
+    "${_gc}/musyx/CMakeLists.txt" "${_gc}/musyx/*.cmake"
+    "${_gc}/mp4/CMakeLists.txt" "${_gc}/mp4/*.cmake" "${_gc}/mp4/*.lock")
+  file(GLOB_RECURSE _tree_dirs LIST_DIRECTORIES false ${_cd}
+    "${_gc}/cmake/*"
+    "${_gc}/sdk/src/*" "${_gc}/sdk/include/*"
+    "${_gc}/gx/src/*" "${_gc}/gx/include/*"
+    "${_gc}/musyx/src/*" "${_gc}/musyx/include/*"
+    "${_gc}/mp4/src/*" "${_gc}/mp4/include/*" "${_gc}/mp4/tools/*")
+  list(APPEND _tree_files ${_tree_dirs})
   list(SORT _tree_files)
   set(_tree "")
   foreach(_f IN LISTS _tree_files)

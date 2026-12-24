@@ -32,6 +32,41 @@ endfunction()
 mpt_mp4_build_id(ID _tree_id INPUTS _inputs GC_WII_DIR "${GC_WII_DIR}" CORE_INCLUDE_DIR "${CORE_INCLUDE_DIR}"
   TOOLCHAIN "${_toolchain}" BUILD_TYPE "${_build_type}" GX_BACKEND "${_backend}" MSVC_FRONTEND FALSE
   RECIPE_ARGS_HASH "${_args_hash}" SOURCE_STATES ${_states} MSVC_TOOLSET "${_msvc}" WINDOWS_SDK "${_sdk}")
+# Coverage: every file under runtimes/gc_wii is a reported input or lies in a folder the module build
+# never reads. A new folder (or a glob that loses one, such as cmake/ or mp4/tools/) fails here until it is
+# added to build_id.cmake or to this list with its reason.
+set(_not_inputs
+  "^(sdk|gx|musyx|mp4)/tests/"   # tests; the recipe configures with MPT_BUILD_TESTS=OFF
+  "^mp4/recipe/"                 # asset-import's recipe, built by the root project
+  "^mp4/host/"                   # the host's runtime and adapter, built by the root project
+  "^gx/tools/"                   # host tools (source fetcher, Dawn build), not module code; Dawn is in the args hash
+  "^gx/patches/aurora/LICENSE-"  # licence text, never applied
+  "(^|/)README\\.md$")
+get_filename_component(_src_gc_abs "${GC_WII_DIR}" ABSOLUTE)
+file(GLOB_RECURSE _all_files LIST_DIRECTORIES false "${_src_gc_abs}/*")
+set(_uncovered "")
+foreach(_f IN LISTS _all_files)
+  list(FIND _inputs "${_f}" _at)
+  if(_at GREATER_EQUAL 0)
+    continue()
+  endif()
+  file(RELATIVE_PATH _rel "${_src_gc_abs}" "${_f}")
+  set(_excused FALSE)
+  foreach(_re IN LISTS _not_inputs)
+    if(_rel MATCHES "${_re}")
+      set(_excused TRUE)
+      break()
+    endif()
+  endforeach()
+  if(NOT _excused)
+    list(APPEND _uncovered "${_rel}")
+  endif()
+endforeach()
+if(_uncovered)
+  list(JOIN _uncovered "\n  " _list)
+  message(FATAL_ERROR "build_id_test: files in no build ID group and in no excused folder:\n  ${_list}")
+endif()
+
 file(REMOVE_RECURSE "${WORK}")
 set(_gc "${WORK}/runtimes/gc_wii")
 set(_core "${WORK}/core/include")
@@ -114,6 +149,7 @@ endmacro()
 
 change_file(tree "${_gc}/sdk/src/sdk.cpp")
 change_file(tree "${_gc}/mp4/tools/isolate_rel.cmake")
+change_file(tree "${_gc}/cmake/mpt_repro_cc.cmake")
 first_file(_core_file "${_core}/*")
 change_file(core "${_core_file}")
 first_file(_patch "${_gc}/mp4/patches/partyboard/*.patch")

@@ -52,7 +52,22 @@ macro(mpt_repro_enable)
   endif()
 endmacro()
 
-# Writes the roots for the launcher; call after every root is registered.
+# The targets of a directory and of every directory below it.
+function(_mpt_repro_targets dir out_var)
+  get_property(_t DIRECTORY "${dir}" PROPERTY BUILDSYSTEM_TARGETS)
+  get_property(_subs DIRECTORY "${dir}" PROPERTY SUBDIRECTORIES)
+  foreach(_s IN LISTS _subs)
+    _mpt_repro_targets("${_s}" _st)
+    list(APPEND _t ${_st})
+  endforeach()
+  set(${out_var} ${_t} PARENT_SCOPE)
+endfunction()
+
+# Writes the roots for the launcher; call after every root is registered. Every compiling target then
+# gets the launcher with a tag: a content hash of mpt_repro_cc.cmake and of the root names. Ninja does
+# not know that the launcher's script or the roots file feed each compile, so a changed launcher or a
+# renamed, added or dropped root changes every compile command and rebuilds every object. The tag
+# holds no path, and only Ninja's command lines carry it: nothing of it reaches an object or the id.
 function(mpt_repro_write_roots)
   if(NOT MPT_REPRO_ACTIVE)
     return()
@@ -76,4 +91,20 @@ function(mpt_repro_write_roots)
   endforeach()
   string(APPEND _text "set(MPT_REPRO_ROOT_NAMES \"${_names}\")\n")
   file(CONFIGURE OUTPUT "${CMAKE_BINARY_DIR}/mpt_repro_roots.cmake" CONTENT "${_text}" @ONLY)
+
+  set(_script "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/mpt_repro_cc.cmake")
+  file(SHA256 "${_script}" _script_hash)
+  list(SORT _names)
+  string(SHA256 _tag "${_script_hash}\n${_names}")
+  string(SUBSTRING "${_tag}" 0 16 _tag)
+  set(_launcher "${CMAKE_COMMAND}" "-DMPT_REPRO_ROOTS=${CMAKE_BINARY_DIR}/mpt_repro_roots.cmake"
+                "-DMPT_REPRO_TAG=${_tag}" -P "${_script}" --)
+  _mpt_repro_targets("${CMAKE_SOURCE_DIR}" _targets)
+  foreach(_t IN LISTS _targets)
+    get_target_property(_type ${_t} TYPE)
+    if(_type MATCHES "^(STATIC_LIBRARY|SHARED_LIBRARY|MODULE_LIBRARY|OBJECT_LIBRARY|EXECUTABLE)$")
+      set_target_properties(${_t} PROPERTIES C_COMPILER_LAUNCHER "${_launcher}" CXX_COMPILER_LAUNCHER "${_launcher}")
+    endif()
+  endforeach()
+  set_property(DIRECTORY "${CMAKE_SOURCE_DIR}" APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_script}")
 endfunction()
