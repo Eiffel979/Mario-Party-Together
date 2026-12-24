@@ -1,0 +1,26 @@
+{
+  "$comment": "Basic word filter for room names (ADR 0015 section 5.4, R15-5). Owner: netplay. Read by both implementations; clients never get a copy. 'anywhere' words match across separators, 'word' entries only as a whole word (so 'grape' and 'therapist' pass). 'lookalikes' maps one character, after NFKD and ASCII lowercasing, to letters; a value with several choices is tried as each.",
+  "anywhere": [
+    "arschloch", "asshole", "bitch", "childporn", "faggot", "fotze", "fuck", "hitler", "hurensohn", "motherfuck",
+    "nigga", "nigger", "pedophile", "porn", "siegheil", "wichser"
+  ],
+  "word": [
+    "arsch", "ass", "bullshit", "chink", "cock", "coon", "cum", "cunt", "dick", "dyke", "fag", "ficken", "gook",
+    "heil", "hure", "jizz", "kike", "kkk", "kys", "nazi", "nazis", "nutte", "paki", "pedo", "penis", "pussy", "rape",
+    "rapist", "retard", "retarded", "schwuchtel", "shit", "shitty", "slut", "spic", "tits", "tranny", "twat",
+    "vagina", "whore"
+  ],
+  "lookalikes": {
+    "0": ["o"], "1": ["i", "l"], "2": ["z"], "3": ["e"], "4": ["a"], "5": ["s"], "6": ["g"], "7": ["t"], "8": ["b"], "9": ["g"],
+    "@": ["a"], "$": ["s"], "!": ["i", "l"], "|": ["i", "l"], "+": ["t"], "(": ["c"],
+    "\u00df": ["ss"], "\u00a2": ["c"], "\u00a3": ["l"], "\u20ac": ["e"], "\u00a1": ["i"], "\u00f8": ["o"], "\u00d8": ["o"],
+    "\u0131": ["i"], "\u0142": ["l"], "\u0141": ["l"], "\u0111": ["d"],
+    "\u0391": ["a"], "\u03b1": ["a"], "\u0392": ["b"], "\u0395": ["e"], "\u03b5": ["e"], "\u0397": ["h"], "\u0399": ["i"],
+    "\u03b9": ["i"], "\u039a": ["k"], "\u03ba": ["k"], "\u039c": ["m"], "\u039d": ["n"], "\u039f": ["o"], "\u03bf": ["o"],
+    "\u03a1": ["p"], "\u03c1": ["p"], "\u03a4": ["t"], "\u03c4": ["t"], "\u03a5": ["y"], "\u03c5": ["u"], "\u03a7": ["x"],
+    "\u0430": ["a"], "\u0410": ["a"], "\u0412": ["b"], "\u0435": ["e"], "\u0415": ["e"], "\u043a": ["k"], "\u041a": ["k"],
+    "\u041c": ["m"], "\u043d": ["h"], "\u041d": ["h"], "\u043e": ["o"], "\u041e": ["o"], "\u0440": ["p"], "\u0420": ["p"],
+    "\u0441": ["c"], "\u0421": ["c"], "\u0442": ["t"], "\u0422": ["t"], "\u0443": ["y", "u"], "\u0423": ["y", "u"],
+    "\u0445": ["x"], "\u0425": ["x"], "\u0456": ["i"], "\u0406": ["i"], "\u0455": ["s"], "\u0405": ["s"], "\u0501": ["d"]
+  }
+}
