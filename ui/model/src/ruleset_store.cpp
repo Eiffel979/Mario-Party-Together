@@ -50,12 +50,14 @@ bool is_there(const fs::path& file) {
   return fs::symlink_status(file, ec).type() != fs::file_type::not_found;
 }
 
-// Whether the file is there and is not the one `e` was read from. One that can't be opened now
-// counts as changed, unless it could not be opened before either.
-bool changed_outside(const RulesetEntry& e) {
-  if (!is_there(e.file)) return false;
-  const std::optional<std::string> text = read_file(e.file);
-  return (text ? std::optional(digest(*text)) : std::nullopt) != e.bytes;
+// What the file holds when that is not `expected`. One that can't be opened now counts as
+// changed, unless it could not be opened before either; one that is gone does not.
+std::optional<FileVersion> changed_outside(const fs::path& file, const FileVersion& expected) {
+  if (!is_there(file)) return std::nullopt;
+  const std::optional<std::string> text = read_file(file);
+  const FileVersion now = text ? FileVersion(digest(*text)) : FileVersion();
+  if (now == expected) return std::nullopt;
+  return now;
 }
 
 std::string file_label(const fs::path& file) {
@@ -130,6 +132,8 @@ void RulesetStore::reload() {
   }
   sort();
 }
+
+bool RulesetStore::is_left_out(std::string_view id) const { return std::find(left_out_.begin(), left_out_.end(), id) != left_out_.end(); }
 
 const RulesetEntry* RulesetStore::find(std::string_view id) const {
   const auto it = std::find_if(entries_.begin(), entries_.end(), [&](const RulesetEntry& e) { return e.id == id; });
@@ -238,8 +242,8 @@ std::optional<fs::path> RulesetStore::free_file(std::string_view name) const {
   return file;
 }
 
-Result RulesetStore::write(const fs::path& file, const rules::Ruleset& ruleset, std::optional<Sha256Digest>& bytes,
-                           const RulesetEntry* expected, bool* changed) const {
+Result RulesetStore::write(const fs::path& file, const rules::Ruleset& ruleset, FileVersion& bytes,
+                           const std::optional<FileVersion>& expected, std::optional<FileVersion>* changed) const {
   std::string shown = one_line(ruleset.name, kMaxRulesetName);
   if (shown.empty()) shown = file_label(file);
   std::string text;
@@ -251,8 +255,8 @@ Result RulesetStore::write(const fs::path& file, const rules::Ruleset& ruleset, 
   // What is written must be readable again: a draft may break a title's rules, never the format.
   const rules::ParseOutcome back = rules::parse_ruleset(text);
   if (!back.ruleset) return Result::failure(in_quotes(shown) + " could not be saved. " + explain_bad_file(back.diagnostics));
-  if (expected && changed_outside(*expected)) {
-    if (changed) *changed = true;
+  if (std::optional<FileVersion> found = expected ? changed_outside(file, *expected) : std::nullopt) {
+    if (changed) *changed = found;
     return Result::failure(in_quotes(shown) + " was not saved: its file was changed outside the game.");
   }
   if (!writer_(file, text))
@@ -278,8 +282,9 @@ Result RulesetStore::create(const rules::Ruleset& ruleset, std::string& id) {
   return Result::success();
 }
 
-Result RulesetStore::save(std::string_view id, const rules::Ruleset& ruleset, bool* changed, bool replace) {
-  if (changed) *changed = false;
+Result RulesetStore::save(std::string_view id, const rules::Ruleset& ruleset, std::optional<FileVersion>* changed,
+                          const std::optional<FileVersion>& over) {
+  if (changed) changed->reset();
   const RulesetEntry* e = find(id);
   if (!e || e->builtin || !e->ruleset) return Result::failure("This ruleset can't be changed. Make a copy instead.");
   rules::Ruleset named = ruleset;
@@ -289,7 +294,7 @@ Result RulesetStore::save(std::string_view id, const rules::Ruleset& ruleset, bo
     if (std::string problem = name_problem(named.name, id); !problem.empty()) return Result::failure(std::move(problem));
   }
   std::optional<Sha256Digest> bytes;
-  if (Result written = write(e->file, named, bytes, replace ? nullptr : e, changed); !written) return written;
+  if (Result written = write(e->file, named, bytes, over ? *over : e->bytes, changed); !written) return written;
   if (chosen_ == id && chosen_name_ != one_line(named.name, kMaxRulesetName)) {
     chosen_name_ = one_line(named.name, kMaxRulesetName);
     keep_choice();
@@ -324,12 +329,12 @@ Result RulesetStore::rename(std::string_view id, std::string_view name) {
   return save(key, renamed);
 }
 
-Result RulesetStore::remove(std::string_view id, bool* changed) {
-  if (changed) *changed = false;
+Result RulesetStore::remove(std::string_view id, std::optional<FileVersion>* changed) {
+  if (changed) changed->reset();
   const RulesetEntry* e = find(id);
   if (!e || e->builtin) return Result::failure("A built-in ruleset can't be deleted.");
-  if (changed_outside(*e)) {
-    if (changed) *changed = true;
+  if (std::optional<FileVersion> found = changed_outside(e->file, e->bytes)) {
+    if (changed) *changed = found;
     return Result::failure(in_quotes(e->name()) + " was not deleted: its file was changed outside the game.");
   }
   std::error_code ec;
@@ -380,7 +385,7 @@ std::string RulesetStore::problem() const {
   if (e && e->state == State::ready) return {};
   std::string why = "its file is gone";
   if (!e && chosen_.starts_with("preset:")) why = "this version does not have it";
-  if (!e && std::find(left_out_.begin(), left_out_.end(), chosen_) != left_out_.end()) why = "there are too many files in your rulesets folder";
+  if (!e && is_left_out(chosen_)) why = "there are too many files in your rulesets folder";
   if (e && e->state == State::unreadable) why = "its file can't be read any more";
   if (e && e->state == State::draft) why = "it now has problems to fix";
   if (e && e->state == State::needs_game) why = "it needs a game that is not in your library";

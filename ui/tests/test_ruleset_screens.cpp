@@ -245,7 +245,7 @@ struct App {
 
   // Steps the focus with the D-pad until it is on `needle`.
   void go(SDL_GamepadButton dir, const std::string& needle) {
-    for (int i = 0; i < 120 && !on(needle); ++i) pad(dir);
+    for (int i = 0; i < 250 && !on(needle); ++i) pad(dir);
     INFO("focused: " << focused());
     REQUIRE(on(needle));
   }
@@ -970,6 +970,85 @@ TEST_CASE("a path that is not valid text is refused, not fatal") {
   app.drop((app.user_dir / "bad").string() + "\xED\xA0\x80.json");
   CHECK(app.title() == "Rulesets");
   CHECK(app.shows("was not added."));
+}
+
+TEST_CASE("replacing asks again when the file changed while the question was open") {
+  App app(true, {{"mine.json", file_text("Mine")}});
+  app.open_picker();
+  app.open_ruleset("Mine");
+  app.down_to("Edit");
+  app.confirm();
+  app.down_to("Star cost");
+  app.pad(SDL_GAMEPAD_BUTTON_DPAD_RIGHT);
+  app.put("mine.json", file_text("Mine", R"(,"stars":{"cost":30})"));
+  app.pad(SDL_GAMEPAD_BUTTON_START);
+  REQUIRE(app.title() == "Please confirm");
+  app.down_to("Replace it");
+  const std::string newer = file_text("Mine", R"(,"stars":{"cost":31})");
+  app.put("mine.json", newer);
+  app.confirm();
+  CHECK(app.saved("mine.json") == newer);
+  REQUIRE(app.title() == "Please confirm");
+  CHECK(app.on("Save as a copy"));  // the new question starts at its safe answer
+  app.down_to("Replace it");
+  app.confirm();
+  REQUIRE(app.title() == "Ruleset");
+  CHECK(app.saved("mine.json").find("\"cost\":21") != std::string::npos);
+}
+
+TEST_CASE("a ruleset saved over the limit of files is said to be saved, by its own name") {
+  std::vector<std::pair<std::string, std::string>> files;
+  for (int i = 1000; i < 1200; ++i) files.emplace_back("f" + std::to_string(i) + ".json", file_text("Set " + std::to_string(i)));
+  App app(true, files);
+  app.open_picker();
+  app.open_ruleset("Quick Spin");  // the last one shown: must not be the one named below
+  app.down_to("Edit a copy");
+  app.confirm();
+  app.pad(SDL_GAMEPAD_BUTTON_START);
+  app.key(SDLK_RETURN);
+  CHECK_FALSE(app.saved("quick_spin_2.json").empty());
+  app.window_focus();
+  REQUIRE(app.title() == "Rulesets");
+  CHECK(app.shows("\"Quick Spin 2\" was saved, but it is not listed: your rulesets folder holds more than 200 files."));
+  CHECK_FALSE(app.shows("\"Quick Spin\""));
+
+  // One on screen that files put there later push out of the list is not gone either.
+  app.open_ruleset("Set 1199");
+  app.put("a.json", file_text("Early"));
+  app.window_focus();
+  REQUIRE(app.title() == "Rulesets");
+  CHECK(app.shows("\"Set 1199\" is still in your rulesets folder, but it is not listed"));
+  fs::remove(app.rulesets() / "a.json");
+  app.window_focus();
+  app.open_ruleset("Set 1199");
+  fs::remove(app.rulesets() / "f1199.json");
+  app.window_focus();
+  CHECK(app.shows("\"Set 1199\" is no longer in your rulesets folder."));
+
+  app.put("f1199.json", file_text("Set 1199"));
+  const fs::path shared = app.user_dir / "shared.json";
+  std::ofstream(shared, std::ios::binary) << file_text("Zz");
+  app.drop(shared.string());
+  CHECK(app.shows("Added \"Zz\", but it is not listed"));
+}
+
+TEST_CASE("a save under a new name that fails leaves the editor's name alone") {
+  App app;
+  app.open_picker();
+  app.go(SDL_GAMEPAD_BUTTON_DPAD_UP, "New for");
+  app.confirm();
+  REQUIRE(app.shows("My ruleset"));
+  fs::remove_all(app.rulesets());
+  std::ofstream(app.rulesets()) << "a file where the folder should be";
+  app.pad(SDL_GAMEPAD_BUTTON_START);
+  app.type("xyz");
+  app.key(SDLK_RETURN);
+  REQUIRE(app.title() == "Text entry");
+  CHECK(app.shows("could not be saved"));
+  app.pad(SDL_GAMEPAD_BUTTON_EAST);
+  REQUIRE(app.title() == "Edit ruleset");
+  CHECK(app.shows("My ruleset"));
+  CHECK_FALSE(app.shows("My rulesetxyz"));
 }
 
 #ifdef _WIN32
