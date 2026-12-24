@@ -1,0 +1,22 @@
+<rml>
+<head>
+  <title>Online play is not available</title>
+  <link type="text/rcss" href="../assets/theme.rcss"/>
+</head>
+<body data-model="ui">
+  <h1>Online play is not available</h1>
+  <div class="brand-bar"></div>
+  <div class="panel">
+    <p>This PC could not start the encryption that protects online games, so you can't host or join one.</p>
+    <p>Close Mario Party Together and open it again. If that does not help, restart your PC.</p>
+    <p>Games on this PC alone work as usual.</p>
+  </div>
+
+  <div class="btn" data-event-click="back" autofocus="">Back to library</div>
+
+  <div class="hints">
+    <span class="hint"><span class="glyph south"><span class="d n"></span><span class="d w"></span><span class="d e"></span><span class="d s"></span></span>Select</span>
+    <span class="hint"><span class="glyph east"><span class="d n"></span><span class="d w"></span><span class="d e"></span><span class="d s"></span></span>Go back</span>
+  </div>
+</body>
+</rml>

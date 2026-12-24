@@ -30,6 +30,7 @@ enum class Screen {
   ruleset_minigames,  // the editor's minigame pool
   text_entry,         // a name or description, with an on-screen keyboard
   confirm,            // a question before something is lost
+  online_error,       // why online play is not available on this PC (P2-62)
 };
 
 // What the launcher sees of the shell's session (a copy of shell::SessionStatus, so the

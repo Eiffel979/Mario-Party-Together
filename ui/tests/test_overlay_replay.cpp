@@ -635,6 +635,7 @@ struct ScreenData {
   Rml::String pause_title, pause_turn;
   bool has_turn = false, end_pending = false;
   Rml::String end_heading, end_detail, end_replay;
+  bool online_ok = true;
 };
 
 class ScreenContext {
@@ -695,9 +696,10 @@ class ScreenContext {
     c.Bind("end_heading", &d.end_heading);
     c.Bind("end_detail", &d.end_detail);
     c.Bind("end_replay", &d.end_replay);
+    c.Bind("online_ok", &d.online_ok);
     for (const char* name : {"back", "exit_app", "add_dump", "play", "browse_native", "browse_list", "file_open",
                              "import_cancel", "import_retry", "import_library", "import_play", "seat_cycle", "seat_quick",
-                             "start_party", "end_library", "resume", "quit_library", "rulesets"}) {
+                             "start_party", "end_library", "resume", "quit_library", "rulesets", "online_error"}) {
       c.BindEventCallback(name, [](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {});
     }
   }
@@ -799,6 +801,16 @@ TEST_CASE("focus: the D-pad reaches every button of every launcher screen") {
     CHECK(screens.focused() == "Rulesets");
     CHECK(screens.step(ui::NavDir::down));
     CHECK(screens.focused() == "Exit");
+  }
+
+  SUBCASE("Library when online play is not available, and the screen that says why") {
+    d.online_ok = false;
+    d.has_titles = true;
+    d.titles = {{"Title A", "USA, Rev 0", "Ready"}};
+    screens.show("library");
+    screens.check_all_reachable(5);
+    screens.show("online_error");
+    screens.check_all_reachable(1);
   }
 
   SUBCASE("Library without titles, and Add a game dump") {

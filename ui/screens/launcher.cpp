@@ -17,6 +17,7 @@
 #include <map>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <span>
 #include <string>
 #include <utility>
@@ -27,11 +28,13 @@
 #include "focus_rml.h"
 #include "mpt/asset_import/known_dumps.h"
 #include "mpt/input/sdl_input.h"
+#include "mpt/net/crypto/noise.h"
 #include "mpt/ui/model/file_browser.h"
 #include "mpt/ui/model/import_flow.h"
 #include "mpt/ui/model/launcher_flow.h"
 #include "mpt/ui/model/library.h"
 #include "mpt/ui/model/nav_repeat.h"
+#include "mpt/ui/model/net_overlay.h"
 #include "mpt/ui/model/path_text.h"
 #include "mpt/ui/model/seating.h"
 #include "render_sdl.h"
@@ -102,6 +105,16 @@ struct View {
   Rml::String end_heading;
   Rml::String end_detail;
   Rml::String end_replay;
+
+  bool online_ok = true;
+  Rml::String net_strip;
+  Rml::String net_note;
+  Rml::String net_heading;
+  std::vector<Rml::String> net_lines;
+  std::vector<Rml::String> net_facts;
+  std::vector<Rml::String> net_buttons;
+  bool net_progress = false;
+  Rml::String net_width = "0%";
 };
 
 // ---- The native file dialog's answer arrives on another thread --------------------
@@ -123,7 +136,8 @@ void SDLCALL on_dialog_result(void*, const char* const* files, int) {
 }
 
 const char* const kDocuments[] = {"library", "add_dump", "files", "import", "seating", "pause", "session_end",
-                                  "rulesets", "ruleset_detail", "ruleset_editor", "ruleset_minigames", "text_entry", "confirm"};
+                                  "rulesets", "ruleset_detail", "ruleset_editor", "ruleset_minigames", "text_entry", "confirm",
+                                  "online_error", "net_panel", "net_strip"};
 
 const char* document_for(Screen screen) {
   switch (screen) {
@@ -134,6 +148,7 @@ const char* document_for(Screen screen) {
     case Screen::seating: return "seating";
     case Screen::pause: return "pause";
     case Screen::session_end: return "session_end";
+    case Screen::online_error: return "online_error";
     case Screen::playing: return nullptr;
     default: return RulesetScreens::document_for(screen);
   }
@@ -185,7 +200,8 @@ std::string percent(double fraction) {
 
 class Launcher final : public shell::IOverlay {
  public:
-  Launcher(const shell::UiHost& host, fs::path root, std::function<bool(const std::string&)> open_folder)
+  Launcher(const shell::UiHost& host, fs::path root, std::function<bool(const std::string&)> open_folder,
+           OnlineSession online, bool online_ok)
       : host_(host),
         root_(std::move(root)),
         renderer_(SDL_GetRenderer(host.window)),
@@ -193,7 +209,10 @@ class Launcher final : public shell::IOverlay {
         backend_(host.known_dumps, host.cache_dir, host.recipe),
         import_(backend_),
         seating_(*host.ports),
-        rulesets_(flow_, host.user_dir, std::move(open_folder)) {}
+        rulesets_(flow_, host.user_dir, std::move(open_folder)),
+        online_(std::move(online)) {
+    view_.online_ok = online_ok;
+  }
 
   ~Launcher() override {
     if (context_) Rml::RemoveContext(context_->GetName());
@@ -243,11 +262,18 @@ class Launcher final : public shell::IOverlay {
 
   // ---- IOverlay ----
 
-  bool hasFocus() const override { return flow_.has_focus(); }
+  bool hasFocus() const override { return flow_.has_focus() || net_panel_up(); }
 
   bool handleEvent(const SDL_Event& e) override {
     if (!hasFocus()) {
-      // While the game runs only the host pause action is offered (ADR 0010 §3.2).
+      // While the game runs only the host pause action is offered (ADR 0010 §3.2). An online
+      // game cannot be paused by one player: its menu opens over the running game.
+      if (net_.active()) {
+        if (!is_pause_action(e)) return false;
+        net_.open_menu();
+        nav_.clear();
+        return true;
+      }
       if (is_pause_action(e) && flow_.open_pause()) {
         host_.commands->requestPause();
         nav_.clear();
@@ -313,13 +339,17 @@ class Launcher final : public shell::IOverlay {
                           .max_turns = status.max_turns,
                           .replay_path = status.replay_path};
     flow_.sync(status_);
+    const std::optional<NetStatus> net = online_.status ? online_.status() : std::nullopt;
+    if (const std::optional<NetCommand> command = net_.update(net, now_ns / 1000)) on_net_command(*command);
     // Phase 1: seats change only while no session runs (the shell also turns input/'s
     // auto-assign off for the session).
     seating_.set_locked(status.running);
 
     if (import_.poll()) on_import_changed();
     take_dialog_result();
-    if (flow_.has_focus()) {
+    // The game gets the releases while it runs, so a local game starts with nothing held over.
+    if (flow_.screen() == Screen::playing && !net_.active()) panel_keys_.clear();
+    if (hasFocus()) {
       for (NavDir dir : nav_.tick(now_ns)) navigate(dir);
     }
 
@@ -347,7 +377,7 @@ class Launcher final : public shell::IOverlay {
   }
 
   void render(SDL_Renderer* renderer, int, int) override {
-    if (renderer != renderer_ || flow_.screen() == Screen::playing) return;
+    if (renderer != renderer_ || !shown_) return;
     render_.begin_frame();
     context_->Render();
     render_.end_frame();
@@ -372,6 +402,7 @@ class Launcher final : public shell::IOverlay {
   }
 
   void on_key(const SDL_KeyboardEvent& key, bool down) {
+    if (held_over_from_panel(key, down)) return;
     // While a text is typed, Backspace deletes and the space bar is a character
     // (SDL_EVENT_TEXT_INPUT brings it). Escape still leaves.
     if (flow_.screen() == Screen::text_entry && (key.key == SDLK_BACKSPACE || key.key == SDLK_SPACE)) {
@@ -411,6 +442,23 @@ class Launcher final : public shell::IOverlay {
     }
   }
 
+  // A key held since the game must not answer an online panel that came up over it, and a key
+  // held on such a panel must do nothing on the screen after it. Such a key acts again once it
+  // is pressed anew. Without an online panel nothing is ever held over.
+  bool held_over_from_panel(const SDL_KeyboardEvent& key, bool down) {
+    if (!down) {
+      panel_keys_.erase(key.key);
+      return false;
+    }
+    if (net_panel_up()) {
+      panel_keys_.insert(key.key);
+      return key.repeat && is_press_key(key.key);
+    }
+    if (key.repeat) return panel_keys_.contains(key.key);
+    panel_keys_.erase(key.key);
+    return false;
+  }
+
   void on_pad_button(const SDL_GamepadButtonEvent& b, bool down) {
     if (b.button == SDL_GAMEPAD_BUTTON_LEFT_SHOULDER || b.button == SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER) {
       coarse_ = down;  // left and right in the ruleset editor then count by ten
@@ -434,13 +482,17 @@ class Launcher final : public shell::IOverlay {
       case SDL_GAMEPAD_BUTTON_START:
         // Start closes the pause screen, as in the games. The shell masks it until it is
         // released (ADR 0010 §3.3), so the game never sees this press.
+        if (net_panel_up()) {
+          net_.back();  // closes the menu; the other panels stay
+          break;
+        }
         if (flow_.screen() == Screen::pause) resume();
         rulesets_.on_finish();
         break;
       case SDL_GAMEPAD_BUTTON_BACK:
         // On the pause screen Back may be the first half of a Back + Start combination:
         // resuming on it would hand the Start that follows to the game.
-        if (flow_.screen() != Screen::pause) on_back();
+        if (flow_.screen() != Screen::pause && !net_panel_up()) on_back();
         break;
       case SDL_GAMEPAD_BUTTON_EAST:  // back, by position
       case SDL_GAMEPAD_BUTTON_GUIDE: on_back(); break;
@@ -456,6 +508,10 @@ class Launcher final : public shell::IOverlay {
   }
 
   void on_back() {
+    if (net_panel_up()) {
+      net_.back();
+      return;
+    }
     if (RulesetScreens::owns(flow_.screen())) {
       rulesets_.on_back();
       return;
@@ -486,6 +542,29 @@ class Launcher final : public shell::IOverlay {
   // input goes live again (ADR 0010 §3.3), so the UI resumes at once.
   void resume() {
     if (flow_.resume()) host_.commands->requestResume();
+  }
+
+  // ---- Online game (P2-62) ----
+
+  // The panel of an online game lies over the game, and over the end screen until it is read.
+  bool net_panel_up() const {
+    const Screen s = flow_.screen();
+    return net_.view().panel && (s == Screen::playing || s == Screen::pause || s == Screen::session_end);
+  }
+
+  void on_net_command(NetCommand command) {
+    if (command != NetCommand::to_library) {
+      if (online_.command) online_.command(command);
+    } else if (flow_.screen() == Screen::playing || flow_.screen() == Screen::pause) {
+      flow_.quit_to_library();
+      host_.commands->requestStop();
+    }
+  }
+
+  const char* wanted_document() const {
+    if (net_panel_up()) return "net_panel";
+    if (flow_.screen() == Screen::playing && !net_.view().strip.empty()) return "net_strip";
+    return document_for(flow_.screen());
   }
 
   // ---- Actions ----
@@ -687,12 +766,29 @@ class Launcher final : public shell::IOverlay {
     on("seat_quick", [this](const Rml::VariantList&) { seating_.seat_keyboard_and_controller(last_pad_); });
     on("start_party", [this](const Rml::VariantList&) { start_party(); });
     on("end_library", [this](const Rml::VariantList&) { flow_.to_library(); });
+    on("online_error", [this](const Rml::VariantList&) { flow_.go(Screen::online_error); });
+    on("net_press", [this, index_arg](const Rml::VariantList& a) {
+      const int i = index_arg(a, 0);
+      // Only from the buttons on the screen: until the next update they may be those of the
+      // panel before, when two presses come in one pass of the shell's loop.
+      if (i < 0 || !net_panel_up() || net_page_ != net_.view().page) return;
+      if (const std::optional<NetCommand> command = net_.press(static_cast<std::size_t>(i))) on_net_command(*command);
+    });
     on("resume", [this](const Rml::VariantList&) { resume(); });
     on("quit_library", [this](const Rml::VariantList&) {
       flow_.quit_to_library();
       host_.commands->requestStop();
     });
-    rulesets_.bind(c);
+    rulesets_.bind(c);  // registers the lists of texts, too
+    c.Bind("online_ok", &view_.online_ok);
+    c.Bind("net_strip", &view_.net_strip);
+    c.Bind("net_note", &view_.net_note);
+    c.Bind("net_heading", &view_.net_heading);
+    c.Bind("net_lines", &view_.net_lines);
+    c.Bind("net_facts", &view_.net_facts);
+    c.Bind("net_buttons", &view_.net_buttons);
+    c.Bind("net_progress", &view_.net_progress);
+    c.Bind("net_width", &view_.net_width);
     model_ = c.GetModelHandle();
     return true;
   }
@@ -794,6 +890,19 @@ class Launcher final : public shell::IOverlay {
     set("end_detail", view_.end_detail, end.detail);
     set("end_replay", view_.end_replay, end.replay);
 
+    // Online game. The texts are the model's own; nothing in them comes from another PC.
+    const NetView& net = net_.view();
+    set("net_strip", view_.net_strip, Rml::String(net.strip));
+    set("net_note", view_.net_note, Rml::String(net.note));
+    set("net_heading", view_.net_heading, Rml::String(net.heading));
+    set("net_lines", view_.net_lines, std::vector<Rml::String>(net.lines));
+    set("net_facts", view_.net_facts, std::vector<Rml::String>(net.facts));
+    std::vector<Rml::String> buttons;
+    for (const NetButton& b : net.buttons) buttons.push_back(b.label);
+    set("net_buttons", view_.net_buttons, std::move(buttons));
+    set("net_progress", view_.net_progress, net.progress.has_value());
+    set("net_width", view_.net_width, Rml::String(percent(net.progress.value_or(0.0))));
+
     std::vector<TitleId> installed;
     for (const LibraryEntry& e : library_.entries()) installed.push_back(e.title);
     rulesets_.refresh(model_, installed);
@@ -802,8 +911,13 @@ class Launcher final : public shell::IOverlay {
   // ---- Documents and focus ----
 
   void show_current_document() {
-    const char* want = document_for(flow_.screen());
+    const char* want = wanted_document();
+    const bool new_panel = std::exchange(net_page_, net_.view().page) != net_.view().page;
     if (shown_ == want) {
+      if (new_panel && net_panel_up()) {
+        docs_[want]->Focus();
+        focus_at_.reset();
+      }
       // Another question on the same screen: its focus starts at the first answer again.
       if (std::exchange(question_, rulesets_.questions()) != rulesets_.questions() && flow_.screen() == Screen::confirm) {
         docs_[want]->Focus();
@@ -821,7 +935,7 @@ class Launcher final : public shell::IOverlay {
     // picks after it.
     if (want) {
       docs_[want]->Show(Rml::ModalFlag::None,
-                        RulesetScreens::owns(flow_.screen()) ? Rml::FocusFlag::Document : Rml::FocusFlag::Auto);
+                        RulesetScreens::owns(flow_.screen()) || net_panel_up() ? Rml::FocusFlag::Document : Rml::FocusFlag::Auto);
     }
     if (want) {
       if (Rml::Element* text = docs_[want]->GetElementById("read")) reset_text(text);
@@ -940,6 +1054,10 @@ class Launcher final : public shell::IOverlay {
   LauncherFlow flow_;
   Library library_;
   RulesetScreens rulesets_;  // after flow_, which it steps
+  OnlineSession online_;
+  NetOverlay net_;
+  std::size_t net_page_ = 0;             // the panel that the documents show
+  std::set<SDL_Keycode> panel_keys_;     // pressed or held while an online panel was up
   FileBrowser browser_;
   NavRepeat nav_;
   View view_;
@@ -970,7 +1088,10 @@ class Launcher final : public shell::IOverlay {
 std::unique_ptr<shell::IOverlay> make_launcher(const shell::UiHost& host, const LauncherOptions& options) {
   auto open_folder = options.open_folder;
   if (!open_folder) open_folder = [](const std::string& target) { return SDL_OpenURL(target.c_str()); };
-  auto launcher = std::make_unique<Launcher>(host, find_asset_root(options.asset_root), std::move(open_folder));
+  const bool online_ok = options.start_encryption ? options.start_encryption() : net::crypto::initialize();
+  if (!online_ok) std::fprintf(stderr, "ui: libsodium did not initialise, online play is off\n");
+  auto launcher = std::make_unique<Launcher>(host, find_asset_root(options.asset_root), std::move(open_folder),
+                                             options.online, online_ok);
   if (!launcher->init()) return nullptr;
   return launcher;
 }
