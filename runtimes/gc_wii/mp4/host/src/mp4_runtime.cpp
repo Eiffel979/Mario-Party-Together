@@ -12,6 +12,7 @@
 #include "module_loader.h"
 #include "mpt/mp4/stack_guard.h"
 #include "mpt/mp4/state_header.h"
+#include "state_load.h"
 
 #ifndef MPT_MP4_MODULE_BASE
 #error "MPT_MP4_MODULE_BASE comes from runtimes/gc_wii/mp4/layout.cmake"
@@ -68,16 +69,8 @@ static std::string installed_build_id(const std::filesystem::path& module_dir) {
 // (stack_guard.h), so /GS frames a save state carries pass their checks in this process too.
 static Result check_stack_guard(const MptMp4Api* api) {
 #if defined(_WIN32)
-  const std::string id = api->build_id != nullptr ? api->build_id : "";
-  const std::uint64_t expected = stack_guard_constant(id);
-  const std::optional<std::uint64_t> cookie = loaded_module_cookie();
-  if (!cookie) return Result::failure("Mp4Runtime: the game module has no stack guard cookie in its load config");
-  if (*cookie != expected) {
-    char buf[160];
-    std::snprintf(buf, sizeof buf, "Mp4Runtime: the game module's stack guard is %016llx, build %s needs %016llx",
-                  static_cast<unsigned long long>(*cookie), id.c_str(), static_cast<unsigned long long>(expected));
-    return Result::failure(std::string(buf) + "; build the title again");
-  }
+  if (Result r = check_module_cookie(api->build_id != nullptr ? api->build_id : "", loaded_module_cookie()); !r)
+    return Result::failure("Mp4Runtime: " + r.error());
 #else
   (void)api;
 #endif
@@ -196,15 +189,6 @@ AudioChunk Mp4Runtime::audio() {
   return out;
 }
 
-// What this build expects of a state's header (state_header.h).
-static StateExpectation expectation(const MptMp4Api* api) {
-  StateExpectation want;
-  want.build_id = api->build_id != nullptr ? api->build_id : "";
-  want.format = api->state_format();
-  want.guard = stack_guard_constant(want.build_id);
-  return want;
-}
-
 SaveState Mp4Runtime::saveState() {
   SaveState state;
   state.title = TitleId::mp4;
@@ -221,7 +205,7 @@ SaveState Mp4Runtime::saveState() {
     return state;
   }
   state.data.resize(kStateHeaderBytes + size);
-  const StateExpectation want = expectation(api_);
+  const StateExpectation want = expectation_of(api_);
   StateHeader h;
   h.build_id = want.build_id;
   h.platform = want.platform;
@@ -235,18 +219,16 @@ SaveState Mp4Runtime::saveState() {
 Result Mp4Runtime::loadState(const SaveState& state) {
   if (game_ == nullptr) return Result::failure("Mp4Runtime: loadState before boot");
   if (state.title != TitleId::mp4) return Result::failure("Mp4Runtime: the state is not from Mario Party 4");
-  // ADR 0014 rule 4, in order: fingerprint, format, guard, raw size, SHA-256. Nothing has changed yet.
-  std::span<const std::byte> body;
-  StateHeader h;
-  if (Result r = check_state_header(state.data, expectation(api_), body, &h); !r)
+  // ADR 0014 rule 4 (state_load.h): every check before the module writes a byte.
+  bool faulted = false;
+  if (Result r = load_state_checked(api_, game_, state, &faulted); !r) {
+    if (faulted) {
+      // The game may hold part of the state: halt it as faulted (ADR 0014 rule 4), never a quiet refusal.
+      health_.status = RuntimeStatus::faulted;
+      health_.message = "Mp4Runtime: " + r.error();
+    }
     return Result::failure("Mp4Runtime: " + r.error());
-  if (state.format_version != h.format || state.frame != h.frame)
-    return Result::failure("Mp4Runtime: the state's format or frame does not match its header");
-  // The module checks its own trailer and the SDK its layout before either writes a byte.
-  MptMp4Error e = newError();
-  if (api_->load_state(game_, reinterpret_cast<const std::uint8_t*>(body.data()), body.size(), &e) != MPT_MP4_OK)
-    return Result::failure("Mp4Runtime: " + message(e));
-  if (api_->frame(game_) != state.frame) return Result::failure("Mp4Runtime: the state's frame does not match its data");
+  }
   // Status is part of the state (ADR 0011): a halted or faulted state stays so after the load.
   updateHealth(api_->status(game_));
   return Result::success();

@@ -107,7 +107,8 @@ if(TARGET mpt_mp4_runtime)
   target_compile_definitions(mpt_mp4_stub_cookie PRIVATE MPT_STUB_API_SIZE=MPT_MP4_API_SIZE_V1_1 MPT_STUB_FIXED_COOKIE
                              "MPT_STUB_COOKIE_ID=\"${_mp4_stub_cookie_id}\"")
 
-  add_executable(mpt_mp4_loader_tests unit/main.cpp mp4_loader/test_module_loader.cpp mp4_loader/test_state_header.cpp)
+  add_executable(mpt_mp4_loader_tests unit/main.cpp mp4_loader/test_module_loader.cpp mp4_loader/test_state_header.cpp
+    mp4_loader/test_state_load.cpp)
   target_link_libraries(mpt_mp4_loader_tests PRIVATE mpt::mp4_runtime doctest::doctest ${CMAKE_DL_LIBS})
   target_compile_definitions(mpt_mp4_loader_tests PRIVATE
     MPT_MP4_MODULE_BASE=${MPT_MP4_MODULE_BASE}ull
