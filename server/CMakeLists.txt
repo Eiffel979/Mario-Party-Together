@@ -64,6 +64,14 @@ if(MPT_BUILD_TESTS)
              COMMAND ${CMAKE_COMMAND} -E env "MPT_ROOMS_SERVER=$<TARGET_FILE:mpt_room_test_server>"
                      "${MPT_NODE}" --test "${CMAKE_CURRENT_SOURCE_DIR}/tests/conformance/api.test.mjs")
     set_tests_properties(room_service_conformance PROPERTIES TIMEOUT 300)
+    # Both servers side by side. Only where the Worker's development packages are installed
+    # (`npm ci --ignore-scripts` in server/worker, then configure again).
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/worker/node_modules/miniflare/package.json")
+      add_test(NAME room_service_differential
+               COMMAND ${CMAKE_COMMAND} -E env "MPT_ROOMS_SERVER=$<TARGET_FILE:mpt_room_test_server>"
+                       "${MPT_NODE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/conformance/differential.mjs")
+      set_tests_properties(room_service_differential PROPERTIES TIMEOUT 600)
+    endif()
   endif()
 
   # Request handling replayed over seeded mutations: runs everywhere as a plain test. qa runs the
