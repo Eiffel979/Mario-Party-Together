@@ -29,7 +29,7 @@ add_library(mpt_ui_model
 add_library(mpt::ui_model ALIAS mpt_ui_model)
 target_include_directories(mpt_ui_model PUBLIC model/include)
 target_link_libraries(mpt_ui_model
-  PUBLIC mpt::core mpt::asset_import mpt::input mpt::rules mpt::net_lockstep Threads::Threads
+  PUBLIC mpt::core mpt::asset_import mpt::input mpt::rules mpt::net_lockstep mpt::net_lobby Threads::Threads
   PRIVATE nlohmann_json::nlohmann_json)
 mpt_set_warnings(mpt_ui_model)
 

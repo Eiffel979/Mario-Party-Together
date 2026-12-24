@@ -19,6 +19,7 @@
 #include "event_routing.h"
 #include "focus_rml.h"
 #include "mpt/input/sdl_input.h"
+#include "mpt/net/lobby/messages.h"
 #include "mpt/ui/launcher.h"
 #include "net_words.h"
 #include "overlay.h"
@@ -567,6 +568,26 @@ TEST_CASE("online game: the reason it ended stays until it is read") {
     app.net.reset();
     app.pad(SDL_GAMEPAD_BUTTON_SOUTH);
     CHECK(app.title() == "Library");
+  }
+}
+
+TEST_CASE("online game: a player who could not come back reads why") {
+  using net::lobby::RefuseReason;
+  const std::vector<std::pair<std::optional<RefuseReason>, std::string>> reasons = {
+      {RefuseReason::in_session, "30-refused-not-yet"},
+      {RefuseReason::banned, "31-refused-banned"},
+      {RefuseReason::password, "32-refused-password"},
+      {RefuseReason::app_version, "33-refused-version"},
+      {std::nullopt, "34-refused-general"}};
+  for (const auto& [reason, name] : reasons) {
+    App app;
+    app.play(NetRole::peer);
+    if (reason) app.net->refusal = static_cast<std::uint8_t>(*reason);
+    app.end(EndReason::refused);
+    CHECK(app.focused() == "Continue");
+    app.check(name);
+    app.pad(SDL_GAMEPAD_BUTTON_SOUTH);
+    CHECK(app.commands.stops == 1);
   }
 }
 

@@ -2,6 +2,8 @@
 
 #include <algorithm>
 
+#include "mpt/net/lobby/messages.h"
+
 namespace mpt::ui {
 namespace {
 
@@ -236,12 +238,51 @@ void NetOverlay::build_ended(NetView& v) const {
       v.heading = "Coming back did not work";
       v.lines = {"The party so far came out differently on your PC, so you can't join it again."};
       break;
+    case EndReason::refused: build_refused(v); break;
     case EndReason::left:
       v.heading = "You left the game";
       break;
     case EndReason::none:
       v.heading = "The game is over";
       break;
+  }
+}
+
+// Only a player who tried to come back to a running game gets here.
+void NetOverlay::build_refused(NetView& v) const {
+  using net::lobby::RefuseReason;
+  // 0 is no reason. The byte comes from the host's PC, which may be newer than this list.
+  switch (static_cast<RefuseReason>(status_->refusal.value_or(0))) {
+    case RefuseReason::in_session:
+      // Either the host has not noticed yet that this player was gone, or it does not know the
+      // player. It does not say which (ADR 0015 amendment item 17), so neither does this.
+      v.heading = "You could not come back yet";
+      v.lines = {"The host's game did not let you in this time.", "You can try again in a moment."};
+      return;
+    case RefuseReason::banned:
+      v.heading = "You can't come back to this game";
+      v.lines = {"The host does not let you back in.", "If you think this is a mistake, talk to the host."};
+      return;
+    case RefuseReason::password:
+      v.heading = "The room password is needed";
+      v.lines = {"The password was missing or wrong, so you could not come back.", "Ask the host for the password, then try again."};
+      return;
+    case RefuseReason::protocol:
+    case RefuseReason::app_version:
+    case RefuseReason::core_contract:
+    case RefuseReason::platform:
+    case RefuseReason::title:
+    case RefuseReason::dump:
+    case RefuseReason::build_id:
+    case RefuseReason::unpinned:
+      v.heading = "Your version is not the same as the host's";
+      v.lines = {"You could not come back to the game.",
+                 "Check that you and the host have the same version of Mario Party Together and of the game."};
+      return;
+    default:
+      v.heading = "You could not come back";
+      v.lines = {"The host's game did not let you in.", "Ask the host if you can still join."};
+      return;
   }
 }
 
