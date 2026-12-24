@@ -54,6 +54,13 @@ int main(int argc, char** argv) {
     CHECK(api->debug_hash_items != NULL && api->debug_hash_items(NULL, NULL, NULL) == MPT_MP4_ERR_ARGUMENT);
     CHECK(api->debug_perturb(NULL, MPT_MP4_PERTURB_SAMPLE | (5u << 8)) == MPT_MP4_ERR_ARGUMENT);
   }
+  CHECK(api->struct_size >= MPT_MP4_API_SIZE_V1_5 && api->check_state != NULL);
+  {
+    uint64_t frame = 77;
+    uint8_t junk[16];
+    memset(junk, 0, sizeof junk);
+    CHECK(api->check_state(NULL, junk, sizeof junk, &frame, NULL) == MPT_MP4_ERR_ARGUMENT && frame == 77);
+  }
   CHECK(api->struct_size >= MPT_MP4_API_SIZE_V1_4 && api->memory_use != NULL);
   {
     MptMp4MemoryUse use;

@@ -305,6 +305,14 @@ typedef struct MptMp4Api {
    * only. Returns MPT_MP4_ERR_ARGUMENT for a null game, a null `out` or a struct_size below the v1.4
    * size. NULL before v1.4. */
   int32_t (*memory_use)(const MptMp4Game* game, MptMp4MemoryUse* out);
+
+  /* v1.5: every check load_state makes on `data`, without changing the game (ADR 0014 rule 4). On
+   * MPT_MP4_OK, `*frame` (if not NULL) is the frame the state holds: what frame() returns after a
+   * load_state of the same bytes. A host compares it with the frame it expects before it calls
+   * load_state, so a state that would be refused never overwrites the running game. Same refusals
+   * and messages as load_state. Between steps only. NULL before v1.5. */
+  MptMp4Status (*check_state)(const MptMp4Game* game, const uint8_t* data, size_t size, uint64_t* frame,
+                              MptMp4Error* error);
 } MptMp4Api;
 
 typedef enum MptMp4PerturbTarget {
@@ -338,6 +346,7 @@ typedef enum MptMp4PerturbTarget {
 #define MPT_MP4_API_SIZE_V1_2 176u /* adds debug_perturb */
 #define MPT_MP4_API_SIZE_V1_3 192u /* adds debug_deep_hash and debug_hash_items */
 #define MPT_MP4_API_SIZE_V1_4 200u /* adds memory_use */
+#define MPT_MP4_API_SIZE_V1_5 208u /* adds check_state */
 #define MPT_MP4_MEMORY_USE_SIZE_V1_4 160u
 #define MPT_MP4_MEMORY_USE_SIZE_V1_4_IO 176u /* adds dvd_reads and aram_transfers */
 
@@ -347,7 +356,8 @@ MPT_MP4_STATIC_ASSERT(sizeof(MptMp4BootConfig) == MPT_MP4_BOOT_CONFIG_SIZE_V1_0,
 MPT_MP4_STATIC_ASSERT(sizeof(MptMp4Video) == MPT_MP4_VIDEO_SIZE_V1_0, "MptMp4Video v1.0");
 MPT_MP4_STATIC_ASSERT(sizeof(MptMp4Audio) == MPT_MP4_AUDIO_SIZE_V1_0, "MptMp4Audio v1.0");
 MPT_MP4_STATIC_ASSERT(sizeof(MptMp4Party) == MPT_MP4_PARTY_SIZE_V1_0, "MptMp4Party v1.0");
-MPT_MP4_STATIC_ASSERT(sizeof(MptMp4Api) == MPT_MP4_API_SIZE_V1_4, "MptMp4Api v1.4");
+MPT_MP4_STATIC_ASSERT(sizeof(MptMp4Api) == MPT_MP4_API_SIZE_V1_5, "MptMp4Api v1.5");
+MPT_MP4_STATIC_ASSERT(offsetof(MptMp4Api, check_state) == MPT_MP4_API_SIZE_V1_4, "check_state is the v1.5 append");
 MPT_MP4_STATIC_ASSERT(offsetof(MptMp4Api, memory_use) == MPT_MP4_API_SIZE_V1_3, "memory_use is the v1.4 append");
 MPT_MP4_STATIC_ASSERT(sizeof(MptMp4MemoryUse) == MPT_MP4_MEMORY_USE_SIZE_V1_4_IO, "MptMp4MemoryUse v1.4 with I/O counts");
 MPT_MP4_STATIC_ASSERT(offsetof(MptMp4Api, status) == MPT_MP4_API_SIZE_V1_0, "status is the v1.1 append");

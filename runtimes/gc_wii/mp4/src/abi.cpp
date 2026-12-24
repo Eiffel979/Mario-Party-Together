@@ -1299,7 +1299,25 @@ MptMp4Status saveState(const MptMp4Game* game, std::uint8_t* buffer, std::size_t
   return MPT_MP4_OK;
 }
 
-MptMp4Status loadState(MptMp4Game* game, const std::uint8_t* data, std::size_t size, MptMp4Error* error) {
+// A module state's trailer, read and checked (ADR 0014 rule 4). parseState makes every check a load
+// makes, the SDK's included, and writes nothing: check_state is parseState alone, and load_state
+// writes only once it has passed.
+struct ParsedState {
+  std::size_t sdk_size = 0;
+  std::uint32_t flags = 0;
+  std::uint64_t frame_base = 0;
+  std::uint64_t generation_base = 0;
+  std::uint32_t resets = 0;
+  std::uint32_t status = 0;
+  std::string fault_text;
+  std::uint32_t tex_ids = 0;
+  std::uint32_t tlut_ids = 0;
+  std::array<std::byte, mpt::gx::kGxReadbackSize> gx_readback{};
+  std::uint64_t frame = 0;  // frame_base + the SDK frame in the body: what frame() returns after the load
+};
+
+MptMp4Status parseState(const MptMp4Game* game, const std::uint8_t* data, std::size_t size, ParsedState& out,
+                        MptMp4Error* error) {
   if (game == nullptr || data == nullptr || size < 12) {
     setError(error, "load_state: no state");
     return MPT_MP4_ERR_ARGUMENT;
@@ -1312,31 +1330,29 @@ MptMp4Status loadState(MptMp4Game* game, const std::uint8_t* data, std::size_t s
     setError(error, "load_state: not an MP4 module state of this layout version");
     return MPT_MP4_ERR_STATE;
   }
-  const std::size_t sdk_size = size - 12 - trailer;
-  Reader r{data + sdk_size, trailer};
+  out.sdk_size = size - 12 - trailer;
+  Reader r{data + out.sdk_size, trailer};
   const std::string build = r.str();
   const std::uint64_t main_ram = r.u64();
   const std::uint64_t aram = r.u64();
   const std::uint64_t arena = r.u64();
-  const std::uint32_t flags = r.u32();
-  const std::uint64_t frame_base = r.u64();
-  const std::uint64_t generation_base = r.u64();
-  const std::uint32_t resets = r.u32();
-  const std::uint32_t status = r.u32();
-  std::string fault_text;
+  out.flags = r.u32();
+  out.frame_base = r.u64();
+  out.generation_base = r.u64();
+  out.resets = r.u32();
+  out.status = r.u32();
   {
     const std::uint32_t n = r.u32();
     for (std::size_t i = 0; i < kFaultBytes; ++i) {
       const char c = static_cast<char>(r.u8());
-      if (i < n) fault_text.push_back(c);
+      if (i < n) out.fault_text.push_back(c);
     }
     if (n >= kFaultBytes) r.ok = false;
   }
-  const std::uint32_t tex_ids = r.u32();
-  const std::uint32_t tlut_ids = r.u32();
-  std::array<std::byte, mpt::gx::kGxReadbackSize> gx_readback{};
-  for (std::byte& b : gx_readback) b = static_cast<std::byte>(r.u8());
-  if (!r.ok || status > static_cast<std::uint32_t>(Status::faulted)) {
+  out.tex_ids = r.u32();
+  out.tlut_ids = r.u32();
+  for (std::byte& b : out.gx_readback) b = static_cast<std::byte>(r.u8());
+  if (!r.ok || r.left != 0 || out.status > static_cast<std::uint32_t>(Status::faulted)) {
     setError(error, "load_state: damaged trailer");
     return MPT_MP4_ERR_STATE;
   }
@@ -1349,20 +1365,45 @@ MptMp4Status loadState(MptMp4Game* game, const std::uint8_t* data, std::size_t s
     setError(error, "load_state: the state's arena layout (main RAM, ARAM, stacks) differs from this module's");
     return MPT_MP4_ERR_STATE;
   }
-  mpt::Result result = game->sdk->loadState({reinterpret_cast<const std::byte*>(data), sdk_size});
-  if (!result) {
+  std::uint64_t sdk_frame = 0;
+  if (mpt::Result result = game->sdk->checkState({reinterpret_cast<const std::byte*>(data), out.sdk_size}, &sdk_frame);
+      !result) {
     setError(error, "load_state: " + result.error());
     return MPT_MP4_ERR_STATE;
   }
-  game->gameplay_flags = flags;
-  game->frame_base = frame_base;
-  game->generation_base = generation_base;
-  game->resets = resets;
-  game->status = static_cast<Status>(status);
-  game->fault = std::move(fault_text);
-  mpt::gx::set_object_id_counters({tex_ids, tlut_ids});
+  out.frame = out.frame_base + sdk_frame;
+  return MPT_MP4_OK;
+}
+
+MptMp4Status checkState(const MptMp4Game* game, const std::uint8_t* data, std::size_t size, std::uint64_t* frame,
+                        MptMp4Error* error) {
+  ParsedState parsed;
+  const MptMp4Status s = parseState(game, data, size, parsed, error);
+  if (s == MPT_MP4_OK && frame != nullptr) *frame = parsed.frame;
+  return s;
+}
+
+MptMp4Status loadState(MptMp4Game* game, const std::uint8_t* data, std::size_t size, MptMp4Error* error) {
+  ParsedState p;
+  if (const MptMp4Status s = parseState(game, data, size, p, error); s != MPT_MP4_OK) return s;
+  // Nothing has been written yet. Sdk::loadState repeats Sdk::checkState, which has just passed on
+  // these same bytes, so a refusal from here on cannot happen: if it does, the module is wrong, and
+  // the game halts as faulted rather than reporting a refusal that looks harmless.
+  if (mpt::Result result = game->sdk->loadState({reinterpret_cast<const std::byte*>(data), p.sdk_size}); !result) {
+    game->status = Status::faulted;
+    game->fault = "load_state: the SDK refused a state it had accepted: " + result.error();
+    setError(error, game->fault);
+    return MPT_MP4_ERR_STATE;
+  }
+  game->gameplay_flags = p.flags;
+  game->frame_base = p.frame_base;
+  game->generation_base = p.generation_base;
+  game->resets = p.resets;
+  game->status = static_cast<Status>(p.status);
+  game->fault = std::move(p.fault_text);
+  mpt::gx::set_object_id_counters({p.tex_ids, p.tlut_ids});
   // Host byte order, as buildState wrote them (a state only loads into its own build).
-  std::ranges::copy(gx_readback, mpt::gx::gx_readback().begin());
+  std::ranges::copy(p.gx_readback, mpt::gx::gx_readback().begin());
   game->renderer->reset_for_load_state();
   if (game->copy_trap) mpt::mp4::copy_trap_forget();
   game->image = mpt::gx::FrameImage{};
@@ -1465,7 +1506,7 @@ const MptMp4Api kApi = {
     sizeof(MptMp4Api), MPT_MP4_ABI_VERSION, MPT_MP4_BUILD_ID,
     &create, &destroy, &step, &frame, &fault, &frameRate, &stateHash, &saveState, &loadState, &stateFormat,
     &saveMediaGeneration, &saveMedia, &cardFormat, &video, &audio, &rumble, &setReport, &party, &statusOf,
-    &debugPerturb, &debugDeepHash, &debugHashItems, &memoryUse,
+    &debugPerturb, &debugDeepHash, &debugHashItems, &memoryUse, &checkState,
 };
 
 }  // namespace
