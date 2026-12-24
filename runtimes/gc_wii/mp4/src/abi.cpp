@@ -1245,6 +1245,7 @@ mpt::gc::Sdk::TitleStacks titleStacks() {
 std::vector<std::byte> buildState(const MptMp4Game& game) {
   const mpt::gc::Sdk::TitleStacks title = titleStacks();
   std::vector<std::byte> state = game.sdk->saveState(title);
+  if (state.empty()) return state;  // called from inside a frame step (a report sink): refused
   // What the scrub did, through the report sink (OSReport's path), for the dump lane to check (ADR 0014
   // rule 2). A stack it could not resolve is reported, never a reason to fail the save.
   if (game.report != nullptr) {
@@ -1254,9 +1255,9 @@ std::vector<std::byte> buildState(const MptMp4Game& game) {
     char line[256];
     std::snprintf(line, sizeof line,
                   "mp4: save state scrub: stacks %zu whole %zu fresh %zu home %zu unresolved %zu bytes %llu, "
-                  "title stacks %zu, processes %zu with records %zu\n",
+                  "stray %llu, title stacks %zu, processes %zu with records %zu\n",
                   r.stacks, r.whole, r.fresh, r.home_areas, r.unresolved, static_cast<unsigned long long>(r.bytes),
-                  title.stacks.size(), processes, with_record);
+                  static_cast<unsigned long long>(r.stray), title.stacks.size(), processes, with_record);
     game.report(game.report_user, line);
   }
   const std::size_t start = state.size();
@@ -1293,6 +1294,7 @@ MptMp4Status saveState(const MptMp4Game* game, std::uint8_t* buffer, std::size_t
   if (game == nullptr || size == nullptr) return MPT_MP4_ERR_ARGUMENT;
   const std::vector<std::byte> state = buildState(*game);
   *size = state.size();
+  if (state.empty()) return MPT_MP4_ERR_STATE;
   if (buffer == nullptr) return MPT_MP4_OK;
   if (capacity < state.size()) return MPT_MP4_ERR_BUFFER;
   std::memcpy(buffer, state.data(), state.size());
