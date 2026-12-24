@@ -40,6 +40,17 @@ int mpt_co_stack_record(const void* p, size_t size, unsigned long long out[3]);
  * code that calls co_switch, not on game state (ADR 0002 rule 4, #111). */
 void mpt_co_caller_sp_field(const void** addr, size_t* size);
 
+/* For the save-state scrub (ADR 0014 rule 2). The saved stack pointer of the coroutine whose record is
+ * at `p` (one mpt_co_stack_record accepts), or NULL while it is the running one: its record's pointer is
+ * then stale, and its live context is the SDK thread's, which the SDK knows. */
+void* mpt_co_saved_sp(const void* p);
+/* The calling context's saved stack pointer while a coroutine runs, or NULL while the calling context
+ * itself runs (its saved pointer is then stale). */
+void* mpt_co_caller_saved_sp(void);
+/* The first usable byte of the coroutine stack whose record is at `p`, right above its record and
+ * canary; its usable bytes are the record's second field (mpt_co_stack_record). */
+void* mpt_co_stack_lo(const void* p);
+
 #ifdef __cplusplus
 }
 #endif

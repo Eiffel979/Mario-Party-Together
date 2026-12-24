@@ -2,6 +2,7 @@
 
 **Status:** Accepted (architect, 2026-12-15) after qa-reviewer's full-tier review (SR-3) and re-check. This acceptance is Phase 2 gate G2b (`docs/phases/phase-2.md` §6). Revised the same day after qa's first review (B1–B4, N1–N10).
 **Author:** architect, 2026-12-15. **Evidence:** spike S-P1 by runtime-gc-wii (`docs/titles/mp4.md` §27, 2026-12-13 to 12-15).
+**Implementation:** rules 1–4 and rule 10's measured cap for MP4 on Windows, P2-11 (branch `p2-states`, `docs/titles/mp4.md` §31): **accepted by architect, 2026-12-23.** Compressed cap: 32 MiB (kept), against 23,083,548 bytes measured.
 **Closes:** the ADR 0008 §10 save-state exception, and the open Phase 2 item in ADR 0008's amendment "Stack guard values in save states" (points 1, 3, 4, 5 and 6).
 
 ## Context

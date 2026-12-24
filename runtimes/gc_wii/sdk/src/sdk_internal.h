@@ -297,6 +297,8 @@ struct Sdk::Impl {
   detail::SdkState* st = nullptr;
 
   void* host_sp = nullptr;
+  // What the last saveState scrubbed (ADR 0014 rule 2). Host-side, never saved or hashed.
+  mutable Sdk::ScrubReport scrub;
   // Set while a call boundary runs due interrupts on the interrupt coroutine's stack: where the
   // interrupted caller's stack pointer was saved, which that coroutine switches back to. Transient
   // (only inside one SDK call), never in a save state.
@@ -377,6 +379,9 @@ void dispatch(const Event& e);
 // The message argument and other plain temporaries are only abandoned (their memory is not freed); that
 // is the accepted cost of one fault per runtime.
 [[noreturn]] void fatal(const std::string& message);
+// ADR 0014 rule 3 (switch_check.cpp): before a game stack is left, faults the runtime if a frame on it
+// belongs to code outside the image that holds the SDK. Does nothing while the check is off.
+void checkSwitch(const char* where);
 void report(const char* text);
 
 // Subsystem hooks called by the core.

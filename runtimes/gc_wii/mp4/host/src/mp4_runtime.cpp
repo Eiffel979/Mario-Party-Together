@@ -5,10 +5,14 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <optional>
 #include <string>
 #include <vector>
 
 #include "module_loader.h"
+#include "mpt/mp4/stack_guard.h"
+#include "mpt/mp4/state_header.h"
+#include "state_load.h"
 
 #ifndef MPT_MP4_MODULE_BASE
 #error "MPT_MP4_MODULE_BASE comes from runtimes/gc_wii/mp4/layout.cmake"
@@ -61,6 +65,18 @@ static std::string installed_build_id(const std::filesystem::path& module_dir) {
   return first.substr(9);
 }
 
+// ADR 0014 rule 1: the loaded module's /GS cookie is the fixed constant of its build ID
+// (stack_guard.h), so /GS frames a save state carries pass their checks in this process too.
+static Result check_stack_guard(const MptMp4Api* api) {
+#if defined(_WIN32)
+  if (Result r = check_module_cookie(api->build_id != nullptr ? api->build_id : "", loaded_module_cookie()); !r)
+    return Result::failure("Mp4Runtime: " + r.error());
+#else
+  (void)api;
+#endif
+  return Result::success();
+}
+
 Mp4Runtime::Mp4Runtime() = default;
 
 Mp4Runtime::~Mp4Runtime() {
@@ -75,6 +91,10 @@ Result Mp4Runtime::boot(const VerifiedDump& dump, const RuntimeConfig& config) {
       load_module(dump.build_dir / "module" / kModuleFile, static_cast<std::uintptr_t>(MPT_MP4_MODULE_BASE), error,
                   installed_build_id(dump.build_dir / "module"));
   if (api == nullptr) return Result::failure("Mp4Runtime: " + error);
+  if (Result guard = check_stack_guard(api); !guard) {
+    release_module();  // this boot's hold; an earlier boot's hold and game stay as they were
+    return guard;
+  }
   if (holds_module_) release_module();  // a second boot: keep one hold per runtime
   holds_module_ = true;
   api_ = api;
@@ -177,23 +197,38 @@ SaveState Mp4Runtime::saveState() {
   state.frame = api_->frame(game_);
   std::size_t size = 0;
   if (api_->save_state(game_, nullptr, 0, &size) != MPT_MP4_OK) return state;
-  state.data.resize(size);
-  if (api_->save_state(game_, reinterpret_cast<std::uint8_t*>(state.data.data()), size, &size) != MPT_MP4_OK)
+  // One copy: the body goes straight after the header's bytes (state_header.h, ADR 0014 rule 4).
+  state.data.resize(kStateHeaderBytes + size);
+  if (api_->save_state(game_, reinterpret_cast<std::uint8_t*>(state.data.data() + kStateHeaderBytes), size, &size) !=
+      MPT_MP4_OK) {
     state.data.clear();
+    return state;
+  }
+  state.data.resize(kStateHeaderBytes + size);
+  const StateExpectation want = expectation_of(api_);
+  StateHeader h;
+  h.build_id = want.build_id;
+  h.platform = want.platform;
+  h.format = want.format;
+  h.guard = want.guard;
+  h.frame = state.frame;
+  write_state_header(state.data, h, std::span<const std::byte>(state.data).subspan(kStateHeaderBytes));
   return state;
 }
 
 Result Mp4Runtime::loadState(const SaveState& state) {
   if (game_ == nullptr) return Result::failure("Mp4Runtime: loadState before boot");
   if (state.title != TitleId::mp4) return Result::failure("Mp4Runtime: the state is not from Mario Party 4");
-  if (state.format_version != api_->state_format())
-    return Result::failure("Mp4Runtime: state format " + std::to_string(state.format_version) + ", this build reads " +
-                           std::to_string(api_->state_format()));
-  MptMp4Error e = newError();
-  if (api_->load_state(game_, reinterpret_cast<const std::uint8_t*>(state.data.data()), state.data.size(), &e) !=
-      MPT_MP4_OK)
-    return Result::failure("Mp4Runtime: " + message(e));
-  if (api_->frame(game_) != state.frame) return Result::failure("Mp4Runtime: the state's frame does not match its data");
+  // ADR 0014 rule 4 (state_load.h): every check before the module writes a byte.
+  bool faulted = false;
+  if (Result r = load_state_checked(api_, game_, state, &faulted); !r) {
+    if (faulted) {
+      // The game may hold part of the state: halt it as faulted (ADR 0014 rule 4), never a quiet refusal.
+      health_.status = RuntimeStatus::faulted;
+      health_.message = "Mp4Runtime: " + r.error();
+    }
+    return Result::failure("Mp4Runtime: " + r.error());
+  }
   // Status is part of the state (ADR 0011): a halted or faulted state stays so after the load.
   updateHealth(api_->status(game_));
   return Result::success();

@@ -6,6 +6,8 @@
 // is the scheduler: it resumes the best ready thread until that thread blocks,
 // yields or is preempted at an SDK call boundary, and returns once nothing is
 // ready and no virtual interrupt is due before the next field.
+#include <cstddef>
+#include <type_traits>
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
@@ -234,6 +236,7 @@ void runDueOffStack() {
   if (I.irq_return_slot != nullptr) fatal("interrupts re-entered from a call boundary");
   void* caller_sp = nullptr;
   I.irq_return_slot = &caller_sp;
+  checkSwitch("an SDK call boundary (due interrupts)");
   mpt_gc_switch_context(&caller_sp, s.threads[kIrqSlot].ctx_sp);
   if (!stackCanaryIntact(I, kIrqSlot) && !s.faulted) {
     s.faulted = 1;
@@ -343,6 +346,7 @@ void switchToHost() {
   // On the interrupt stack inside runDueOffStack (a fault in a handler), save that coroutine's
   // context, not the interrupted thread's: the thread is still parked in runDueOffStack.
   const std::int32_t slot = I.irq_return_slot != nullptr ? static_cast<std::int32_t>(kIrqSlot) : s.current;
+  checkSwitch("an SDK call boundary");
   mpt_gc_switch_context(&s.threads[slot].ctx_sp, I.host_sp);
 }
 
@@ -920,7 +924,77 @@ void copyArenaOut(std::byte* out, const std::byte* arena, std::size_t size) { st
 #endif
 }  // namespace
 
-std::vector<std::byte> Sdk::saveState() const {
+namespace {
+// ADR 0014 rule 2, on the written copy `out` of the arena at `arena`. See Sdk::saveState in sdk.h.
+void scrubDeadStacks(const Sdk::Impl& I, std::byte* out, const Sdk::TitleStacks& title) {
+  Sdk::ScrubReport report;
+  const SdkState& s = *I.st;
+  const auto copy = [&](const void* p) { return out + (static_cast<const std::byte*>(p) - I.arena); };
+  const auto paint = [&](const std::byte* lo, const std::byte* hi) {
+    if (hi <= lo) return;
+    std::memset(copy(lo), static_cast<int>(Sdk::kStackScrubPaint), static_cast<std::size_t>(hi - lo));
+    report.bytes += static_cast<std::uint64_t>(hi - lo);
+  };
+  struct Range {
+    const std::byte* match_lo;  // a saved stack pointer in [match_lo, hi) belongs to this stack
+    const std::byte* lo;        // the scrub starts here (above the SDK canary)
+    const std::byte* hi;
+  };
+  std::vector<Range> live;
+  std::vector<const std::byte*> sps;
+  for (std::uint32_t i = 0; i < kSlotCount; ++i) {
+    const std::byte* base = I.arena + I.stacks_offset + std::size_t{i} * I.config.thread_stack_bytes;
+    const Range r{base, base + kCanaryBytes, base + I.config.thread_stack_bytes};
+    const ThreadSlot& t = s.threads[i];
+    if (i != kIrqSlot && (t.state == ThreadState::free || t.state == ThreadState::moribund)) {
+      paint(r.lo, r.hi);
+      ++report.whole;
+      continue;
+    }
+    live.push_back(r);
+    // A slot's ctx_sp is written only when that slot switches away. A fault inside an interrupt
+    // handler run at a call boundary (runDueOffStack) goes to the host from the interrupt stack
+    // (switchToHost saves kIrqSlot's pointer), while the interrupted thread stays parked with its
+    // pointer in runDueOffStack's local: that thread's ctx_sp is stale, from its last suspension
+    // before the fault, and its live frames may lie below it. The scrub of a state saved from such
+    // a faulted game can paint those frames. The state's status is faulted (ADR 0011), so it never
+    // runs that thread again, but its stack bytes are not a proof of rule 2.
+    if (t.ctx_sp != nullptr) sps.push_back(static_cast<const std::byte*>(t.ctx_sp));
+  }
+  for (const Sdk::TitleStacks::Stack& st : title.stacks) live.push_back({st.lo, st.lo, st.hi});
+  for (const void* sp : title.saved_sps)
+    if (sp != nullptr) sps.push_back(static_cast<const std::byte*>(sp));
+  const std::size_t frame = detail::context_frame_bytes();
+  const std::size_t home = detail::context_home_area_bytes();
+  for (const Range& r : live) {
+    const std::byte* sp = nullptr;
+    std::size_t found = 0;
+    for (const std::byte* c : sps)
+      if (c >= r.match_lo && c < r.hi) {
+        sp = c;
+        ++found;
+      }
+    if (found != 1 || sp + frame > r.hi) {
+      ++report.unresolved;
+      continue;
+    }
+    ++report.stacks;
+    paint(r.lo, sp);
+    if (detail::context_is_fresh(sp)) {
+      ++report.fresh;
+      paint(sp + frame, r.hi);
+    } else if (home != 0) {
+      paint(sp + frame, std::min(sp + frame + home, r.hi));
+      ++report.home_areas;
+    }
+  }
+  I.scrub = report;
+}
+}  // namespace
+
+const Sdk::ScrubReport& Sdk::lastScrub() const { return impl_->scrub; }
+
+std::vector<std::byte> Sdk::saveState(const TitleStacks& title) const {
   SaveHeader h{kSaveMagic,
                sizeof(SdkState),
                impl_->arena_size,
@@ -933,6 +1007,7 @@ std::vector<std::byte> Sdk::saveState() const {
   std::memcpy(out.data(), &h, sizeof h);
   std::byte* at = out.data() + sizeof h;
   copyArenaOut(at, impl_->arena, impl_->arena_size);
+  scrubDeadStacks(*impl_, at, title);
   at += impl_->arena_size;
   for (const auto& r : impl_->config.state_regions) {
     std::memcpy(at, r.data(), r.size());
@@ -941,7 +1016,7 @@ std::vector<std::byte> Sdk::saveState() const {
   return out;
 }
 
-Result Sdk::loadState(std::span<const std::byte> state) {
+Result Sdk::checkState(std::span<const std::byte> state, std::uint64_t* frame) const {
   if (impl_->st->current >= 0) return Result::failure("loadState inside a frame step");
   SaveHeader h{};
   if (state.size() < sizeof h) return Result::failure("save state too small");
@@ -957,6 +1032,23 @@ Result Sdk::loadState(std::span<const std::byte> state) {
         "save state needs the same arena and code addresses (same build, same process or fixed bases; ADR 0008 §10-11)");
   if (state.size() != sizeof h + impl_->arena_size + h.region_bytes)
     return Result::failure("save state has the wrong size");
+  // The SdkState the copy would restore: it sits at the arena base (Sdk::Sdk).
+  static_assert(std::is_standard_layout_v<SdkState>);
+  const std::byte* st = state.data() + sizeof h;
+  std::uint32_t magic = 0, version = 0;
+  std::memcpy(&magic, st + offsetof(SdkState, magic), sizeof magic);
+  std::memcpy(&version, st + offsetof(SdkState, version), sizeof version);
+  if (magic != impl_->st->magic || version != impl_->st->version)
+    return Result::failure("save state's SDK state is damaged or from another SDK version");
+  if (frame != nullptr) std::memcpy(frame, st + offsetof(SdkState, frame), sizeof *frame);
+  return Result::success();
+}
+
+// ADR 0014 rule 4: everything that can refuse runs (checkState) before the first byte is written.
+Result Sdk::loadState(std::span<const std::byte> state) {
+  if (Result r = checkState(state, nullptr); !r) return r;
+  SaveHeader h{};
+  std::memcpy(&h, state.data(), sizeof h);
   const std::byte* at = state.data() + sizeof h;
 #if defined(MPT_GC_ASAN_ARENA)
   // The shadow describes the frames and heaps from before the load, not the loaded ones: clear it.

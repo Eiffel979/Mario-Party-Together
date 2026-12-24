@@ -250,6 +250,28 @@ void* make_context(void* stack_lo, std::size_t stack_size, ContextEntry entry, v
 
 #endif
 
+std::size_t context_frame_bytes() { return kFrameBytes; }
+
+std::size_t context_home_area_bytes() {
+#if defined(_WIN32)
+  return 32;
+#else
+  return 0;
+#endif
+}
+
+bool context_is_fresh(const void* sp) {
+  std::uint64_t ret = 0;
+  std::memcpy(&ret, static_cast<const unsigned char*>(sp) + kFrameBytes - 8, 8);
+  return ret == reinterpret_cast<std::uintptr_t>(&mpt_gc_context_trampoline);
+}
+
+bool is_context_trampoline_return(std::uintptr_t pc) {
+  // The trampoline is a few instructions: its only call returns to the ud2 right after it.
+  const auto t = reinterpret_cast<std::uintptr_t>(&mpt_gc_context_trampoline);
+  return pc > t && pc < t + 32;
+}
+
 }  // namespace mpt::gc::detail
 
 // ---- The C API for game-side coroutines (mpt_gc/coro.h) ----------------------------------------------

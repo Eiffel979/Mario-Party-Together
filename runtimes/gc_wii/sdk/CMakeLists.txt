@@ -11,10 +11,17 @@ add_library(mpt_gc_sdk STATIC
   src/layout.cpp
   src/os.cpp
   src/sdk.cpp
+  src/switch_check.cpp
   src/thp.cpp
   src/vi_pad.cpp
 )
 add_library(mpt::gc_sdk ALIAS mpt_gc_sdk)
+# ADR 0014 rule 3: the switch check (src/switch_check.cpp) is on in Debug builds and with this option. The
+# MP4 recipe passes it to the module build (MPT_MP4_RECIPE_SWITCH_CHECK), which puts it in the build ID.
+option(MPT_GC_SWITCH_CHECK "Check at every switch that no frame outside the game module is live (ADR 0014 rule 3)" OFF)
+if(MPT_GC_SWITCH_CHECK)
+  target_compile_definitions(mpt_gc_sdk PRIVATE MPT_GC_SWITCH_CHECK=1)
+endif()
 target_include_directories(mpt_gc_sdk PUBLIC include "${MPT_CORE_INCLUDE_DIR}")
 target_compile_features(mpt_gc_sdk PUBLIC cxx_std_20)
 
@@ -72,6 +79,7 @@ if(MPT_BUILD_TESTS)
     tests/test_math.cpp
     tests/test_pad_vi.cpp
     tests/test_scheduler.cpp
+    tests/test_save_scrub.cpp
     tests/test_state.cpp
     tests/test_thp.cpp
     tests/thp_encoder.h

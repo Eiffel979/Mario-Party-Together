@@ -84,7 +84,7 @@ if(TARGET mpt_mp4_runtime)
   # old_base: a v1.1 stub at the module base before ADR 0008's 2026-11-07 ruling. cross: a v1.1 stub
   # whose image crosses a 4 GiB boundary (linked 64 KiB below one, with a larger image).
   set(_mp4_stub_cross_base "0x5B97FFFF0000")
-  foreach(_stub v11 v10 no_export old_base cross)
+  foreach(_stub v11 v10 no_export old_base cross cookie)
     add_library(mpt_mp4_stub_${_stub} MODULE mp4_loader/stub_module.cpp)
     target_include_directories(mpt_mp4_stub_${_stub} PRIVATE "${PROJECT_SOURCE_DIR}/runtimes/gc_wii/mp4/include")
     set_target_properties(mpt_mp4_stub_${_stub} PROPERTIES PREFIX "" CXX_VISIBILITY_PRESET hidden)
@@ -102,8 +102,13 @@ if(TARGET mpt_mp4_runtime)
   target_compile_definitions(mpt_mp4_stub_no_export PRIVATE MPT_STUB_NO_EXPORT)
   target_compile_definitions(mpt_mp4_stub_old_base PRIVATE MPT_STUB_API_SIZE=MPT_MP4_API_SIZE_V1_1)
   target_compile_definitions(mpt_mp4_stub_cross PRIVATE MPT_STUB_API_SIZE=MPT_MP4_API_SIZE_V1_1 MPT_STUB_BIG_IMAGE)
+  # ADR 0014 rule 1: a stub with the game module's fixed cookie, for loaded_module_cookie().
+  set(_mp4_stub_cookie_id "mp4-0123456789abcdef")
+  target_compile_definitions(mpt_mp4_stub_cookie PRIVATE MPT_STUB_API_SIZE=MPT_MP4_API_SIZE_V1_1 MPT_STUB_FIXED_COOKIE
+                             "MPT_STUB_COOKIE_ID=\"${_mp4_stub_cookie_id}\"")
 
-  add_executable(mpt_mp4_loader_tests unit/main.cpp mp4_loader/test_module_loader.cpp)
+  add_executable(mpt_mp4_loader_tests unit/main.cpp mp4_loader/test_module_loader.cpp mp4_loader/test_state_header.cpp
+    mp4_loader/test_state_load.cpp)
   target_link_libraries(mpt_mp4_loader_tests PRIVATE mpt::mp4_runtime doctest::doctest ${CMAKE_DL_LIBS})
   target_compile_definitions(mpt_mp4_loader_tests PRIVATE
     MPT_MP4_MODULE_BASE=${MPT_MP4_MODULE_BASE}ull
@@ -112,9 +117,11 @@ if(TARGET mpt_mp4_runtime)
     "MPT_STUB_NO_EXPORT=\"$<TARGET_FILE:mpt_mp4_stub_no_export>\""
     "MPT_STUB_OLD_BASE=\"$<TARGET_FILE:mpt_mp4_stub_old_base>\""
     "MPT_STUB_CROSS=\"$<TARGET_FILE:mpt_mp4_stub_cross>\""
+    "MPT_STUB_COOKIE=\"$<TARGET_FILE:mpt_mp4_stub_cookie>\""
+    "MPT_STUB_COOKIE_ID=\"${_mp4_stub_cookie_id}\""
     MPT_STUB_CROSS_BASE=${_mp4_stub_cross_base}ull)
   add_dependencies(mpt_mp4_loader_tests mpt_mp4_stub_v11 mpt_mp4_stub_v10 mpt_mp4_stub_no_export
-                   mpt_mp4_stub_old_base mpt_mp4_stub_cross)
+                   mpt_mp4_stub_old_base mpt_mp4_stub_cross mpt_mp4_stub_cookie)
   mpt_set_warnings(mpt_mp4_loader_tests)
   add_test(NAME mp4_module_loader COMMAND mpt_mp4_loader_tests)
 endif()
@@ -127,7 +134,7 @@ set_tests_properties(replay_check_rejects_non_replay PROPERTIES PASS_REGULAR_EXP
 # The dump lane (P1-20d, ADR 0006): manual and local only. Skipped (exit 77) unless
 # MPT_DUMP_DIR is set; see tests/dump_lane/README.md. Run it with: ctest -L dump
 # It plays every real title the shell registers (P1-16), building each from the dump with asset-import.
-add_executable(mpt_dump_lane dump_lane/main.cpp dump_lane/e2.h dump_lane/crash_report.h dump_lane/path_guard.h dump_lane/real_titles.h dump_lane/png.h dump_lane/watch.h
+add_executable(mpt_dump_lane dump_lane/main.cpp dump_lane/e2.h dump_lane/crash_report.h dump_lane/path_guard.h dump_lane/real_titles.h dump_lane/png.h dump_lane/watch.h dump_lane/state_trip.h
   dump_lane/supervise.h dump_lane/stack_guard.h dump_lane/expected_crash.h dump_lane/dump_lane.h dump_lane/stack_chk_fail.cpp)
 target_link_libraries(mpt_dump_lane PRIVATE mpt::core mpt::asset_import mpt::shell_core)
 target_compile_definitions(mpt_dump_lane PRIVATE
@@ -137,6 +144,9 @@ target_compile_definitions(mpt_dump_lane PRIVATE
 mpt_generate_title_registration(mpt_dump_lane)
 if(TARGET mpt_mp4_runtime)
   target_link_libraries(mpt_dump_lane PRIVATE mpt::mp4_runtime)
+  # ADR 0014 rule 10: the dump lane measures states' zstd level 3 size (state_trip.h).
+  find_package(zstd CONFIG REQUIRED)
+  target_link_libraries(mpt_dump_lane PRIVATE zstd::libzstd)
   target_compile_definitions(mpt_dump_lane PRIVATE MPT_DUMP_LANE_MP4)
   # The MP4 module's layout probe mode, for --layout-probe (dump_lane/layout_perturbation.cmake).
   if(DEFINED MPT_MP4_RECIPE_LAYOUT_PROBE)
