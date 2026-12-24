@@ -137,7 +137,7 @@ MP4's game source is Party Board (ADR 0009). It builds on aurora for GX, GD, MTX
     - The job logs the Mesa and Vulkan-loader versions.
     - The remaining time-box (about 4 days) applies. If G-a or G-b cannot be made to pass on Linux within it, fallback (c) applies as written.
     - Comparing GX stream hashes across OSes needs the fixed arena address (ADR 0008 §11). It is a P1-16/M1 check, not part of the gate.
-  - **vcpkg ports.** The ports are `abseil`, `xxhash`, `fmt`, `libpng` (which brings `zlib`), `sqlite3` and `tracy`. `tracy` is used **for its headers only**: `TRACY_ENABLE` is never defined, and `Tracy::TracyClient` is never linked into anything. **`zstd` is dropped** (only `AURORA_CACHE_USE_ZSTD` needs it, and that stays off).
+  - **vcpkg ports.** The ports are `abseil`, `xxhash`, `fmt`, `libpng` (which brings `zlib`), `sqlite3` and `tracy`. `tracy` is used **for its headers only**: `TRACY_ENABLE` is never defined, and `Tracy::TracyClient` is never linked into anything. **`zstd` is dropped** (only `AURORA_CACHE_USE_ZSTD` needs it, and that stays off). **The MP4 game module links none of these ports** (ADR 0009, P2-21 amendment item 8): abseil is built from `dawn.lock`'s pinned source, fmt, xxhash and tracy are used as headers only, and the renderer links no SDL3, libpng or zlib. On Windows, sqlite3 is the system's `winsqlite3.dll`. Builds without the module (the unit tests and golden scenes) still use the ports.
     - The ports go in a vcpkg manifest feature `gc-wii`, so builds of `core/`, `input/` and `asset-import` alone do not pay abseil's build time.
     - The `ci-*` presets and every preset that builds `runtimes/gc_wii` enable the feature.
     - Architect lands these ports in the first P1-14 PR.
@@ -146,7 +146,7 @@ MP4's game source is Party Board (ADR 0009). It builds on aurora for GX, GD, MTX
     - The root finds it with `find_package(Dawn CONFIG REQUIRED PATHS ${MPT_DAWN_PREFIX} NO_DEFAULT_PATH)` and adds `<prefix>/include` itself. Dawn is never brought in through `add_subdirectory` or FetchContent.
     - aurora's `CMakeLists.txt` is never included. `runtimes/gc_wii/gx/CMakeLists.txt` lists the pin's sources explicitly, in three targets:
       - front end plus MTX, into the game module, under ADR 0008 flags;
-      - the host-side renderer, linking Dawn, SDL3, sqlite3, libpng, abseil, xxhash and fmt;
+      - the host-side renderer, linking Dawn, SDL3, sqlite3, libpng, abseil, xxhash and fmt (in the MP4 game module since P2-13: Dawn, the Windows SDK's winsqlite3 and abseil from source only; ADR 0009 item 8);
       - the null stubs, with no Dawn.
     - A configure-time check fails if a listed source is missing at the pin, so a pin bump that moves files is caught.
   - **Root options** (architect-owned, land with the ports):
