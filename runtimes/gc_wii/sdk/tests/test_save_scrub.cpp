@@ -103,7 +103,11 @@ TEST_CASE("saveState scrubs dead stack in the written copy and never in the live
   CHECK(r.unresolved == 0);
   CHECK(r.stacks == 4);  // the root thread, the interrupt coroutine, the worker and the title coroutine
   CHECK(r.whole == kMaxThreads - 2);  // every other SDK thread slot is free
-  CHECK(r.home_areas + r.fresh == r.stacks);
+#if defined(_WIN32)
+  CHECK(r.home_areas + r.fresh == r.stacks);  // Win64: every suspended switch call has a home area
+#else
+  CHECK(r.home_areas == 0);  // SysV has no home area
+#endif
   CHECK(r.bytes > 0);
 
   // Every byte the scrub changed is paint in the copy, and the dead frames are gone.
@@ -123,7 +127,12 @@ TEST_CASE("saveState scrubs dead stack in the written copy and never in the live
   const std::size_t co_lo = static_cast<std::size_t>(g_co->stack - sdk->arenaBase());
   const std::size_t co_sp = static_cast<std::size_t>(static_cast<std::byte*>(g_co->sp) - sdk->arenaBase());
   for (std::size_t i = co_lo; i < co_sp; ++i) REQUIRE(copy[i] == Sdk::kStackScrubPaint);
-  for (std::size_t i = co_sp; i < co_sp + 264; ++i) REQUIRE(copy[i] == before[i]);
+#if defined(_WIN32)
+  constexpr std::size_t kSavedFrame = 272;  // the Win64 switch frame, return address included
+#else
+  constexpr std::size_t kSavedFrame = 64;  // the SysV switch frame
+#endif
+  for (std::size_t i = co_sp; i < co_sp + kSavedFrame; ++i) REQUIRE(copy[i] == before[i]);
 }
 
 TEST_CASE("a scrubbed state loads and runs on to the same hashes as the run that saved it") {
@@ -156,6 +165,7 @@ TEST_CASE("a stack with no saved stack pointer in it is left as it is and report
   CHECK(sdk->lastScrub().stacks == 3);
 }
 
+#if defined(_WIN32) && defined(_M_X64)
 namespace {
 int g_compares = 0;
 int compareAndWait(const void* a, const void* b) {
@@ -171,6 +181,10 @@ void qsortGameMain(void*) {
   for (;;) VIWaitForRetrace();
 }
 
+}  // namespace
+#endif
+
+namespace {
 struct SwitchCheckOn {
   bool was = switchCheck();
   SwitchCheckOn() { setSwitchCheck(true); }
