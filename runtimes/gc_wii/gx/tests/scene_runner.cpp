@@ -5,6 +5,11 @@
 //
 //   mpt_gx_scenes[_null] --out <dir> [--frames N] [--scale S] [--api automatic|d3d12|vulkan|d3d11|dawn_null]
 //                        [--allow-software-adapter] [--png] [--check-probes <golden file> [--tolerance T]]
+//                        [--keep-cache]
+//
+// --keep-cache keeps <dir>/cache (the pipeline and shader caches) from the last run instead of starting
+// empty, for cold-against-warm comparisons. The Dawn build then prints, on stdout, the wall time of the
+// whole run and of each scene's first frame, and aurora's pipeline counters: a harness measurement only.
 //
 // The GX-side columns (gx, stream, bytes) must be identical between the null and dawn renderers (G-c),
 // and between runs. The img column must be identical between two dawn runs on one machine (G-e).
@@ -15,10 +20,14 @@
 #include <dolphin/gx.h>
 
 #include "dolphin/gx/__gx.h"
+#ifdef MPT_GX_TEST_PNG
+#include <aurora/gfx.h>
+#endif
 #include "gx/command_processor.hpp"
 
 #include <xxhash.h>
 
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -78,6 +87,7 @@ int main(int argc, char** argv) {
   int frames = 3;
   int tolerance = 8;
   bool png = false;
+  bool keep_cache = false;
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
     auto next = [&]() -> std::string { return i + 1 < argc ? argv[++i] : std::string{}; };
@@ -86,6 +96,7 @@ int main(int argc, char** argv) {
     else if (a == "--scale") config.internal_scale = static_cast<uint32_t>(std::atoi(next().c_str()));
     else if (a == "--api") config.api = parse_api(next());
     else if (a == "--png") png = true;
+    else if (a == "--keep-cache") keep_cache = true;
     else if (a == "--allow-software-adapter") config.allow_software_adapter = true;
     else if (a == "--check-probes") golden = next();
     else if (a == "--tolerance") tolerance = std::atoi(next().c_str());
@@ -97,9 +108,10 @@ int main(int argc, char** argv) {
   std::error_code ec;
   fs::create_directories(out, ec);
   config.cache_dir = (out / "cache").string();
-  fs::remove_all(config.cache_dir, ec);
+  if (!keep_cache) fs::remove_all(config.cache_dir, ec);
   fs::create_directories(config.cache_dir, ec);
 
+  const auto run_start = std::chrono::steady_clock::now();
   arena_init();
   std::string error;
   auto renderer = mpt::gx::create_renderer(config, error);
@@ -118,12 +130,17 @@ int main(int argc, char** argv) {
   std::map<ProbeKey, Rgba> measured;
   for (const Scene& scene : scenes()) {
     for (int f = 0; f < frames; ++f) {
+      const auto frame_start = std::chrono::steady_clock::now();
       XXH3_64bits_reset(g_stream);
       g_streamBytes = 0;
       renderer->begin_frame();
       scene.draw();
       mpt::gx::FrameImage image;
       renderer->end_frame(&image);
+      if (f == 0 && keep_cache) {
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - frame_start).count();
+        std::printf("timing %s first_frame_ms=%.2f\n", scene.name, ms);
+      }
       const uint64_t stream = XXH3_64bits_digest(g_stream);
       const uint64_t gx = XXH3_64bits(__gx, sizeof(*__gx));
       const uint64_t img = image.rgba.empty() ? 0 : XXH3_64bits(image.rgba.data(), image.rgba.size());
@@ -149,6 +166,16 @@ int main(int argc, char** argv) {
     }
   }
   res.close();
+  if (keep_cache) {
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - run_start).count();
+#ifdef MPT_GX_TEST_PNG
+    const AuroraStats* st = aurora_get_stats();
+    std::printf("timing total_ms=%.1f created_pipelines=%u queued_pipelines=%u\n", ms, st->createdPipelines,
+                st->queuedPipelines);
+#else
+    std::printf("timing total_ms=%.1f\n", ms);
+#endif
+  }
   renderer.reset();
   (void)png;
 
