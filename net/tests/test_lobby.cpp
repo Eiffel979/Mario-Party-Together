@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -1672,6 +1673,20 @@ TEST_CASE("B1: a starting peer keeps the host's early ConfirmedInputs for its dr
     REQUIRE(rig.lobby->phase() == LobbyPhase::started);
     CHECK(keptConfirmed(*rig.lobby) == 0);
   }
+  SUBCASE("after a cancel, until its next Ready: malformed again") {
+    Rig rig(net, keys);
+    toLobby(rig);
+    startAndReady(rig, 1);
+    REQUIRE(rig.host.send(MsgType::start_cancelled, encodeStartCancelled(1)));
+    // The next attempt sends an image, so the peer holds its Ready until it has it.
+    REQUIRE(rig.host.send(MsgType::start_session, session(2, true)));
+    rig.run(net, 300 * kMillisecond);
+    REQUIRE(rig.lobby->phase() == LobbyPhase::starting);
+    REQUIRE(rig.lobby->waitingForMedia());
+    rig.early(1, block, confirmed);
+    rig.run(net, 300 * kMillisecond);
+    CHECK(rig.lobby->closeReason() == CloseReason::malformed);
+  }
   SUBCASE("before its Ready (still waiting for the image): malformed") {
     Rig rig(net, keys);
     toLobby(rig);
@@ -1763,4 +1778,133 @@ TEST_CASE("B2: start() waits while a member still waits for the offer it would n
   REQUIRE(room.host->isReady(1));
   CHECK_FALSE(room.host->start());
   CHECK(room.host->phase() == LobbyPhase::lobby);
+}
+
+// Test-only: the host's connection for a member, read from HostLobby's private map through the
+// explicit-instantiation access rule, so no public call is added for it.
+namespace {
+template <typename Tag, typename Tag::type M>
+struct RobMember {
+  friend typename Tag::type get(Tag) { return M; }
+};
+struct ByConnTag {
+  using type = std::map<ConnectionId, PeerId> HostLobby::*;
+  friend type get(ByConnTag);
+};
+template struct RobMember<ByConnTag, &HostLobby::by_conn_>;
+
+ConnectionId hostConnOf(Room& room, PeerId peer) {
+  for (const auto& [c, p] : (*room.host).*get(ByConnTag{})) {
+    if (p == peer) return c;
+  }
+  return 0;
+}
+
+// Fills the host's reliable queue towards one member, so the next message cannot be queued.
+void fillQueue(Room& room, ConnectionId c) {
+  std::vector<std::byte> junk(60000);
+  for (const std::size_t n : {std::size_t{60000}, std::size_t{1000}, std::size_t{1}}) {
+    junk.resize(n);
+    while (room.host_node.endpoint.sendReliable(c, 0x7001, junk, false)) {
+    }
+  }
+}
+}  // namespace
+
+TEST_CASE("B3: a member whose StartSession cannot be queued is dropped; the others stay and start next time") {
+  for (int full = 0; full < 3; ++full) {
+    CAPTURE(full);
+    Room room({});
+    room.net.setDefaultProfile(*profileByName("lan"));
+    Joiner* j[3];
+    for (int i = 0; i < 3; ++i) {
+      j[i] = &room.join(static_cast<std::uint8_t>(i + 1));
+      room.run(1 * kSecond);
+    }
+    for (Joiner* x : j) REQUIRE(x->lobby->setReady(true));
+    room.run(1 * kSecond);
+    const PeerId gone = *j[full]->lobby->self();
+    const ConnectionId hc = hostConnOf(room, gone);
+    REQUIRE(hc != 0);
+    j[full]->frozen = true;
+    fillQueue(room, hc);
+    CHECK_FALSE(room.host->start());
+    CHECK(room.host->phase() == LobbyPhase::lobby);
+    CHECK(room.host->peers().size() == 2);
+    room.run(2 * kSecond);
+    for (int i = 0; i < 3; ++i) {
+      if (i == full) continue;
+      CHECK(j[i]->lobby->phase() == LobbyPhase::lobby);
+      REQUIRE(j[i]->lobby->setReady(true));
+    }
+    room.run(1 * kSecond);
+    REQUIRE(room.host->start());
+    room.run(3 * kSecond);
+    for (int i = 0; i < 3; ++i) {
+      if (i != full) CHECK(j[i]->lobby->phase() == LobbyPhase::started);
+    }
+  }
+}
+
+TEST_CASE("B2: a change made just before start() reaches every member ahead of StartSession") {
+  Room room({});
+  std::vector<std::unique_ptr<Raw>> keep;
+  Raw& p = rawMember(room, keep, 1);
+  REQUIRE(p.send(MsgType::set_ready, encodeSetReady(SetReady{true, room.host->offerHash()})));
+  step(room, {&p}, 500 * kMillisecond);
+  REQUIRE(room.host->isReady(1));
+  REQUIRE(room.host->setInputDelay(9));
+  REQUIRE(room.host->start());  // in the same tick
+  step(room, {&p}, 500 * kMillisecond);
+  bool state_with_change = false;
+  bool order_ok = false;
+  for (const auto& m : p.got) {
+    if (m.type == ty(MsgType::lobby_state)) {
+      const auto st = decodeLobbyState(m.body);
+      REQUIRE(st);
+      if (st->input_delay == 9) state_with_change = true;
+    }
+    if (m.type == ty(MsgType::start_session)) {
+      order_ok = state_with_change;
+      break;
+    }
+  }
+  CHECK(order_ok);
+}
+
+TEST_CASE("B2: no LobbyState names an offer the budget still holds back") {
+  Room room({});
+  room.net.setDefaultProfile(*profileByName("lan"));
+  std::vector<std::unique_ptr<Raw>> keep;
+  Raw& p = rawMember(room, keep, 1);
+  step(room, {&p}, 1 * kSecond);
+  // p hears nothing for 3 s, so its queue holds the offers until the budget holds the next back.
+  room.net.addLinkOutage(room.host_node.ep, p.node.ep, room.net.now(), room.net.now() + 3 * kSecond);
+  for (char c = 'b'; c <= 'g'; ++c) {
+    auto r = rulesetOfSize(60000);
+    const auto text = std::string(reinterpret_cast<const char*>(r.data()), r.size());
+    r[text.rfind('a')] = static_cast<std::byte>(c);
+    REQUIRE(room.host->setRuleset(r));
+    (void)room.host->setInputDelay(static_cast<std::uint8_t>(3 + (c - 'b')));
+    step(room, {&p}, kTickUs);
+  }
+  for (int t = 0; t < 60; ++t) {  // states keep coming due while the offer waits
+    (void)room.host->setInputDelay(static_cast<std::uint8_t>(2 + t % 13));
+    step(room, {&p}, kTickUs);
+  }
+  step(room, {&p}, 10 * kSecond);
+  std::vector<Sha256> held;
+  std::size_t states = 0;
+  for (const auto& m : p.got) {
+    if (m.type == ty(MsgType::ruleset_offer)) held.push_back(mpt::Sha256::of(m.body));
+    if (m.type == ty(MsgType::lobby_state)) {
+      const auto st = decodeLobbyState(m.body);
+      REQUIRE(st);
+      CHECK(std::find(held.begin(), held.end(), st->offer_hash) != held.end());
+      ++states;
+    }
+  }
+  CHECK(states > 0);
+  REQUIRE_FALSE(held.empty());
+  CHECK(held.back() == room.host->offerHash());  // the held one went out once there was room
 }

@@ -699,3 +699,47 @@ TEST_CASE("A2: rejoinRefusal() takes only a valid Refuse") {
   CHECK_FALSE(check.decode(std::vector<std::byte>{std::byte{0xFF}}));
   CHECK_FALSE(check.decode(std::vector<std::byte>(300, std::byte{1})));
 }
+
+TEST_CASE("A2: a Refuse is the door's answer only before RejoinAccepted, and only to a rejoiner") {
+  GateRoom s;  // for the seat table, the identity and the compressor
+  s.go();
+  const auto& known = *s.pls[0]->started();
+  // A host the test drives.
+  Proc host(s.net);
+  const auto keys = crypto::generateKeyPair();
+  host.endpoint.listen(keys);
+  for (const bool rejoining : {true, false}) {
+    CAPTURE(rejoining);
+    Proc me(s.net);
+    me.boot(0xFEED);
+    const ConnectionId c = me.endpoint.connect(host.socket.address(), keys.public_key, s.net.now());
+    ConnectionId at_host = 0;
+    bool up = false;
+    for (int t = 0; t < 200 && !(up && at_host != 0); ++t) {
+      s.net.advanceBy(kFrameUs);
+      for (auto& e : host.endpoint.poll(s.net.now())) {
+        if (const auto* x = std::get_if<EvConnected>(&e)) at_host = x->id;
+      }
+      for (auto& e : me.endpoint.poll(s.net.now())) {
+        if (std::get_if<EvConnected>(&e)) up = true;
+      }
+    }
+    REQUIRE(up);
+    REQUIRE(at_host != 0);
+    ls::PeerDriver d(me.endpoint, c, known.seats, static_cast<ls::PeerId>(*s.pls[0]->self()), known.input_delay, me.stepper, padsAt);
+    d.enableRecovery(ls::PeerRecovery{s.identity, &s.compressor, ls::JoinKind::private_room, rejoining, 600, lb::rejoinRefusal()});
+    if (rejoining) {
+      REQUIRE(host.endpoint.sendReliable(at_host, static_cast<std::uint16_t>(ls::RecoveryMsg::rejoin_accepted),
+                                         ls::encodeRejoinAccepted(ls::RejoinAccepted{known.input_delay, 0, 0}), true));
+    }
+    REQUIRE(host.endpoint.sendReliable(at_host, static_cast<std::uint16_t>(lb::MsgType::refuse),
+                                       lb::encodeRefuse(lb::Refuse{lb::RefuseReason::in_session, {}}), true));
+    for (int t = 0; t < 200 && d.state() != ls::SessionState::ended; ++t) {
+      s.net.advanceBy(kFrameUs);
+      (void)host.endpoint.poll(s.net.now());
+      d.tick(s.net.now());
+    }
+    CHECK(d.endReason() == ls::EndReason::malformed);
+    CHECK_FALSE(d.refusal());
+  }
+}
