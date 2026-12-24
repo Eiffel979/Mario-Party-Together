@@ -87,7 +87,10 @@ __attribute__((noinline)) std::string foreignFrameOnStack() {
   const auto top = reinterpret_cast<std::uintptr_t>(reinterpret_cast<NT_TIB*>(NtCurrentTeb())->StackBase);
   for (int depth = 0; depth < 512; ++depth) {
     const std::uintptr_t pc = ctx.Rip;
-    if (pc == 0) return {};
+    // A zero program counter is not the end of a context: every game context ends in the trampoline
+    // (above). It means the unwind lost its way, so the walk is incomplete and cannot prove the rule.
+    if (pc == 0) return "the frame walk reached a zero return address at frame " + std::to_string(depth) +
+                        " before the context's first frame (incomplete walk)";
     if (is_context_trampoline_return(pc)) return {};  // the context's first frame: the walk is done
     if (pc < self.lo || pc >= self.hi) return describe(pc, depth);
     DWORD64 image_base = 0;
