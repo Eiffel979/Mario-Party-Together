@@ -112,7 +112,9 @@ HttpFront::HttpFront(RoomService& service, Clock& clock, Options options)
   httplib::Server& s = impl_->server;
   // A waiting events request holds a thread, so allow one per room and some for everyone else.
   s.new_task_queue = [] { return new httplib::ThreadPool(16, kMaxRooms + 64); };
-  s.set_keep_alive_max_count(1);
+  // Enough for a reverse proxy to reuse its connections. An idle one holds a thread, so not long.
+  s.set_keep_alive_max_count(100);
+  s.set_keep_alive_timeout(5);
   s.set_read_timeout(10);
   s.set_write_timeout(10);
   // Above kMaxBody, so that our own check answers a body that is only somewhat too large.

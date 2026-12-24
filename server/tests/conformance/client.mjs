@@ -10,25 +10,11 @@
 // Addresses are from the documentation ranges (RFC 5737, RFC 3849).
 
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
-import http from "node:http";
-import https from "node:https";
-import { createInterface } from "node:readline";
 import { after, test } from "node:test";
-import { fileURLToPath } from "node:url";
+import { joiner, room } from "./requests.mjs";
+import { call as callAt, start } from "./servers.mjs";
 
-// Starts one of the two test servers. Closing its standard input stops it.
-export async function start(program, seed = 1) {
-  const worker = fileURLToPath(new URL("../../worker/tests/serve.mjs", import.meta.url));
-  const [command, args] = program ? [program, []] : [process.execPath, [worker]];
-  const child = spawn(command, [...args, "--seed", String(seed)], { stdio: ["pipe", "pipe", "inherit"] });
-  const url = await new Promise((resolve, reject) => {
-    child.on("error", reject);
-    child.on("exit", (code) => reject(new Error(`the server exited with ${code}`)));
-    createInterface({ input: child.stdout }).on("line", (l) => resolve(l.replace("listening on ", "")));
-  });
-  return { url, stop: () => new Promise((done) => child.on("exit", done).stdin.end()) };
-}
+export { hex, joiner, room } from "./requests.mjs";
 
 let base = process.env.MPT_ROOMS_URL?.replace(/\/+$/, "");
 if (!base) {
@@ -37,34 +23,8 @@ if (!base) {
   after(() => server.stop());
 }
 
-// options: from (source address), token, json (a value to send), body (raw bytes or text), type,
-// base (another server).
-export function call(method, path, options = {}) {
-  const headers = { ...options.headers };
-  let body = options.body;
-  if (options.json !== undefined) body = JSON.stringify(options.json);
-  if (body !== undefined) {
-    body = Buffer.from(body);
-    headers["content-type"] = options.type ?? "application/json";
-  }
-  if (method !== "GET") headers["content-length"] = body?.length ?? 0;
-  if (options.from) headers["x-test-source"] = options.from;
-  if (options.token !== undefined) headers.authorization = `Bearer ${options.token}`;
-  const url = new URL(options.base ?? base);
-  return new Promise((resolve, reject) => {
-    const request = (url.protocol === "https:" ? https : http).request({
-      hostname: url.hostname, port: url.port, method, path, headers, agent: false,
-    }, async (res) => {
-      const chunks = [];
-      for await (const c of res) chunks.push(c);
-      const bytes = Buffer.concat(chunks);
-      resolve({ status: res.statusCode, headers: res.headers, bytes: bytes.length, text: bytes.toString("utf8"),
-        json: bytes.length > 0 && res.headers["content-type"] === "application/json" ? JSON.parse(bytes) : null });
-    });
-    request.on("error", reject);
-    request.end(body);
-  });
-}
+// servers.mjs's call(), to the server under test.
+export const call = (method, path, options = {}) => callAt(method, path, { base, ...options });
 
 const info = await call("GET", "/__test/info");
 export const controls = info.status === 200 && info.json?.controls ? info.json : null;
@@ -102,25 +62,6 @@ let nextSource = 0;
 export function source() {
   const n = nextSource++ % 750;
   return `${["192.0.2", "198.51.100", "203.0.113"][Math.floor(n / 250)]}.${(n % 250) + 1}`;
-}
-
-export const hex = (digit, n = 64) => digit.repeat(n);
-
-export function room(ip, changes = {}) {
-  return {
-    name: "Friday party", visibility: "public", title: "mp4",
-    ruleset_summary: { preset: "Star Market", options: ["20 turns", "Star cost 30"] },
-    seats: { total: 4, humans: 1, cpus: 2, free: 1 },
-    app_version: "0.0.0+0123456789abcdef0123456789abcdef01234567", protocol_version: "1.0", platform: "windows-x64",
-    dump_sha256: hex("a"), build_id: hex("b"), module_sha256: hex("c"), region: "eu", nat: "endpoint_independent",
-    host_key: hex("d"), password: null,
-    candidates: ip ? [{ kind: "server_reflexive", ip, port: 40000 }] : [],
-    ...changes,
-  };
-}
-
-export function joiner(ip, changes = {}) {
-  return { nat: "endpoint_independent", candidates: ip ? [{ kind: "server_reflexive", ip, port: 50000 }] : [], ...changes };
 }
 
 export async function publish(ip, changes = {}) {
