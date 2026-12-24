@@ -26,4 +26,8 @@ if(MPT_BUILD_TESTS)
     COMMAND "${CMAKE_COMMAND}" "-DCHECK=${CMAKE_CURRENT_SOURCE_DIR}/../tools/check_module_libs.cmake"
             "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/module_libs_test"
             -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/module_libs_test.cmake")
+  add_test(NAME mp4_compare_module_dirs
+    COMMAND "${CMAKE_COMMAND}" "-DCOMPARE=${CMAKE_CURRENT_SOURCE_DIR}/../tools/compare_module_dirs.cmake"
+            "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/compare_module_dirs_test"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/compare_module_dirs_test.cmake")
 endif()
