@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <optional>
 #include <string>
 #include <type_traits>
 #include <vector>
@@ -108,7 +109,8 @@ class RulesetScreens {
   void edit(rules::Ruleset ruleset, std::string saved_id);
   void reload();
   std::string edited_name() const;
-  void save(bool replace = false);  // asks first when the file was changed outside
+  // Asks first when the file was changed outside; `over` is the version that may be replaced.
+  void save(const std::optional<FileVersion>& over = std::nullopt);
   void save_new();  // asks for the name first
   void ask_text(std::string title, std::string_view text, std::size_t max_chars, std::function<std::string(const std::string&)> done);
   void submit_text();
