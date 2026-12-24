@@ -581,11 +581,14 @@ bool HostLobby::start() {
       if (next_transfer_id_ == 0) next_transfer_id_ = 1;  // 0 is not a transfer id
     }
   }
+  // Every member is sent StartSession before any is dropped: a peer whose StartSession cannot be
+  // queued is dropped after the loop, which cancels this attempt (A7), and the StartCancelled then
+  // goes only to members that hold that StartSession (B3, item 14).
+  std::vector<ConnectionId> failed;
   for (ConnectionId c : conns) {
-    // A peer whose StartSession cannot be queued is dropped, which cancels this attempt (A7).
-    if (phase_ != LobbyPhase::starting) break;
-    if (!endpoint_.sendReliable(c, type(MsgType::start_session), body, true)) fault(c, CloseReason::timeout);
+    if (!endpoint_.sendReliable(c, type(MsgType::start_session), body, true)) failed.push_back(c);
   }
+  for (ConnectionId c : failed) fault(c, CloseReason::timeout);
   if (phase_ == LobbyPhase::starting) pumpMedia();  // after StartSession on each link
   return phase_ == LobbyPhase::starting && start_ && start_->start_id == s.start_id;
 }
