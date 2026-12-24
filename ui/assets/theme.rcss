@@ -256,3 +256,11 @@ body.dense h1, .side p, .card p, .row p, .row .value, .panel p, .error, .notice 
 }
 .key:hover { background-color: #2b3150; }
 .key:focus { border-color: #5ee0b5; background-color: #2b3150; }
+
+/* An online game (P2-62): a panel over it, and small lines at the top of the running game. */
+.panel.net { margin-top: 90dp; }
+.panel.net .progress { width: 100%; background-color: #151826; }
+body.strip { background-color: transparent; padding: 12dp 16dp; text-align: right; }
+.strip div { display: inline-block; padding: 4dp 12dp; border-radius: 8dp; background-color: rgba(10, 12, 20, 170); }
+.strip .line { font-size: 16dp; }
+.strip .note { position: absolute; top: 48dp; right: 16dp; font-size: 20dp; color: #ffd479; background-color: rgba(10, 12, 20, 210); }

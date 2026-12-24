@@ -21,6 +21,7 @@
   <div class="actions">
     <div class="btn" data-event-click="add_dump" autofocus="">Add game dump</div>
     <div class="btn" data-event-click="rulesets">Rulesets</div>
+    <div class="btn" data-if="!online_ok" data-event-click="online_error">Online play is not available</div>
   </div>
   <div class="btn" data-event-click="exit_app">Exit</div>
 

@@ -31,6 +31,11 @@ void* mpt_gc_coro_make(void* stack_lo, size_t stack_size, MptGcCoroEntry entry, 
  * switches back to the saved context. */
 void mpt_gc_coro_switch(void** save, void* load);
 
+/* ADR 0014 rule 3: call right before a title coroutine switch. Faults the runtime (as an SDK fatal
+ * error) if a frame on the running stack belongs to code outside the game module, while the SDK's switch
+ * check is on (Debug builds, MPT_GC_SWITCH_CHECK=ON); does nothing otherwise. */
+void mpt_gc_coro_check_switch(void);
+
 MPT_GC_EXTERN_C_END
 
 #endif /* MPT_GC_CORO_H */

@@ -110,6 +110,15 @@ int mpt_co_stack_record(const void* p, size_t size, unsigned long long out[3]) {
   return 1;
 }
 
+void* mpt_co_saved_sp(const void* p) {
+  const MptCoThread* t = (const MptCoThread*)p;
+  return t == s_current ? 0 : t->sp;
+}
+
+void* mpt_co_caller_saved_sp(void) { return s_current == &s_caller ? 0 : s_caller.sp; }
+
+void* mpt_co_stack_lo(const void* p) { return (unsigned char*)p + MPT_CO_OVERHEAD; }
+
 cothread_t mpt_co_create_on(void* stack, size_t stack_size, void (*entry)(void)) {
   if (stack == 0 || stack_size < MPT_CO_OVERHEAD + 2048 || ((uintptr_t)stack & 15) != 0) {
     OSPanic(__FILE__, __LINE__, "mpt_co_create_on: stack missing, misaligned or too small");
@@ -141,6 +150,7 @@ void co_switch(cothread_t thread) {
   if (from != &s_caller && (++mpt_co_switches & (MPT_CO_SAMPLE_EVERY - 1u)) == 0) {
     measure(from);
   }
+  mpt_gc_coro_check_switch(); /* ADR 0014 rule 3, while the SDK's switch check is on */
   s_current = to;
   mpt_gc_coro_switch(&from->sp, to->sp);
 }

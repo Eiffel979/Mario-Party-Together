@@ -54,6 +54,7 @@
 #include "real_titles.h"
 #include "watch.h"
 #include "stack_guard.h"
+#include "state_trip.h"
 #include "user_dirs.h"
 #if defined(MPT_DUMP_LANE_MP4)
 #include "../conformance/conformance.h"
@@ -159,6 +160,9 @@ struct BootOptions {
   std::uint64_t party_save_at = 0;
   std::filesystem::path party_save;
   std::filesystem::path party_resume;
+  // ADR 0014: --state-save-at N[,N...] DIR [--state-refusals] and --state-resume FILE, with --verify-replay
+  // (state_trip.h).
+  mpt::dump_lane::state_trip::Options state;
   // Diagnosis (watch.h): --watch-word, --find-word and --watch-write read arena words in place.
   mpt::dump_lane::watch::Options watch;
   // M4-07: --e2 (the E2 game-side proof, e2.h), --e2-rows N[,N...], --e2-ports P[,P...], --e2-cap N,
@@ -1331,6 +1335,15 @@ int verify_replay_file(const BootOptions& options, const mpt::VerifiedDump& dump
     std::printf("dump lane: played %llu replay frames (no checks)\n", static_cast<unsigned long long>(played));
     return 0;
   }
+  if (!options.state.resume.empty()) {
+    const auto state = mpt::dump_lane::read_file(options.state.resume);
+    if (!state) {
+      std::printf("dump lane: cannot read the --state-resume file\n");
+      return 1;
+    }
+    return mpt::dump_lane::state_trip::resume_run(session, replay, *state);
+  }
+  if (!options.state.save_at.empty()) return mpt::dump_lane::state_trip::save_run(session, replay, options.state);
   const mpt::ReplayVerification v = mpt::verify_replay(session, replay);
   const bool all = v.status && v.frames_played == replay.frame_count && v.trail.size() == replay.checkpoints.size();
   std::printf("dump lane: verify-replay played %llu of %llu frames, %zu of %zu checkpoints, last hash %016llx, "
@@ -2191,6 +2204,14 @@ static int lane_main(int argc, char** argv) {
       boot_options.replay_out = argv[++i];
     } else if (arg == "--verify-replay" && has_value) {
       boot_options.verify_replay = argv[++i];
+    } else if (arg == "--state-save-at" && i + 2 < argc) {
+      std::stringstream frames(argv[++i]);
+      for (std::string f; std::getline(frames, f, ',');) boot_options.state.save_at.push_back(std::strtoull(f.c_str(), nullptr, 10));
+      boot_options.state.dir = argv[++i];
+    } else if (arg == "--state-refusals") {
+      boot_options.state.refusals = true;
+    } else if (arg == "--state-resume" && has_value) {
+      boot_options.state.resume = argv[++i];
     } else if (arg == "--capture" && has_value) {
       boot_options.capture_dir = argv[++i];
     } else if (arg == "--capture-every" && has_value) {
@@ -2213,6 +2234,7 @@ static int lane_main(int argc, char** argv) {
                   "                              [--watch-write OFF,...@FRAME] [--dump-arena FRAME FILE]]\n"
                   "                     [--party-events]  (MPT_MP4_PARTY_REPLAY, else a replay recorded into the build cache)\n"
                   "                     [--verify-replay FILE [--frames N] [--frame-log FILE] [--audio-out FILE]\n"
+                  "                                       [--state-save-at N[,N...] DIR [--state-refusals]] [--state-resume FILE]\n"
                   "                                       [--capture DIR [--capture-every N] [--capture-from N] [--capture-to N]]]]\n"
                   "       mpt_dump_lane --layout-probe\n"
                   "       mpt_dump_lane --supervise [--crash-report FILE] <any of the above>\n"
@@ -2304,7 +2326,8 @@ static int lane_main(int argc, char** argv) {
       return 1;
     }
   }
-  const std::array<mpt::dump_lane::GuardedPath, 10> written = {{
+  const std::array<mpt::dump_lane::GuardedPath, 11> written = {{
+      {"--state-save-at", boot_options.state.dir},
       {"the --party-events replay", party_replay},
       {"--audio-out", boot_options.audio_out},
       {"--frame-log", boot_options.frame_log},

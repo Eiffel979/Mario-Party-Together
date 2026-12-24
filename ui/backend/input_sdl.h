@@ -16,6 +16,8 @@ namespace mpt::ui {
 // Keys RmlUi navigates and activates with (arrows, Tab, Enter, Space, Home/End,
 // Page Up/Down). Others are not passed on.
 std::optional<Rml::Input::KeyIdentifier> rml_key(SDL_Keycode key);
+// True for the keys that press the focused button, among those rml_key() passes on.
+bool is_press_key(SDL_Keycode key);
 int rml_modifiers(SDL_Keymod mods);
 Rml::Input::KeyIdentifier rml_key(NavDir dir);
 

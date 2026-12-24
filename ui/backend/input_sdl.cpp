@@ -22,6 +22,12 @@ std::optional<Rml::Input::KeyIdentifier> rml_key(SDL_Keycode key) {
   }
 }
 
+bool is_press_key(SDL_Keycode key) {
+  // Asked of the mapping, by the identifiers RmlUi turns into a click (ElementDocument).
+  const std::optional<Rml::Input::KeyIdentifier> k = rml_key(key);
+  return k == Rml::Input::KI_RETURN || k == Rml::Input::KI_NUMPADENTER || k == Rml::Input::KI_SPACE;
+}
+
 Rml::Input::KeyIdentifier rml_key(NavDir dir) {
   switch (dir) {
     case NavDir::up: return Rml::Input::KI_UP;

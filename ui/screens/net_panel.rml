@@ -1,0 +1,18 @@
+<rml>
+<head>
+  <title>Online game</title>
+  <link type="text/rcss" href="../assets/theme.rcss"/>
+</head>
+<body class="overlay" data-model="ui">
+  <div class="panel center net">
+    <h2>{{net_heading}}</h2>
+    <p data-for="l : net_lines">{{l}}</p>
+    <div class="progress" data-if="net_progress"><div class="fill" data-style-width="net_width"></div></div>
+    <p class="muted small" data-for="f : net_facts">{{f}}</p>
+    <div class="btn wide" data-for="b, i : net_buttons" data-event-click="net_press(i)">{{b}}</div>
+    <div class="hints" data-if="net_buttons.size > 0">
+      <span class="hint"><span class="glyph south"><span class="d n"></span><span class="d w"></span><span class="d e"></span><span class="d s"></span></span>Select</span>
+    </div>
+  </div>
+</body>
+</rml>

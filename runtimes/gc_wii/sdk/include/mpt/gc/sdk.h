@@ -123,6 +123,11 @@ inline constexpr std::uint32_t kMaxThreads = 32;  // SDK threads incl. the root;
 std::uint64_t hashGamePointer(const void* p);
 std::uint64_t hashGameFunction(const void* f);
 
+// ADR 0014 rule 3's switch check (src/switch_check.cpp): on in Debug builds and with
+// MPT_GC_SWITCH_CHECK=ON, off otherwise. Process-wide; for tests and the dump lane.
+void setSwitchCheck(bool on);
+bool switchCheck();
+
 class Sdk {
  public:
   using MainFn = void (*)(void* arg);
@@ -145,11 +150,44 @@ class Sdk {
   void hashState(StateHasher& hasher) const;
   std::uint64_t stateHash() const;
 
-  // Phase 1 save state: the whole arena (SDK state, main RAM, ARAM, card, stacks).
-  // Valid only for the same build in the same process at the same arena base
-  // (ADR 0008 §10-11); loadState rejects anything else. Only between frames.
-  std::vector<std::byte> saveState() const;
+  // The save state: the whole arena (SDK state, main RAM, ARAM, card, stacks). Valid only for the
+  // same build at the same arena and code addresses (ADR 0008 §10-11, ADR 0014: across processes of
+  // one build and platform); loadState rejects anything else before it changes anything. Only between
+  // frames.
+  //
+  // The written copy has its dead stack scrubbed (ADR 0014 rule 2); the live arena is never changed.
+  // Every arena stack is filled with kStackScrubPaint below its saved stack pointer, and so is the
+  // home area of the suspended context-switch call just above the saved frame (Win64). A context
+  // nothing has entered yet is live only in its saved frame. The stacks of free and exited SDK threads
+  // are scrubbed whole. A title that runs its own coroutines on arena stacks passes them in `title`.
+  struct TitleStacks {
+    struct Stack {
+      std::byte* lo = nullptr;  // the stack's usable bytes: [lo, hi), records and canaries left out
+      std::byte* hi = nullptr;
+    };
+    std::vector<Stack> stacks;
+    // The saved stack pointers of the title's suspended coroutines, and of the SDK thread that runs
+    // them while one of them is running (libco's caller context). Never a stale one: a running
+    // coroutine's context is the SDK thread's, which the SDK knows.
+    std::vector<const void*> saved_sps;
+  };
+  // What the last saveState scrubbed, for tests and the dump lane. A stack with no saved stack pointer
+  // inside it, or with more than one, is left as it is and counted in `unresolved`.
+  struct ScrubReport {
+    std::size_t stacks = 0;      // stacks scrubbed below a saved stack pointer
+    std::size_t whole = 0;       // free or exited SDK thread stacks, scrubbed whole
+    std::size_t fresh = 0;       // of `stacks`, contexts nothing has entered yet
+    std::size_t home_areas = 0;  // home areas scrubbed
+    std::size_t unresolved = 0;
+    std::uint64_t bytes = 0;     // bytes written with the paint
+  };
+  static constexpr std::byte kStackScrubPaint{0xA5};  // libco's paint (runtimes/gc_wii/mp4/src/libco.c)
+  std::vector<std::byte> saveState(const TitleStacks& title = {}) const;
+  const ScrubReport& lastScrub() const;
   Result loadState(std::span<const std::byte> state);
+  // Every check loadState makes, without writing anything (ADR 0014 rule 4): a refused state leaves
+  // the running game as it was. On success `frame` (if not null) is the SDK frame the state holds.
+  Result checkState(std::span<const std::byte> state, std::uint64_t* frame = nullptr) const;
 
   // Save media (ADR 0004). The generation counts committed card writes; both the
   // image and the generation are in the save state, so loadState restores them

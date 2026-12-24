@@ -26,6 +26,9 @@ inline constexpr std::size_t kMaxRulesetName = 48;  // characters, as the rulese
 inline constexpr std::size_t kMaxRulesetDescription = 240;
 inline constexpr std::size_t kMaxRulesetFiles = 200;  // read from the folder
 
+// The content of a ruleset file at one moment. No hash: it could not be opened.
+using FileVersion = std::optional<Sha256Digest>;
+
 struct RulesetEntry {
   enum class State {
     ready,       // works with the player's titles
@@ -41,7 +44,7 @@ struct RulesetEntry {
   State state = State::unreadable;
   std::string status{};   // one line for the player
   std::string problem{};  // why an unreadable file is unreadable
-  std::optional<Sha256Digest> bytes{};  // of the file as last read or written; empty: could not be opened
+  FileVersion bytes{};    // of the file as last read or written
 
   // Fit to be shown (one_line). The file's name when it is unreadable, or when nothing of the
   // ruleset's own name can be seen.
@@ -64,6 +67,7 @@ class RulesetStore final : public RulesetChoice {
   // not valid Unicode is skipped.
   void reload();
   std::size_t left_out() const { return left_out_.size(); }  // files over that limit
+  bool is_left_out(std::string_view id) const;               // as of the last reload
 
   const std::vector<RulesetEntry>& entries() const { return entries_; }  // built-in, own, unreadable
   const RulesetEntry* find(std::string_view id) const;
@@ -80,13 +84,15 @@ class RulesetStore final : public RulesetChoice {
   //
   // Other programs may change the files at any time. save() and remove() look at the file's
   // bytes right before they act: when those are not the ones last read or written here, they
-  // do nothing, fail and set `changed`, so that the player can be asked.
+  // do nothing, fail and set `changed` to what they found, so that the player can be asked.
   Result create(const rules::Ruleset& ruleset, std::string& id);  // never over an existing file
-  // `replace` saves over a changed file. A file that is gone is written again.
-  Result save(std::string_view id, const rules::Ruleset& ruleset, bool* changed = nullptr, bool replace = false);
+  // `over`: the found version that the player agreed to replace. A file that is gone is written
+  // again.
+  Result save(std::string_view id, const rules::Ruleset& ruleset, std::optional<FileVersion>* changed = nullptr,
+              const std::optional<FileVersion>& over = std::nullopt);
   // Renames what the file holds now. When it is gone or can't be read, fails and reloads.
   Result rename(std::string_view id, std::string_view name);
-  Result remove(std::string_view id, bool* changed = nullptr);
+  Result remove(std::string_view id, std::optional<FileVersion>* changed = nullptr);
   // Adds a copy of a ruleset file from anywhere.
   Result import_file(const std::filesystem::path& file, std::string& id);
 
@@ -105,10 +111,10 @@ class RulesetStore final : public RulesetChoice {
   void sort();
   void load_choice();
   void keep_choice();
-  // Writes `ruleset`; `expected`: only over the file this entry was read from. `bytes` is then
+  // Writes `ruleset`; `expected`: only over this version, or where no file is. `bytes` is then
   // what the file holds.
-  Result write(const std::filesystem::path& file, const rules::Ruleset& ruleset, std::optional<Sha256Digest>& bytes,
-               const RulesetEntry* expected = nullptr, bool* changed = nullptr) const;
+  Result write(const std::filesystem::path& file, const rules::Ruleset& ruleset, FileVersion& bytes,
+               const std::optional<FileVersion>& expected = std::nullopt, std::optional<FileVersion>* changed = nullptr) const;
   std::optional<std::filesystem::path> free_file(std::string_view name) const;
 
   std::filesystem::path folder_;

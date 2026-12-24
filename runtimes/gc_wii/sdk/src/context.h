@@ -38,4 +38,16 @@ void* make_context(void* stack_lo, std::size_t stack_size, ContextEntry entry, v
 // Returns when something switches back to the saved context.
 extern "C" void mpt_gc_switch_context(void** save_sp, void* load_sp);
 
+// The saved frame's size from the saved stack pointer up to and including the return address
+// (272 bytes on Win64, 64 on SysV), and the size of the home area the caller of the switch reserved
+// just above it (32 bytes on Win64, none on SysV). For the save-state scrub (ADR 0014 rule 2).
+std::size_t context_frame_bytes();
+std::size_t context_home_area_bytes();
+// True for a context that make_context prepared and nothing has switched into yet: its return
+// address is the trampoline, and nothing above its frame is live.
+bool context_is_fresh(const void* sp);
+// True for a return address inside the trampoline that starts every context: the bottom of a
+// context's frame chain (the switch check, ADR 0014 rule 3).
+bool is_context_trampoline_return(std::uintptr_t pc);
+
 }  // namespace mpt::gc::detail

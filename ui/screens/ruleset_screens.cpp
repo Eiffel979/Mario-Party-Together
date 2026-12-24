@@ -27,6 +27,9 @@ std::string joined(const std::vector<std::string>& lines) {
   return out;
 }
 
+const std::string kNotListed =
+    "it is not listed: your rulesets folder holds more than " + std::to_string(kMaxRulesetFiles) + " files.";
+
 std::string counted(std::size_t n, const char* one, const char* many) { return std::to_string(n) + " " + (n == 1 ? one : many); }
 
 const char* state_name(RulesetEntry::State state) {
@@ -96,7 +99,7 @@ void RulesetScreens::follow_files() {
   }
   clear_messages();
   error_ = "\"" + shown_name_ + "\" is no longer in your rulesets folder.";
-  if (store_.left_out()) error_ = "\"" + shown_name_ + "\" is not in the list any more: the folder holds too many files, or its file is gone.";
+  if (store_.is_left_out(shown_id_)) error_ = "\"" + shown_name_ + "\" is still in your rulesets folder, but " + kNotListed;
   flow_.back_to(Screen::rulesets);
 }
 
@@ -108,9 +111,15 @@ void RulesetScreens::open() {
 
 void RulesetScreens::show_detail(const std::string& id, std::string message) {
   shown_id_ = id;
+  if (const RulesetEntry* e = shown()) shown_name_ = e->name();
   clear_messages();
-  message_ = std::move(message);
   flow_.back_to(Screen::rulesets);
+  reload();  // with very many files, what was just saved may not be listed
+  if (store_.is_left_out(id)) {
+    message_ = "\"" + shown_name_ + "\" was saved, but " + kNotListed;
+    return;
+  }
+  message_ = std::move(message);
   flow_.go(Screen::ruleset_detail);
 }
 
@@ -120,18 +129,18 @@ void RulesetScreens::edit(rules::Ruleset ruleset, std::string saved_id) {
   flow_.go(Screen::ruleset_editor);
 }
 
-void RulesetScreens::save(bool replace) {
+void RulesetScreens::save(const std::optional<FileVersion>& over) {
   clear_messages();
   if (editor_.saved_id().empty()) {
     save_new();
     return;
   }
-  bool changed = false;
-  if (Result saved = store_.save(editor_.saved_id(), editor_.ruleset(), &changed, replace); !saved) {
+  std::optional<FileVersion> changed;
+  if (Result saved = store_.save(editor_.saved_id(), editor_.ruleset(), &changed, over); !saved) {
     if (changed) {
       stale_ = true;  // the list is read again once the editor is left
       ask("This ruleset was changed outside the game.", "Replacing it loses those changes. A copy keeps both versions.",
-          {{"Save as a copy", [this] { save_new(); }}, {"Replace it", [this] { save(/*replace=*/true); }}, {"Keep editing", {}}},
+          {{"Save as a copy", [this] { save_new(); }}, {"Replace it", [this, changed] { save(changed); }}, {"Keep editing", {}}},
           /*back=*/2);
     } else {
       error_ = saved.error();
@@ -144,9 +153,10 @@ void RulesetScreens::save(bool replace) {
 void RulesetScreens::save_new() {
   ask_text("Name your ruleset", store_.free_name(editor_.ruleset().name), kMaxRulesetName, [this](const std::string& name) {
     if (std::string problem = store_.name_problem(name); !problem.empty()) return problem;
-    editor_.set_name(trimmed(name));
+    rules::Ruleset named = editor_.ruleset();  // the editor keeps its own until this worked
+    named.name = trimmed(name);
     std::string id;
-    if (Result made = store_.create(editor_.ruleset(), id); !made) return made.error();
+    if (Result made = store_.create(named, id); !made) return made.error();
     show_detail(id, "Saved.");
     return std::string();
   });
@@ -246,7 +256,7 @@ void RulesetScreens::delete_shown(bool again) {
   clear_messages();
   ask("Delete this ruleset?", std::string(again ? "This ruleset was changed outside the game. " : "") + "\"" + e->name() + "\" will be deleted from this computer. This can't be undone.",
       {{"Keep it", {}}, {"Delete it", [this, id = e->id, name = e->name()] {
-                           bool changed = false;
+                           std::optional<FileVersion> changed;
                            if (Result removed = store_.remove(id, &changed); !removed) {
                              error_ = removed.error();
                              if (changed) {  // ask about what is there now
@@ -316,7 +326,9 @@ bool RulesetScreens::on_file(const std::filesystem::path& file) {
   if (Result added = store_.import_file(file, id); !added) {
     error_ = added.error();
   } else {
-    message_ = "Added \"" + store_.find(id)->name() + "\".";
+    const std::string added_name = "Added \"" + store_.find(id)->name() + "\"";
+    reload();
+    message_ = store_.is_left_out(id) ? added_name + ", but " + kNotListed : added_name + ".";
   }
   return true;
 }

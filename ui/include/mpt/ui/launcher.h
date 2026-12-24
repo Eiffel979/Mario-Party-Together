@@ -6,12 +6,26 @@
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 
+#include "mpt/ui/model/net_overlay.h"
 #include "overlay.h"
 #include "ui_host.h"
 
 namespace mpt::ui {
+
+// The online session, as the code that ticks its driver offers it (P2-62). Both functions are
+// called on the main thread, between ticks.
+struct OnlineSession {
+  // read_status() (net_status.h) of the driver, once per update. Empty: no online session. Keep
+  // answering after the end, until the shell session has stopped.
+  std::function<std::optional<NetStatus>()> status{};
+  // The player confirmed: PeerDriver::leave() or HostDriver::endSession().
+  // The driver must be ticked on until its connections are closed, also after the shell session
+  // has stopped, or the other players learn of it only seconds later as a lost connection.
+  std::function<void(NetCommand)> command{};
+};
 
 struct LauncherOptions {
   // The folder holding screens/ and assets/. Empty: ui/ next to the executable, or
@@ -20,6 +34,10 @@ struct LauncherOptions {
   // Opens the rulesets folder in the system's file manager. Empty: SDL_OpenURL. Tests
   // replace it, so that no window opens.
   std::function<bool(const std::string&)> open_folder{};
+  OnlineSession online{};
+  // Prepares encryption, once at startup; false: online play is not available on this PC, and
+  // the library says so. Empty: net::crypto::initialize().
+  std::function<bool()> start_encryption{};
 };
 
 // Null if RmlUi or the documents could not be loaded (the reason is printed). Call on

@@ -9,7 +9,19 @@
 //   MPT_STUB_NO_EXPORT  export no mpt_mp4_get_api at all
 //   MPT_STUB_BIG_IMAGE  a 256 KiB zero-filled global, so an image linked 64 KiB below a 4 GiB boundary
 //                       crosses it
+//   MPT_STUB_FIXED_COOKIE  build ID MPT_STUB_COOKIE_ID and the fixed /GS cookie of that ID, defined as the
+//                       game module defines it (runtimes/gc_wii/mp4/src/security_cookie.cpp, ADR 0014 rule 1)
 #include "mpt/mp4/game_abi.h"
+
+#if defined(MPT_STUB_FIXED_COOKIE) && defined(_WIN32)
+#include <cstdint>
+
+#include "mpt/mp4/stack_guard.h"
+extern "C" {
+constinit std::uintptr_t __security_cookie = mpt::mp4::stack_guard_constant(MPT_STUB_COOKIE_ID);
+constinit std::uintptr_t __security_cookie_complement = ~mpt::mp4::stack_guard_constant(MPT_STUB_COOKIE_ID);
+}
+#endif
 
 #ifndef MPT_STUB_NO_EXPORT
 
@@ -32,7 +44,11 @@ extern "C" MPT_MP4_EXPORT const MptMp4Api* mpt_mp4_get_api(uint32_t abi_version)
 #endif
   g_api.struct_size = MPT_STUB_API_SIZE;
   g_api.abi_version = MPT_MP4_ABI_VERSION;
+#ifdef MPT_STUB_FIXED_COOKIE
+  g_api.build_id = MPT_STUB_COOKIE_ID;
+#else
   g_api.build_id = MPT_STUB_API_SIZE >= MPT_MP4_API_SIZE_V1_1 ? "stub v1.1" : "stub v1.0";
+#endif
   g_api.status = MPT_STUB_API_SIZE >= MPT_MP4_API_SIZE_V1_1 ? &stubStatus : nullptr;
   return &g_api;
 }

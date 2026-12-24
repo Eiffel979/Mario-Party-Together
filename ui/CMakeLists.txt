@@ -1,7 +1,7 @@
 # ui/: the player-facing launcher (owner: frontend-ui, ADR 0010).
 #
 # mpt_ui_model  view models and flow state machines. Plain C++20: no RmlUi, no SDL
-#               (ui_model_purity checks it). Links only core/, asset-import/, rules/ and
+#               (ui_model_purity checks it). Links only core/, asset-import/, rules/, net/ and
 #               the pure input/ core.
 # mpt_ui        RmlUi backend (render, system and file interfaces on the shell's
 #               SDL_Renderer) and the screens. Never links a runtime or adapter target
@@ -17,6 +17,8 @@ add_library(mpt_ui_model
   model/src/launcher_flow.cpp
   model/src/library.cpp
   model/src/nav_repeat.cpp
+  model/src/net_overlay.cpp
+  model/src/net_status.cpp
   model/src/path_text.cpp
   model/src/ruleset_editor.cpp
   model/src/ruleset_store.cpp
@@ -27,7 +29,7 @@ add_library(mpt_ui_model
 add_library(mpt::ui_model ALIAS mpt_ui_model)
 target_include_directories(mpt_ui_model PUBLIC model/include)
 target_link_libraries(mpt_ui_model
-  PUBLIC mpt::core mpt::asset_import mpt::input mpt::rules Threads::Threads
+  PUBLIC mpt::core mpt::asset_import mpt::input mpt::rules mpt::net_lockstep Threads::Threads
   PRIVATE nlohmann_json::nlohmann_json)
 mpt_set_warnings(mpt_ui_model)
 
@@ -46,7 +48,7 @@ target_include_directories(mpt_ui
 # mpt::shell_core provides only the shell-side seams here (overlay.h, ui_host.h).
 target_link_libraries(mpt_ui
   PUBLIC mpt::ui_model mpt::shell_core mpt::input mpt::input_sdl SDL3::SDL3
-  PRIVATE RmlUi::RmlUi)
+  PRIVATE mpt::net_crypto RmlUi::RmlUi)
 target_compile_definitions(mpt_ui PRIVATE MPT_UI_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
 mpt_set_warnings(mpt_ui)
 
@@ -71,12 +73,15 @@ if(MPT_BUILD_TESTS)
     tests/test_launcher_flow.cpp
     tests/test_library.cpp
     tests/test_nav_repeat.cpp
+    tests/test_net_overlay.cpp
+    tests/test_net_status.cpp
     tests/test_ruleset_editor.cpp
     tests/test_ruleset_store.cpp
     tests/test_seating.cpp
     tests/test_text_entry.cpp
   )
   target_link_libraries(mpt_ui_model_tests PRIVATE mpt::ui_model doctest::doctest)
+  target_include_directories(mpt_ui_model_tests PRIVATE "${PROJECT_SOURCE_DIR}/tests")  # support/fake_runtime.h
   mpt_set_warnings(mpt_ui_model_tests)
   add_test(NAME ui_model COMMAND mpt_ui_model_tests)
 
@@ -86,6 +91,7 @@ if(MPT_BUILD_TESTS)
   # must equal the trail without a UI, including a pause and resume mid-run.
   add_executable(mpt_ui_overlay_tests
     tests/main.cpp
+    tests/test_net_screens.cpp
     tests/test_overlay_replay.cpp
     tests/test_ruleset_screens.cpp
   )

@@ -7,7 +7,9 @@ add_library(mpt_mp4_runtime STATIC
   src/mp4_runtime.cpp
   src/module_loader.cpp
   src/module_loader.h
-  include/mpt/mp4/runtime.h)
+  src/state_load.h
+  include/mpt/mp4/runtime.h
+  include/mpt/mp4/state_header.h)
 add_library(mpt::mp4_runtime ALIAS mpt_mp4_runtime)
 # ../include holds the module's ABI header (mpt/mp4/game_abi.h); the host uses nothing else from it.
 target_include_directories(mpt_mp4_runtime PUBLIC include "${CMAKE_CURRENT_SOURCE_DIR}/../include")
@@ -111,6 +113,16 @@ if(NOT MPT_MP4_RECIPE_SANITIZE STREQUAL "OFF")
   endif()
   list(APPEND _args "-DMPT_MP4_SANITIZE=${MPT_MP4_RECIPE_SANITIZE}"
                     "-DMPT_MP4_SANITIZE_RUNTIME=${MPT_MP4_RECIPE_SANITIZE_RUNTIME}")
+endif()
+# Test only (ADR 0014 rule 3): build the module with the SDK's switch check on (MPT_GC_SWITCH_CHECK), for the
+# dump lane's party that shows no switch runs under code outside the module. It goes into the arguments'
+# hash like the options above, so the checking module has its own build ID and cache entry.
+option(MPT_MP4_RECIPE_SWITCH_CHECK "Test only: the recipe builds the MP4 module with the switch check (ADR 0014 rule 3)" OFF)
+if(MPT_MP4_RECIPE_SWITCH_CHECK)
+  if(NOT MPT_BUILD_TESTS OR MPT_WARNINGS_AS_ERRORS)
+    message(FATAL_ERROR "MPT_MP4_RECIPE_SWITCH_CHECK is test only: it needs MPT_BUILD_TESTS=ON and no CI preset")
+  endif()
+  list(APPEND _args "-DMPT_GC_SWITCH_CHECK=ON")
 endif()
 # The arguments select a different module from the same tree, so they go into the build ID, by a
 # path-independent identity (build_id.cmake, mpt_mp4_recipe_args_identity). The paths themselves go only

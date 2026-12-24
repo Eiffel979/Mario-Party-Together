@@ -1,6 +1,7 @@
 # ADR 0008: Determinism and state model for decomp ports
 
 **Status:** Accepted
+**Note (P2-11, accepted by architect, 2026-12-23):** ADR 0014's mechanism is built for MP4 on Windows: a fixed build-constant stack guard, the dead-stack scrub with state format 5, the switch check, and ordered load refusals (`docs/titles/mp4.md` §31). §10's exception thereby becomes ADR 0014's same-build, same-platform rule for states that pass the checks.
 Author: architect, 2026-10-08. Amended after P1-01 (`docs/titles/mp4.md`) on 2026-10-08. Approved by: architect, 2026-10-08. Applies to `runtimes/gc_wii/` and every title built on it. Contains a **time-boxed exception** to ADR 0002 rule 5.
 
 ## Context
