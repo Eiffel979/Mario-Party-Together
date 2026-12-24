@@ -21,17 +21,36 @@ set(_args_hash 0123)
 set(_states partyboard=pinned musyx=pinned aurora=pinned)
 set(_msvc 14.51.36231)
 set(_sdk 10.0.26100.0)
+# A synthetic toolset and SDK: the CRT and STL libraries and headers by content (P2-21 item 7).
+set(_tc_root "${WORK}-toolchain")
+file(REMOVE_RECURSE "${_tc_root}")
+set(_msvc_inc "${_tc_root}/MSVC/14.51.36231/include")
+set(_msvc_lib "${_tc_root}/MSVC/14.51.36231/lib/x64")
+set(_sdk_lib "${_tc_root}/Windows Kits/10/Lib/10.0.26100.0/um/x64")
+file(MAKE_DIRECTORY "${_msvc_inc}" "${_msvc_lib}" "${_sdk_lib}")
+foreach(_l msvcrt vcruntime msvcprt oldnames delayimp)
+  file(WRITE "${_msvc_lib}/${_l}.lib" "${_l} 36244\n")
+endforeach()
+foreach(_l ucrt kernel32 advapi32)
+  file(WRITE "${_sdk_lib}/${_l}.lib" "${_l} 26100\n")
+endforeach()
+foreach(_h crtversion.h yvals_core.h)
+  file(WRITE "${_msvc_inc}/${_h}" "// ${_h} 36244\n")
+endforeach()
+set(_msvc_libs "${_msvc_lib}" "${_sdk_lib}")
 function(id_of gc core out_var)
   mpt_mp4_build_id(ID _id GC_WII_DIR "${gc}" CORE_INCLUDE_DIR "${core}" TOOLCHAIN "${_toolchain}"
     BUILD_TYPE "${_build_type}" GX_BACKEND "${_backend}" MSVC_FRONTEND FALSE RECIPE_ARGS_HASH "${_args_hash}"
-    SOURCE_STATES ${_states} MSVC_TOOLSET "${_msvc}" WINDOWS_SDK "${_sdk}")
+    SOURCE_STATES ${_states} MSVC_TOOLSET "${_msvc}" WINDOWS_SDK "${_sdk}"
+    MSVC_INCLUDE_DIR "${_msvc_inc}" MSVC_LIB_DIRS ${_msvc_libs})
   set(${out_var} "${_id}" PARENT_SCOPE)
 endfunction()
 
 # Copy every reported input.
 mpt_mp4_build_id(ID _tree_id INPUTS _inputs GC_WII_DIR "${GC_WII_DIR}" CORE_INCLUDE_DIR "${CORE_INCLUDE_DIR}"
   TOOLCHAIN "${_toolchain}" BUILD_TYPE "${_build_type}" GX_BACKEND "${_backend}" MSVC_FRONTEND FALSE
-  RECIPE_ARGS_HASH "${_args_hash}" SOURCE_STATES ${_states} MSVC_TOOLSET "${_msvc}" WINDOWS_SDK "${_sdk}")
+  RECIPE_ARGS_HASH "${_args_hash}" SOURCE_STATES ${_states} MSVC_TOOLSET "${_msvc}" WINDOWS_SDK "${_sdk}"
+  MSVC_INCLUDE_DIR "${_msvc_inc}" MSVC_LIB_DIRS ${_msvc_libs})
 # Coverage: every file under runtimes/gc_wii is a reported input or lies in a folder the module build
 # never reads. A new folder (or a glob that loses one, such as cmake/ or mp4/tools/) fails here until it is
 # added to build_id.cmake or to this list with its reason.
@@ -178,12 +197,45 @@ set(_sdk 10.0.26101.0)
 expect_change("toolchain (Windows SDK)")
 set(_sdk 10.0.26100.0)
 
+# The CRT by content: a folder of the same version holding another CRT package (another Visual Studio
+# update) gives another id, through each library and header; LIB's order decides which file counts.
+macro(expect_tc_change what path)
+  file(READ "${path}" _tc_orig)
+  file(APPEND "${path}" "36254\n")
+  expect_change("toolchain (${what})")
+  file(WRITE "${path}" "${_tc_orig}")
+endmacro()
+expect_tc_change("msvcrt.lib of another update" "${_msvc_lib}/msvcrt.lib")
+expect_tc_change("vcruntime.lib of another update" "${_msvc_lib}/vcruntime.lib")
+expect_tc_change("msvcprt.lib of another update" "${_msvc_lib}/msvcprt.lib")
+expect_tc_change("delayimp.lib of another update" "${_msvc_lib}/delayimp.lib")
+expect_tc_change("the SDK's ucrt.lib" "${_sdk_lib}/ucrt.lib")
+expect_tc_change("an SDK import library" "${_sdk_lib}/kernel32.lib")
+expect_tc_change("crtversion.h" "${_msvc_inc}/crtversion.h")
+expect_tc_change("yvals_core.h" "${_msvc_inc}/yvals_core.h")
+set(_other_lib "${_tc_root}/other update/14.51.36231/lib/x64")
+file(MAKE_DIRECTORY "${_other_lib}")
+file(WRITE "${_other_lib}/msvcrt.lib" "msvcrt 36254\n")
+set(_msvc_libs "${_other_lib}" "${_msvc_lib}" "${_sdk_lib}")
+expect_change("toolchain (LIB names another folder of the same version first)")
+set(_msvc_libs "${_msvc_lib}" "${_other_lib}" "${_sdk_lib}")
+id_of("${_gc}" "${_core}" _later)
+if(NOT _later STREQUAL _base)
+  message(SEND_ERROR "build_id_test: a library behind the first one LIB names changed the id")
+  math(EXPR _failures "${_failures} + 1")
+endif()
+set(_msvc_libs "${_msvc_lib}" "${_sdk_lib}")
+
 # The toolset and SDK versions come from clang-cl's include search list, wherever Visual Studio and the
 # SDK are installed and whatever the folder names' language (ADR 0009, P2-21 amendment item 7).
-function(expect_versions what text want_msvc want_sdk)
+function(expect_versions what text want_msvc want_sdk want_include)
   mpt_mp4_msvc_versions_from_text("${text}" _m _s)
   if(NOT _m STREQUAL want_msvc OR NOT _s STREQUAL want_sdk)
     message(SEND_ERROR "build_id_test: ${what}: read ${_m} and ${_s}, not ${want_msvc} and ${want_sdk}")
+  endif()
+  mpt_mp4_msvc_include_dir_from_text("${text}" _i)
+  if(NOT _i STREQUAL want_include)
+    message(SEND_ERROR "build_id_test: ${what}: read the toolset headers at '${_i}', not '${want_include}'")
   endif()
 endfunction()
 expect_versions("default install, vcvars spelling" [=[
@@ -193,14 +245,16 @@ expect_versions("default install, vcvars spelling" [=[
  C:\Program Files (x86)\Windows Kits\10\include\10.0.26100.0\ucrt
  C:\Program Files (x86)\Windows Kits\10\\include\10.0.26100.0\\um
 End of search list.
-]=] 14.51.36231 10.0.26100.0)
+]=] 14.51.36231 10.0.26100.0
+  "C:/Program Files/Microsoft Visual Studio/18/Community/VC/Tools/MSVC/14.51.36231/include")
 expect_versions("other drive, non-English folders, own SDK root" [=[
 #include <...> search starts here:
  D:\Entwicklung\Visual Studio Gemeinschaft\VC\Tools\Llvm\x64\lib\clang\22\include
  D:\Entwicklung\Visual Studio Gemeinschaft\VC\Tools\MSVC\14.50.35717\include
  E:\Kits de développement\Include\10.0.22621.0\ucrt
 End of search list.
-]=] 14.50.35717 10.0.22621.0)
+]=] 14.50.35717 10.0.22621.0
+  "D:/Entwicklung/Visual Studio Gemeinschaft/VC/Tools/MSVC/14.50.35717/include")
 
 # constants
 set(_backend dawn)

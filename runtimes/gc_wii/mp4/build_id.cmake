@@ -19,9 +19,9 @@
 #              (from asset-import's resolver), locked (not resolved by the recipe) or unverified (a
 #              developer build outside the recipe)
 #   toolchain  compiler ID, version and target, build type, CMake version, the ADR 0008 section 4 flags,
-#              and with clang-cl the MSVC toolset and Windows SDK versions whose headers and CRT and
-#              import libraries the module uses (ADR 0009, P2-21 amendment item 7): versions only,
-#              never their paths
+#              and with clang-cl the MSVC toolset and Windows SDK versions, and by content the CRT,
+#              STL and import libraries the link resolves and the toolset's crtversion.h and
+#              yvals_core.h (ADR 0009, P2-21 amendment item 7): names, versions and hashes, never paths
 #   constants  GX backend, the recipe's module-build arguments, main-RAM size, fixed bases and spacing,
 #              the Phase 1 gameplay boot flags
 #   layout     kStateFormat (src/abi.cpp) and the ABI version (game_abi.h)
@@ -70,6 +70,25 @@ function(mpt_mp4_msvc_versions_from_text text toolset_var sdk_var)
   set(${sdk_var} "${CMAKE_MATCH_1}" PARENT_SCOPE)
 endfunction()
 
+# The MSVC toolset's include folder in clang-cl's include search list (`-v` output), as printed, or "".
+function(mpt_mp4_msvc_include_dir_from_text text out_var)
+  string(REPLACE "\r" "" _t "${text}")
+  string(REPLACE ";" "\\;" _t "${_t}")
+  string(REPLACE "\n" ";" _lines "${_t}")
+  set(_dir "")
+  foreach(_l IN LISTS _lines)
+    string(STRIP "${_l}" _l)
+    string(REPLACE "\\" "/" _n "${_l}")
+    string(REGEX REPLACE "/+" "/" _n "${_n}")
+    string(TOLOWER "${_n}" _low)
+    if(_low MATCHES "/vc/tools/msvc/[0-9]+\\.[0-9]+\\.[0-9]+/include/?$")
+      string(REGEX REPLACE "/$" "" _dir "${_n}")
+      break()
+    endif()
+  endforeach()
+  set(${out_var} "${_dir}" PARENT_SCOPE)
+endfunction()
+
 # The MSVC toolset and Windows SDK versions clang-cl compiles against (ADR 0009, P2-21 amendment
 # item 7), read from the include search list it prints with -v: the same list it uses, whether it took
 # INCLUDE from the environment (the recipe bakes the host's) or found Visual Studio itself. "none" for
@@ -77,6 +96,7 @@ endfunction()
 function(mpt_mp4_msvc_versions_of compiler toolset_var sdk_var)
   set(_toolset none)
   set(_sdk none)
+  set(_include "")
   get_filename_component(_name "${compiler}" NAME_WE)
   if(compiler AND EXISTS "${compiler}" AND _name MATCHES "^clang-cl")
     if(CMAKE_SCRIPT_MODE_FILE)
@@ -96,9 +116,63 @@ function(mpt_mp4_msvc_versions_of compiler toolset_var sdk_var)
       message(FATAL_ERROR "build_id: ${compiler} -v -E failed")
     endif()
     mpt_mp4_msvc_versions_from_text("${_err}" _toolset _sdk)
+    mpt_mp4_msvc_include_dir_from_text("${_err}" _include)
   endif()
   set(${toolset_var} "${_toolset}" PARENT_SCOPE)
   set(${sdk_var} "${_sdk}" PARENT_SCOPE)
+  if(ARGC GREATER 3)
+    set(${ARGV3} "${_include}" PARENT_SCOPE)  # the toolset's include folder
+  endif()
+endfunction()
+
+# The CRT, STL and SDK files the module is built from, by content (ADR 0009, P2-21 amendment item 7):
+# a toolset folder's version does not name its CRT (one folder version has shipped more than one CRT
+# package across Visual Studio updates), so every static and import library the link resolves, and the
+# toolset headers that say which CRT and STL the code compiles against, are hashed. Names and hashes
+# go into the id, never paths. The libraries are resolved as lld-link resolves a bare name that no
+# /LIBPATH names: the first folder of LIB holding it. The link itself checks that it read no other
+# toolchain library than these, and these with the hashes found here (tools/check_module_link.cmake).
+set(MPT_MP4_TOOLCHAIN_LIBS
+  msvcrt vcruntime msvcprt oldnames delayimp                      # the toolset's CRT, STL, delay loading
+  ucrt                                                            # the SDK's universal CRT
+  kernel32 advapi32 dbghelp user32 gdi32 winspool shell32 ole32   # SDK import libraries: CMake's defaults,
+  oleaut32 uuid comdlg32 imm32 setupapi version winmm winsqlite3) # the module's and the Dawn renderer's
+set(MPT_MP4_TOOLSET_HEADERS crtversion.h yvals_core.h)
+
+# mpt_mp4_toolchain_files(TEXT <var> RECORD <var> [LIB_DIRS <dir>...] [INCLUDE_DIR <dir>])
+# TEXT receives the toolchain lines, RECORD "<path>=<sha256>" for every library found (for the link
+# check: paths stay out of the id).
+function(mpt_mp4_toolchain_files)
+  cmake_parse_arguments(PARSE_ARGV 0 A "" "TEXT;RECORD;INCLUDE_DIR" "LIB_DIRS")
+  set(_text "")
+  set(_record "")
+  foreach(_name IN LISTS MPT_MP4_TOOLCHAIN_LIBS)
+    set(_hash none)
+    foreach(_dir IN LISTS A_LIB_DIRS)
+      string(REPLACE "\\" "/" _dir "${_dir}")
+      if(_dir STREQUAL "" OR NOT EXISTS "${_dir}/${_name}.lib")
+        continue()
+      endif()
+      set(_path "${_dir}/${_name}.lib")
+      file(REAL_PATH "${_path}" _path)
+      file(SHA256 "${_path}" _hash)
+      list(APPEND _record "${_path}=${_hash}")
+      break()
+    endforeach()
+    string(APPEND _text "toolchain lib ${_name}.lib ${_hash}\n")
+  endforeach()
+  foreach(_h IN LISTS MPT_MP4_TOOLSET_HEADERS)
+    set(_hash none)
+    if(A_INCLUDE_DIR)
+      if(NOT EXISTS "${A_INCLUDE_DIR}/${_h}")
+        message(FATAL_ERROR "build_id: the MSVC toolset at ${A_INCLUDE_DIR} has no ${_h}")
+      endif()
+      file(SHA256 "${A_INCLUDE_DIR}/${_h}" _hash)
+    endif()
+    string(APPEND _text "toolchain header ${_h} ${_hash}\n")
+  endforeach()
+  set(${A_TEXT} "${_text}" PARENT_SCOPE)
+  set(${A_RECORD} "${_record}" PARENT_SCOPE)
 endfunction()
 
 function(_mpt_mp4_build_id_group text_var group_var name)
@@ -111,13 +185,16 @@ endfunction()
 #                  COMPILER <path> | TOOLCHAIN "<clang version target>"
 #                  BUILD_TYPE <type> GX_BACKEND <backend> MSVC_FRONTEND <bool>
 #                  [RECIPE_ARGS_HASH <hash>] [SOURCE_STATES <name>=<state>...]
-#                  [MSVC_TOOLSET <version> WINDOWS_SDK <version>])
-# MSVC_TOOLSET and WINDOWS_SDK go with TOOLCHAIN (script-mode tests); with COMPILER they are read from it.
+#                  [MSVC_TOOLSET <version> WINDOWS_SDK <version>]
+#                  [MSVC_INCLUDE_DIR <dir> MSVC_LIB_DIRS <dir>...] [TOOLCHAIN_RECORD <var>])
+# MSVC_TOOLSET, WINDOWS_SDK, MSVC_INCLUDE_DIR and MSVC_LIB_DIRS go with TOOLCHAIN (script-mode tests);
+# with COMPILER (clang-cl) they are read from it and from LIB. TOOLCHAIN_RECORD receives the libraries'
+# paths and hashes (mpt_mp4_toolchain_files).
 # INPUTS receives every file that went into the id, for CMAKE_CONFIGURE_DEPENDS.
 function(mpt_mp4_build_id)
   cmake_parse_arguments(PARSE_ARGV 0 A ""
-    "ID;MANIFEST;INPUTS;GC_WII_DIR;CORE_INCLUDE_DIR;COMPILER;TOOLCHAIN;BUILD_TYPE;GX_BACKEND;MSVC_FRONTEND;RECIPE_ARGS_HASH;MSVC_TOOLSET;WINDOWS_SDK"
-    "SOURCE_STATES")
+    "ID;MANIFEST;INPUTS;GC_WII_DIR;CORE_INCLUDE_DIR;COMPILER;TOOLCHAIN;BUILD_TYPE;GX_BACKEND;MSVC_FRONTEND;RECIPE_ARGS_HASH;MSVC_TOOLSET;WINDOWS_SDK;MSVC_INCLUDE_DIR;TOOLCHAIN_RECORD"
+    "SOURCE_STATES;MSVC_LIB_DIRS")
   foreach(_req ID GC_WII_DIR CORE_INCLUDE_DIR GX_BACKEND)
     if(NOT A_${_req})
       message(FATAL_ERROR "mpt_mp4_build_id: ${_req} is required")
@@ -235,9 +312,20 @@ function(mpt_mp4_build_id)
     if(A_WINDOWS_SDK)
       set(_windows_sdk "${A_WINDOWS_SDK}")
     endif()
+    set(_msvc_include "${A_MSVC_INCLUDE_DIR}")
+    set(_msvc_lib_dirs ${A_MSVC_LIB_DIRS})
   else()
     mpt_mp4_toolchain_of("${A_COMPILER}" _tc)
-    mpt_mp4_msvc_versions_of("${A_COMPILER}" _msvc_toolset _windows_sdk)
+    mpt_mp4_msvc_versions_of("${A_COMPILER}" _msvc_toolset _windows_sdk _msvc_include)
+    set(_msvc_lib_dirs "")
+    if(NOT _msvc_toolset STREQUAL "none")
+      set(_msvc_lib_dirs "$ENV{LIB}")
+    endif()
+  endif()
+  set(_tc_files "")
+  set(_tc_record "")
+  if(NOT _msvc_toolset STREQUAL "none")
+    mpt_mp4_toolchain_files(TEXT _tc_files RECORD _tc_record LIB_DIRS ${_msvc_lib_dirs} INCLUDE_DIR "${_msvc_include}")
   endif()
   if(A_MSVC_FRONTEND)
     mpt_gc_fp_flags(_fp TRUE)
@@ -248,6 +336,7 @@ function(mpt_mp4_build_id)
   set(_toolchain "toolchain compiler ${_tc}\ntoolchain build_type ${A_BUILD_TYPE}\ntoolchain cmake ${CMAKE_VERSION}\n")
   string(APPEND _toolchain "toolchain fp_flags ${_fp}\n")
   string(APPEND _toolchain "toolchain msvc_toolset ${_msvc_toolset}\ntoolchain windows_sdk ${_windows_sdk}\n")
+  string(APPEND _toolchain "${_tc_files}")
 
   # ---- constants ----
   include("${_gc}/mp4/layout.cmake")
@@ -286,6 +375,9 @@ function(mpt_mp4_build_id)
   set(${A_ID} "mp4-${_short}" PARENT_SCOPE)
   if(A_MANIFEST)
     set(${A_MANIFEST} "build_id mp4-${_short}\nsha256 ${_full}\n${_text}" PARENT_SCOPE)
+  endif()
+  if(A_TOOLCHAIN_RECORD)
+    set(${A_TOOLCHAIN_RECORD} "${_tc_record}" PARENT_SCOPE)
   endif()
   if(A_INPUTS)
     list(APPEND _inputs "${_gc}/mp4/layout.cmake" "${_gc}/mp4/build_id.cmake" "${_gc}/sdk/fp_flags.cmake")

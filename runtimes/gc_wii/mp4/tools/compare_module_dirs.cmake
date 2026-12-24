@@ -3,7 +3,9 @@
 #   cmake -DA=<module folder> -DB=<module folder> -P compare_module_dirs.cmake
 # Passes when both folders hold the same files with the same bytes (everything the loader reads: the
 # module, its build_id manifest and the DLLs beside it), and the module names no host path. Prints
-# every difference and fails otherwise.
+# every difference and fails otherwise. The manifest's "commit" and "dirty" lines are left out: they
+# record the checkout the build came from, are not part of the id and differ between a build in a git
+# checkout and one from an exported tree.
 cmake_minimum_required(VERSION 3.25)
 foreach(_v A B)
   if(NOT IS_DIRECTORY "${${_v}}")
@@ -20,8 +22,19 @@ foreach(_f IN LISTS _fa)
     string(APPEND _problems "  only in A: ${_f}\n")
     continue()
   endif()
-  file(SHA256 "${A}/${_f}" _ha)
-  file(SHA256 "${B}/${_f}" _hb)
+  get_filename_component(_name "${_f}" NAME)
+  if(_name STREQUAL "mp4_game_build_id.txt")
+    foreach(_v A B)
+      file(STRINGS "${${_v}}/${_f}" _lines)
+      list(FILTER _lines EXCLUDE REGEX "^(commit|dirty) ")
+      string(SHA256 _h${_v} "${_lines}")
+    endforeach()
+    set(_ha "${_hA}")
+    set(_hb "${_hB}")
+  else()
+    file(SHA256 "${A}/${_f}" _ha)
+    file(SHA256 "${B}/${_f}" _hb)
+  endif()
   if(NOT _ha STREQUAL _hb)
     file(SIZE "${A}/${_f}" _sa)
     file(SIZE "${B}/${_f}" _sb)
