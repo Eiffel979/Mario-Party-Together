@@ -19,17 +19,19 @@ set(_build_type Release)
 set(_backend null)
 set(_args_hash 0123)
 set(_states partyboard=pinned musyx=pinned aurora=pinned)
+set(_msvc 14.51.36231)
+set(_sdk 10.0.26100.0)
 function(id_of gc core out_var)
   mpt_mp4_build_id(ID _id GC_WII_DIR "${gc}" CORE_INCLUDE_DIR "${core}" TOOLCHAIN "${_toolchain}"
     BUILD_TYPE "${_build_type}" GX_BACKEND "${_backend}" MSVC_FRONTEND FALSE RECIPE_ARGS_HASH "${_args_hash}"
-    SOURCE_STATES ${_states})
+    SOURCE_STATES ${_states} MSVC_TOOLSET "${_msvc}" WINDOWS_SDK "${_sdk}")
   set(${out_var} "${_id}" PARENT_SCOPE)
 endfunction()
 
 # Copy every reported input.
 mpt_mp4_build_id(ID _tree_id INPUTS _inputs GC_WII_DIR "${GC_WII_DIR}" CORE_INCLUDE_DIR "${CORE_INCLUDE_DIR}"
   TOOLCHAIN "${_toolchain}" BUILD_TYPE "${_build_type}" GX_BACKEND "${_backend}" MSVC_FRONTEND FALSE
-  RECIPE_ARGS_HASH "${_args_hash}" SOURCE_STATES ${_states})
+  RECIPE_ARGS_HASH "${_args_hash}" SOURCE_STATES ${_states} MSVC_TOOLSET "${_msvc}" WINDOWS_SDK "${_sdk}")
 file(REMOVE_RECURSE "${WORK}")
 set(_gc "${WORK}/runtimes/gc_wii")
 set(_core "${WORK}/core/include")
@@ -133,6 +135,36 @@ set(_toolchain "clang 22.1.3 x86_64-test")
 set(_build_type RelWithDebInfo)
 expect_change("toolchain (build type)")
 set(_build_type Release)
+set(_msvc 14.51.36232)
+expect_change("toolchain (MSVC toolset)")
+set(_msvc 14.51.36231)
+set(_sdk 10.0.26101.0)
+expect_change("toolchain (Windows SDK)")
+set(_sdk 10.0.26100.0)
+
+# The toolset and SDK versions come from clang-cl's include search list, wherever Visual Studio and the
+# SDK are installed and whatever the folder names' language (ADR 0009, P2-21 amendment item 7).
+function(expect_versions what text want_msvc want_sdk)
+  mpt_mp4_msvc_versions_from_text("${text}" _m _s)
+  if(NOT _m STREQUAL want_msvc OR NOT _s STREQUAL want_sdk)
+    message(SEND_ERROR "build_id_test: ${what}: read ${_m} and ${_s}, not ${want_msvc} and ${want_sdk}")
+  endif()
+endfunction()
+expect_versions("default install, vcvars spelling" [=[
+#include <...> search starts here:
+ C:\Program Files\Microsoft Visual Studio\18\Community\VC\Tools\Llvm\x64\lib\clang\22\include
+ C:\Program Files\Microsoft Visual Studio\18\Community\VC\Tools\MSVC\14.51.36231\include
+ C:\Program Files (x86)\Windows Kits\10\include\10.0.26100.0\ucrt
+ C:\Program Files (x86)\Windows Kits\10\\include\10.0.26100.0\\um
+End of search list.
+]=] 14.51.36231 10.0.26100.0)
+expect_versions("other drive, non-English folders, own SDK root" [=[
+#include <...> search starts here:
+ D:\Entwicklung\Visual Studio Gemeinschaft\VC\Tools\Llvm\x64\lib\clang\22\include
+ D:\Entwicklung\Visual Studio Gemeinschaft\VC\Tools\MSVC\14.50.35717\include
+ E:\Kits de développement\Include\10.0.22621.0\ucrt
+End of search list.
+]=] 14.50.35717 10.0.22621.0)
 
 # constants
 set(_backend dawn)

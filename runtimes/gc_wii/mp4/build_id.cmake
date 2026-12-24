@@ -18,7 +18,10 @@
 #   sources    every lock entry (name, commit, tree) with its state: pinned, unpinned:<fingerprint>
 #              (from asset-import's resolver), locked (not resolved by the recipe) or unverified (a
 #              developer build outside the recipe)
-#   toolchain  compiler ID, version and target, build type, CMake version, the ADR 0008 section 4 flags
+#   toolchain  compiler ID, version and target, build type, CMake version, the ADR 0008 section 4 flags,
+#              and with clang-cl the MSVC toolset and Windows SDK versions whose headers and CRT and
+#              import libraries the module uses (ADR 0009, P2-21 amendment item 7): versions only,
+#              never their paths
 #   constants  GX backend, the recipe's module-build arguments, main-RAM size, fixed bases and spacing,
 #              the Phase 1 gameplay boot flags
 #   layout     kStateFormat (src/abi.cpp) and the ABI version (game_abi.h)
@@ -50,6 +53,54 @@ function(mpt_mp4_toolchain_of compiler out_var)
   set(${out_var} "clang ${_version} ${CMAKE_MATCH_1}" PARENT_SCOPE)
 endfunction()
 
+# The versions in clang-cl's include search list (`-v` output). Only the layout below each root is
+# fixed (VC/Tools/MSVC/<version>/include, <SDK root>/Include/<version>/ucrt); where Visual Studio and
+# the SDK are installed, and in what language, is not, so the roots are never matched.
+function(mpt_mp4_msvc_versions_from_text text toolset_var sdk_var)
+  string(REPLACE "\\" "/" _t "${text}")
+  string(REGEX REPLACE "/+" "/" _t "${_t}")
+  string(TOLOWER "${_t}" _t)
+  if(NOT _t MATCHES "/vc/tools/msvc/([0-9]+\\.[0-9]+\\.[0-9]+)/include")
+    message(FATAL_ERROR "build_id: clang-cl uses no MSVC toolset headers; run it from a Visual Studio developer environment")
+  endif()
+  set(${toolset_var} "${CMAKE_MATCH_1}" PARENT_SCOPE)
+  if(NOT _t MATCHES "/include/([0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+)/ucrt")
+    message(FATAL_ERROR "build_id: clang-cl uses no Windows SDK headers; install the Windows SDK")
+  endif()
+  set(${sdk_var} "${CMAKE_MATCH_1}" PARENT_SCOPE)
+endfunction()
+
+# The MSVC toolset and Windows SDK versions clang-cl compiles against (ADR 0009, P2-21 amendment
+# item 7), read from the include search list it prints with -v: the same list it uses, whether it took
+# INCLUDE from the environment (the recipe bakes the host's) or found Visual Studio itself. "none" for
+# a compiler that is not clang-cl.
+function(mpt_mp4_msvc_versions_of compiler toolset_var sdk_var)
+  set(_toolset none)
+  set(_sdk none)
+  get_filename_component(_name "${compiler}" NAME_WE)
+  if(compiler AND EXISTS "${compiler}" AND _name MATCHES "^clang-cl")
+    if(CMAKE_SCRIPT_MODE_FILE)
+      set(_dir "${CMAKE_CURRENT_BINARY_DIR}")
+    else()
+      set(_dir "${CMAKE_BINARY_DIR}/CMakeFiles")
+    endif()
+    # A name of its own per call: configures in parallel (two build trees, or script-mode tests in one
+    # folder) never share the probe file.
+    string(RANDOM LENGTH 16 _tag)
+    set(_probe "${_dir}/mpt_msvc_versions_${_tag}.c")
+    file(WRITE "${_probe}" "")
+    execute_process(COMMAND "${compiler}" -nologo -v -E "${_probe}"
+                    OUTPUT_QUIET ERROR_VARIABLE _err RESULT_VARIABLE _rc)
+    file(REMOVE "${_probe}")
+    if(NOT _rc EQUAL 0)
+      message(FATAL_ERROR "build_id: ${compiler} -v -E failed")
+    endif()
+    mpt_mp4_msvc_versions_from_text("${_err}" _toolset _sdk)
+  endif()
+  set(${toolset_var} "${_toolset}" PARENT_SCOPE)
+  set(${sdk_var} "${_sdk}" PARENT_SCOPE)
+endfunction()
+
 function(_mpt_mp4_build_id_group text_var group_var name)
   string(SHA256 _h "${${group_var}}")
   set(${text_var} "${${text_var}}group ${name} ${_h}\n${${group_var}}" PARENT_SCOPE)
@@ -59,11 +110,13 @@ endfunction()
 #                  GC_WII_DIR <dir> CORE_INCLUDE_DIR <dir>
 #                  COMPILER <path> | TOOLCHAIN "<clang version target>"
 #                  BUILD_TYPE <type> GX_BACKEND <backend> MSVC_FRONTEND <bool>
-#                  [RECIPE_ARGS_HASH <hash>] [SOURCE_STATES <name>=<state>...])
+#                  [RECIPE_ARGS_HASH <hash>] [SOURCE_STATES <name>=<state>...]
+#                  [MSVC_TOOLSET <version> WINDOWS_SDK <version>])
+# MSVC_TOOLSET and WINDOWS_SDK go with TOOLCHAIN (script-mode tests); with COMPILER they are read from it.
 # INPUTS receives every file that went into the id, for CMAKE_CONFIGURE_DEPENDS.
 function(mpt_mp4_build_id)
   cmake_parse_arguments(PARSE_ARGV 0 A ""
-    "ID;MANIFEST;INPUTS;GC_WII_DIR;CORE_INCLUDE_DIR;COMPILER;TOOLCHAIN;BUILD_TYPE;GX_BACKEND;MSVC_FRONTEND;RECIPE_ARGS_HASH"
+    "ID;MANIFEST;INPUTS;GC_WII_DIR;CORE_INCLUDE_DIR;COMPILER;TOOLCHAIN;BUILD_TYPE;GX_BACKEND;MSVC_FRONTEND;RECIPE_ARGS_HASH;MSVC_TOOLSET;WINDOWS_SDK"
     "SOURCE_STATES")
   foreach(_req ID GC_WII_DIR CORE_INCLUDE_DIR GX_BACKEND)
     if(NOT A_${_req})
@@ -165,8 +218,17 @@ function(mpt_mp4_build_id)
   # ---- toolchain ----
   if(A_TOOLCHAIN)
     set(_tc "${A_TOOLCHAIN}")
+    set(_msvc_toolset none)
+    set(_windows_sdk none)
+    if(A_MSVC_TOOLSET)
+      set(_msvc_toolset "${A_MSVC_TOOLSET}")
+    endif()
+    if(A_WINDOWS_SDK)
+      set(_windows_sdk "${A_WINDOWS_SDK}")
+    endif()
   else()
     mpt_mp4_toolchain_of("${A_COMPILER}" _tc)
+    mpt_mp4_msvc_versions_of("${A_COMPILER}" _msvc_toolset _windows_sdk)
   endif()
   if(A_MSVC_FRONTEND)
     mpt_gc_fp_flags(_fp TRUE)
@@ -176,6 +238,7 @@ function(mpt_mp4_build_id)
   string(JOIN " " _fp ${_fp})
   set(_toolchain "toolchain compiler ${_tc}\ntoolchain build_type ${A_BUILD_TYPE}\ntoolchain cmake ${CMAKE_VERSION}\n")
   string(APPEND _toolchain "toolchain fp_flags ${_fp}\n")
+  string(APPEND _toolchain "toolchain msvc_toolset ${_msvc_toolset}\ntoolchain windows_sdk ${_windows_sdk}\n")
 
   # ---- constants ----
   include("${_gc}/mp4/layout.cmake")
