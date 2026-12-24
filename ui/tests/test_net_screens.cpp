@@ -158,6 +158,69 @@ struct App {
     route(e);
   }
 
+  // Events of one pass of the shell's loop: no update() between them.
+  void key_now(SDL_Keycode code, bool down = true, bool repeat = false) {
+    SDL_Event e{};
+    e.type = down ? SDL_EVENT_KEY_DOWN : SDL_EVENT_KEY_UP;
+    e.key.key = code;
+    e.key.scancode = SDL_GetScancodeFromKey(code, nullptr);
+    e.key.down = down;
+    e.key.repeat = repeat;
+    shell::route_event(e, overlay.get(), *input);
+  }
+  void pad_now(SDL_GamepadButton button) {
+    SDL_Event e{};
+    e.gbutton.which = 77;
+    e.gbutton.button = static_cast<Uint8>(button);
+    e.type = SDL_EVENT_GAMEPAD_BUTTON_DOWN;
+    e.gbutton.down = true;
+    shell::route_event(e, overlay.get(), *input);
+    e.type = SDL_EVENT_GAMEPAD_BUTTON_UP;
+    e.gbutton.down = false;
+    shell::route_event(e, overlay.get(), *input);
+  }
+  // A held key, as the system repeats it.
+  void hold(SDL_Keycode code, int repeats) {
+    for (int i = 0; i < repeats; ++i) {
+      key_now(code, true, true);
+      frames();
+    }
+  }
+  void click(Rml::Vector2f at) {
+    SDL_Event e{};
+    e.type = SDL_EVENT_MOUSE_MOTION;
+    e.motion.x = at.x;
+    e.motion.y = at.y;
+    route(e);
+    e = {};
+    e.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
+    e.button.button = SDL_BUTTON_LEFT;
+    e.button.x = at.x;
+    e.button.y = at.y;
+    route(e);
+    e.type = SDL_EVENT_MOUSE_BUTTON_UP;
+    route(e);
+  }
+  // Double-clicks the focused button at every height; no question may be answered by it.
+  void double_click_everywhere() {
+    Rml::Element* button = Rml::GetContext("launcher")->GetFocusElement();
+    REQUIRE(button);
+    const std::string panel = text();
+    const Rml::Vector2f from = button->GetAbsoluteOffset(Rml::BoxArea::Border);
+    const Rml::Vector2f size = button->GetBox().GetSize(Rml::BoxArea::Border);
+    for (float y = 3; y < size.y; y += 6) {
+      INFO(panel << " at " << y);
+      const Rml::Vector2f at(from.x + 60, from.y + y);
+      click(at);
+      REQUIRE(shows("No, stay"));
+      click(at);
+      REQUIRE(asked.empty());
+      if (shows("No, stay")) key(SDLK_ESCAPE);
+      REQUIRE(text() == panel);
+      frames(60);
+    }
+  }
+
   Rml::ElementDocument* doc() const {
     Rml::Context* context = Rml::GetContext("launcher");
     for (int i = 0; i < context->GetNumDocuments(); ++i)
@@ -265,6 +328,7 @@ TEST_CASE("online game: a player leaves, by gamepad alone") {
   app.pad(SDL_GAMEPAD_BUTTON_SOUTH);
   app.pad(SDL_GAMEPAD_BUTTON_DPAD_DOWN);
   CHECK(app.asked.empty());
+  app.frames(60);  // the question has been up long enough to be read
   app.pad(SDL_GAMEPAD_BUTTON_SOUTH);
   REQUIRE(app.asked == std::vector{NetCommand::leave});
   CHECK_FALSE(app.shows("Select"));  // there is nothing to select
@@ -288,9 +352,122 @@ TEST_CASE("online game: the host ends it for everyone") {
   app.key(SDLK_DOWN);
   app.key(SDLK_RETURN);
   app.check("06-end-question");
+  app.frames(60);
   app.key(SDLK_DOWN);
   app.key(SDLK_RETURN);
   CHECK(app.asked == std::vector{NetCommand::end_for_everyone});
+}
+
+TEST_CASE("online game: a double click asks, and does not answer") {
+  for (const NetRole role : {NetRole::host, NetRole::peer}) {
+    for (const bool recovery : {false, true}) {
+      for (const PauseCause cause : {PauseCause::peer_lost, PauseCause::desync}) {
+        App app;
+        app.play(role);
+        app.net->recovery = recovery;
+        app.pause(cause, cause == PauseCause::peer_lost ? 0b0100 : 0);
+        app.double_click_everywhere();
+      }
+    }
+  }
+}
+
+TEST_CASE("online game: two presses in one pass of the loop do not answer a question not yet drawn") {
+  for (const bool keyboard : {true, false}) {
+    App app;
+    app.play(NetRole::host);
+    app.key(SDLK_ESCAPE);
+    app.frames(60);
+    app.key(SDLK_DOWN);
+    REQUIRE(app.focused() == "End the game for everyone");
+    for (int i = 0; i < 2; ++i) {
+      if (keyboard) {
+        app.key_now(SDLK_RETURN);
+        app.key_now(SDLK_RETURN, false);
+      } else {
+        app.pad_now(SDL_GAMEPAD_BUTTON_SOUTH);
+      }
+    }
+    CHECK(app.asked.empty());
+    app.frames();
+    CHECK(app.asked.empty());
+    CHECK(app.shows("End the game for everyone?"));
+    CHECK(app.focused() == "No, stay");
+  }
+}
+
+TEST_CASE("online game: a press on buttons no longer the panel's does nothing, however late") {
+  // The guard cannot help here: the menu was up for long, and closing it needs no guard.
+  App app;
+  app.play(NetRole::peer);
+  app.key(SDLK_ESCAPE);
+  app.frames(60);
+  REQUIRE(app.focused() == "Back to the game");
+  app.key_now(SDLK_ESCAPE);          // closes the menu
+  app.key_now(SDLK_ESCAPE, false);
+  app.key_now(SDLK_ESCAPE);          // and opens it anew
+  app.key_now(SDLK_RETURN);          // meant for no button that is drawn
+  app.frames();
+  CHECK(app.title() == "Online game");
+}
+
+TEST_CASE("online game: a held key answers no panel, and nothing after it") {
+  for (const SDL_Keycode code : {SDLK_RETURN, SDLK_KP_ENTER, SDLK_SPACE}) {
+    INFO("key " << code);
+    App app;
+    app.play(NetRole::peer);
+    app.end(EndReason::host_ended);
+    app.hold(code, 60);  // held since the game
+    CHECK(app.title() == "Online game");
+    app.key_now(code, false);
+    app.session.running = false;
+    app.frames();
+
+    app.key_now(code);  // a real press: "Continue", and then held on
+    app.frames();
+    CHECK(app.title() == "Party over");
+    app.hold(code, 60);
+    CHECK(app.title() == "Party over");
+    app.key_now(code, false);
+    app.net.reset();
+    app.frames();
+    app.key_now(code);
+    app.frames();
+    CHECK(app.title() == "Library");
+    app.key_now(code, false);
+  }
+}
+
+TEST_CASE("online game: a key held when the panel is closed by gamepad does nothing after it") {
+  App app;
+  app.play(NetRole::peer);
+  app.end(EndReason::host_ended);
+  app.hold(SDLK_KP_ENTER, 3);
+  app.session.running = false;
+  app.pad(SDL_GAMEPAD_BUTTON_SOUTH);
+  REQUIRE(app.title() == "Party over");
+  app.hold(SDLK_KP_ENTER, 20);
+  CHECK(app.title() == "Party over");
+}
+
+TEST_CASE("local game: a held key works on the pause screen as ever, also after an online game") {
+  for (const bool online_before : {false, true}) {
+    App app;
+    if (online_before) {
+      app.play(NetRole::peer);
+      app.key(SDLK_ESCAPE);
+      app.key_now(SDLK_RETURN);  // back to the game, which gets the release
+      app.frames();
+      REQUIRE_FALSE(app.overlay->hasFocus());
+      app.net.reset();
+    }
+    app.session.running = true;
+    app.frames();
+    app.key(SDLK_ESCAPE);
+    REQUIRE(app.title() == "Paused");
+    app.hold(SDLK_RETURN, 1);
+    CHECK_FALSE(app.overlay->hasFocus());  // resumed
+  }
 }
 
 TEST_CASE("online game: waiting for a player") {

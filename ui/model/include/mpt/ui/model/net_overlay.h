@@ -74,7 +74,8 @@ struct NetView {
 class NetOverlay {
  public:
   static constexpr std::uint64_t kLateUs = 2'000'000;  // ADR 0015 §3.6
-  // A panel that opens by itself takes no press for this long: the player was playing.
+  // A panel that opens by itself takes no press for this long (the player was playing), and
+  // neither does the "Yes" of a question (a double click).
   static constexpr std::uint64_t kGuardUs = 700'000;
   // A leave that takes longer than this offers the way to the library.
   static constexpr std::uint64_t kClosingUs = 10'000'000;
@@ -94,6 +95,7 @@ class NetOverlay {
  private:
   enum class Page { none, menu, ask, closing, missing, out_of_step, coming_back, ended };
 
+  void reset();
   Page page_for_state() const;
   void rebuild();
   void build_missing(NetView& v) const;

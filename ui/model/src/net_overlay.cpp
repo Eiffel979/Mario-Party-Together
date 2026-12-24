@@ -38,15 +38,21 @@ std::string delay_text(std::uint8_t frames, std::uint64_t frame_period_us) {
   return std::string("Button delay: ") + size + " (" + std::to_string(ms) + " ms)";
 }
 
+void NetOverlay::reset() {
+  const std::size_t page = view_.page;  // goes on counting: no two panels share a number
+  *this = NetOverlay();
+  view_.page = page;
+}
+
 std::optional<NetCommand> NetOverlay::update(const std::optional<NetStatus>& status, std::uint64_t now_us) {
   now_us_ = now_us;
   if (!status) {
-    *this = NetOverlay();
+    reset();
     now_us_ = now_us;
     return std::nullopt;
   }
   // A driver that runs again after an end is another session.
-  if (status_ && status_->state == SessionState::ended && status->state != SessionState::ended) *this = NetOverlay();
+  if (status_ && status_->state == SessionState::ended && status->state != SessionState::ended) reset();
   const bool first = !status_;
   status_ = status;
   if (first || status->state != SessionState::running || status->next_frame != last_frame_) progress_us_ = now_us;
@@ -315,9 +321,11 @@ void NetOverlay::back() {
 std::optional<NetCommand> NetOverlay::press(std::size_t button) {
   if (!view_.panel || button >= view_.buttons.size()) return std::nullopt;
   const bool by_itself = shown_ == Page::missing || shown_ == Page::out_of_step || shown_ == Page::coming_back || shown_ == Page::ended;
-  if (by_itself && now_us_ - shown_since_us_ < kGuardUs) return std::nullopt;
+  const NetAction action = view_.buttons[button].action;
+  // "Yes" too: the second click of a double click must not answer the question the first one asked.
+  if ((by_itself || action == NetAction::confirm) && now_us_ - shown_since_us_ < kGuardUs) return std::nullopt;
   std::optional<NetCommand> command;
-  switch (view_.buttons[button].action) {
+  switch (action) {
     case NetAction::back_to_game: menu_ = false; break;
     case NetAction::leave:
     case NetAction::end_for_everyone: asking_ = true; break;

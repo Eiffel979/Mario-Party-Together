@@ -17,6 +17,7 @@
 #include <map>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <span>
 #include <string>
 #include <utility>
@@ -346,6 +347,8 @@ class Launcher final : public shell::IOverlay {
 
     if (import_.poll()) on_import_changed();
     take_dialog_result();
+    // The game gets the releases while it runs, so a local game starts with nothing held over.
+    if (flow_.screen() == Screen::playing && !net_.active()) panel_keys_.clear();
     if (hasFocus()) {
       for (NavDir dir : nav_.tick(now_ns)) navigate(dir);
     }
@@ -399,6 +402,7 @@ class Launcher final : public shell::IOverlay {
   }
 
   void on_key(const SDL_KeyboardEvent& key, bool down) {
+    if (held_over_from_panel(key, down)) return;
     // While a text is typed, Backspace deletes and the space bar is a character
     // (SDL_EVENT_TEXT_INPUT brings it). Escape still leaves.
     if (flow_.screen() == Screen::text_entry && (key.key == SDLK_BACKSPACE || key.key == SDLK_SPACE)) {
@@ -419,8 +423,6 @@ class Launcher final : public shell::IOverlay {
         seating_.join(input::kKeyboardDevice)) {
       return;
     }
-    // A key held since the game must not answer a panel that came up over it.
-    if (down && key.repeat && net_panel_up() && (key.key == SDLK_RETURN || key.key == SDLK_SPACE)) return;
     if (down && !key.repeat && key.key == SDLK_S && (key.mod & SDL_KMOD_CTRL)) {
       rulesets_.on_finish();
       return;
@@ -438,6 +440,23 @@ class Launcher final : public shell::IOverlay {
     } else {
       context_->ProcessKeyUp(*k, mods);
     }
+  }
+
+  // A key held since the game must not answer an online panel that came up over it, and a key
+  // held on such a panel must do nothing on the screen after it. Such a key acts again once it
+  // is pressed anew. Without an online panel nothing is ever held over.
+  bool held_over_from_panel(const SDL_KeyboardEvent& key, bool down) {
+    if (!down) {
+      panel_keys_.erase(key.key);
+      return false;
+    }
+    if (net_panel_up()) {
+      panel_keys_.insert(key.key);
+      return key.repeat && is_press_key(key.key);
+    }
+    if (key.repeat) return panel_keys_.contains(key.key);
+    panel_keys_.erase(key.key);
+    return false;
   }
 
   void on_pad_button(const SDL_GamepadButtonEvent& b, bool down) {
@@ -750,7 +769,9 @@ class Launcher final : public shell::IOverlay {
     on("online_error", [this](const Rml::VariantList&) { flow_.go(Screen::online_error); });
     on("net_press", [this, index_arg](const Rml::VariantList& a) {
       const int i = index_arg(a, 0);
-      if (i < 0 || !net_panel_up()) return;
+      // Only from the buttons on the screen: until the next update they may be those of the
+      // panel before, when two presses come in one pass of the shell's loop.
+      if (i < 0 || !net_panel_up() || net_page_ != net_.view().page) return;
       if (const std::optional<NetCommand> command = net_.press(static_cast<std::size_t>(i))) on_net_command(*command);
     });
     on("resume", [this](const Rml::VariantList&) { resume(); });
@@ -1035,7 +1056,8 @@ class Launcher final : public shell::IOverlay {
   RulesetScreens rulesets_;  // after flow_, which it steps
   OnlineSession online_;
   NetOverlay net_;
-  std::size_t net_page_ = 0;
+  std::size_t net_page_ = 0;             // the panel that the documents show
+  std::set<SDL_Keycode> panel_keys_;     // pressed or held while an online panel was up
   FileBrowser browser_;
   NavRepeat nav_;
   View view_;

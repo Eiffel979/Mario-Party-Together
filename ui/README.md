@@ -98,7 +98,9 @@ the next choice, and Start or Ctrl+S saves.
 - **What is not known** is not said: a peer sees "Waiting for the other players", because the host
   does not yet tell it who is late, and a transfer has no percentage, only how many PCs are ready.
 - **Words**: seats, not names. `tests/net_words.h` lists the developer words no text may use.
-- **A panel that comes up by itself** ignores presses for its first 0.7 seconds and held keys.
+- **No answer by accident.** A panel that comes up by itself, and the "Yes" of a question,
+  ignore presses for their first 0.7 seconds. A press counts only for the panel that is drawn. A
+  key held on a panel does nothing there or on the next screen until it is pressed anew.
 - **Encryption** is started once by `make_launcher` (`net::crypto::initialize()`). The room
   screens (P2-60) must go to `Screen::online_error` instead when it failed.
 

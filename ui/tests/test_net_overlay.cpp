@@ -157,6 +157,14 @@ TEST_CASE("net overlay: the menu, and leaving is asked first") {
   g.overlay.back();
   CHECK(g.overlay.view().heading == "Online game");
   g.press("Leave the game");
+  CHECK_FALSE(g.press("Yes, leave"));  // too soon: the question was not read
+  CHECK(g.overlay.view().heading == "Leave the game?");
+  g.press("No, stay");  // may answer at once
+  CHECK(g.overlay.view().heading == "Online game");
+  g.press("Leave the game");
+  g.show(s, NetOverlay::kGuardUs - 1);
+  CHECK_FALSE(g.press("Yes, leave"));
+  g.show(s, 1);
   CHECK(g.press("Yes, leave") == NetCommand::leave);
   CHECK(g.says("Leaving the game..."));
   CHECK(g.overlay.view().buttons.empty());
@@ -181,6 +189,8 @@ TEST_CASE("net overlay: the host ends the game for everyone") {
   CHECK(g.says("Ping to Player 3 and Player 4: 85 ms"));
   g.press("End the game for everyone");
   CHECK(g.says("over for all players"));
+  CHECK_FALSE(g.press("Yes, end it"));
+  g.show(running(NetRole::host));
   CHECK(g.press("Yes, end it") == NetCommand::end_for_everyone);
   // Should the end not come, the player is not stuck.
   g.show(running(NetRole::host), NetOverlay::kClosingUs - 1);
