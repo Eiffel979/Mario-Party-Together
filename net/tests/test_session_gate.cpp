@@ -105,9 +105,19 @@ struct Raw {
       }
     }
   }
-  void hello(std::uint8_t tag, std::optional<lb::HelloRejoin> rejoin = std::nullopt) {
+  // A new connection from the same process (the same address).
+  void reconnect(NetworkSim& net, const NetAddress& host, const crypto::Key32& key) {
+    conn = proc.endpoint.connect(host, key, net.now());
+    connected = false;
+    closed.reset();
+    refused.reset();
+    accepted = false;
+  }
+  void hello(std::uint8_t tag, std::optional<lb::HelloRejoin> rejoin = std::nullopt,
+             std::optional<std::string> password = std::nullopt) {
     auto h = helloFor(tag);
     h.rejoin = rejoin;
+    h.room_password = password;
     REQUIRE(proc.endpoint.sendReliable(conn, static_cast<std::uint16_t>(lb::MsgType::hello), lb::encodeHello(h), true));
   }
   Proc proc;
@@ -159,9 +169,15 @@ struct GateRoom {
 
   // Start, then hand over to lockstep and the gate.
   void go() {
+    startLobby();
+    handOver();
+  }
+  void startLobby() {
     REQUIRE(lobby->start());
     lobbyTicks(120);
     REQUIRE(lobby->started());
+  }
+  void handOver() {
     const auto& hs = *lobby->started();
     seats = hs.seats;
     host.boot(hs.seed);
@@ -176,6 +192,7 @@ struct GateRoom {
     lb::SessionGate::Config gc;
     gc.identity = hostIdentity();
     gc.rejoin_kind = ls::JoinKind::private_room;
+    gc.password = gate_password;
     gate = std::make_unique<lb::SessionGate>(host.endpoint, *hd, gc, std::move(handoff));
     for (const auto& e : lobby->takeLeftover()) hd->deliver(e);
     for (std::size_t i = 0; i < peers.size(); ++i) {
@@ -184,7 +201,7 @@ struct GateRoom {
       pds.push_back(std::make_unique<ls::PeerDriver>(peers[i]->endpoint, s.peers.at(ls::kHostPeer), s.seats,
                                                      static_cast<ls::PeerId>(*pls[i]->self()), s.input_delay,
                                                      peers[i]->stepper, padsAt));
-      pds.back()->enableRecovery(ls::PeerRecovery{identity, &compressor, ls::JoinKind::private_room, false, 600});
+      pds.back()->enableRecovery(ls::PeerRecovery{identity, &compressor, ls::JoinKind::private_room, false, 600, {}});
       for (const auto& e : pls[i]->takeLeftover()) pds.back()->deliver(e);
     }
   }
@@ -229,6 +246,7 @@ struct GateRoom {
   ls::SeatTable seats{};
   std::unique_ptr<ls::HostDriver> hd;
   std::unique_ptr<lb::SessionGate> gate;
+  std::optional<std::string> gate_password;  // the room's, as the gate gets it
   std::vector<std::unique_ptr<ls::PeerDriver>> pds;
   ls::StateIdentity identity;
   ls::IdentityCompressor compressor;
@@ -347,7 +365,7 @@ void comeBack(GateRoom& s, std::uint64_t pause_frame) {
   back.proc.boot(0xFEED);
   auto d = std::make_unique<ls::PeerDriver>(back.proc.endpoint, back.conn, known.seats, id1, known.input_delay,
                                             back.proc.stepper, padsAt);
-  d->enableRecovery(ls::PeerRecovery{s.identity, &s.compressor, ls::JoinKind::private_room, true, 600});
+  d->enableRecovery(ls::PeerRecovery{s.identity, &s.compressor, ls::JoinKind::private_room, true, 600, {}});
   s.pds[0] = std::move(d);
   // While the host is still paused: the rejoiner's schedule is the host's from the pause frame on.
   // (A wrong one would not split the hashes, the host's confirmed inputs rule, but it would give
@@ -479,4 +497,205 @@ TEST_CASE("a returning Hello without the lost seat's key is refused with in_sess
   }
   CHECK(s.gate->rejoined().empty());
   CHECK(s.hd->state() == ls::SessionState::paused);
+}
+
+namespace {
+
+template <typename F>
+bool lobbyUntil(GateRoom& s, int limit, F done) {
+  for (int t = 0; t < limit && !done(); ++t) s.lobbyTicks(1);
+  return done();
+}
+
+// A third member joins the lobby with `tag` and is kicked with a ban, before Go: the ban holds its
+// tag and its address (its process).
+Raw& banBeforeGo(GateRoom& s, std::uint8_t tag) {
+  Raw& r = s.raw();
+  REQUIRE(lobbyUntil(s, 120, [&] { return r.connected; }));
+  r.hello(tag);
+  REQUIRE(lobbyUntil(s, 120, [&] { return s.lobby->peers().size() == 3; }));
+  lb::PeerId id = 0;
+  for (lb::PeerId p : s.lobby->peers()) {
+    if (p != *s.pls[0]->self() && p != *s.pls[1]->self()) id = p;
+  }
+  REQUIRE(s.lobby->kick(id, true));
+  s.lobbyTicks(60);
+  return r;
+}
+
+}  // namespace
+
+TEST_CASE("A8: bans cross handOff(), by tag and by address") {
+  GateRoom s;
+  Raw& banned = banBeforeGo(s, 77);
+  s.go();
+  s.ticks(60);
+  SUBCASE("the banned tag from another address") {
+    Raw& r = s.raw();
+    REQUIRE(s.until(120, [&] { return r.connected; }));
+    r.hello(77);
+    REQUIRE(s.until(120, [&] { return r.refused.has_value(); }));
+    CHECK(r.refused->reason == lb::RefuseReason::banned);
+  }
+  SUBCASE("another tag from the banned address") {
+    banned.reconnect(s.net, s.host.socket.address(), s.keys.public_key);
+    REQUIRE(s.until(120, [&] { return banned.connected; }));
+    banned.hello(5);
+    REQUIRE(s.until(120, [&] { return banned.refused.has_value(); }));
+    CHECK(banned.refused->reason == lb::RefuseReason::banned);
+  }
+}
+
+TEST_CASE("A3: a proven RejoinKey passes an address ban, never a tag ban; a wrong key gets today's answer") {
+  GateRoom s;
+  Raw& from = banBeforeGo(s, 77);  // peer 1 will come back from this banned address
+  s.go();
+  s.ticks(300);
+  s.pds[0]->leave();
+  REQUIRE(s.until(120, [&] { return s.hd->state() == ls::SessionState::paused; }));
+  s.ticks(30);
+  const lb::HelloRejoin claim = s.claim(0);
+  from.reconnect(s.net, s.host.socket.address(), s.keys.public_key);
+  REQUIRE(s.until(120, [&] { return from.connected; }));
+  SUBCASE("the right key, its own tag") {
+    from.hello(1, claim);
+    REQUIRE(s.until(120, [&] { return from.accepted || from.refused.has_value(); }));
+    CHECK(from.accepted);
+    CHECK(s.gate->rejoined().size() == 1);
+  }
+  SUBCASE("a wrong key") {
+    lb::HelloRejoin wrong = claim;
+    wrong.key[0] ^= 1;
+    from.hello(1, wrong);
+    REQUIRE(s.until(120, [&] { return from.refused.has_value(); }));
+    CHECK(from.refused->reason == lb::RefuseReason::banned);
+    CHECK_FALSE(from.accepted);
+  }
+  SUBCASE("no key") {
+    from.hello(1);
+    REQUIRE(s.until(120, [&] { return from.refused.has_value(); }));
+    CHECK(from.refused->reason == lb::RefuseReason::banned);
+  }
+  SUBCASE("the right key with the banned tag") {
+    from.hello(77, claim);
+    REQUIRE(s.until(120, [&] { return from.refused.has_value(); }));
+    CHECK(from.refused->reason == lb::RefuseReason::banned);
+    CHECK(s.gate->rejoined().empty());
+  }
+}
+
+TEST_CASE("A8: the gate checks the room password") {
+  GateRoom s;
+  s.gate_password = std::string("open sesame");
+  s.go();
+  s.ticks(60);
+  Raw& wrong = s.raw();
+  Raw& right = s.raw();
+  REQUIRE(s.until(120, [&] { return wrong.connected && right.connected; }));
+  wrong.hello(5);
+  right.hello(6, std::nullopt, std::string("open sesame"));
+  REQUIRE(s.until(120, [&] { return wrong.refused.has_value() && right.refused.has_value(); }));
+  CHECK(wrong.refused->reason == lb::RefuseReason::password);
+  CHECK(right.refused->reason == lb::RefuseReason::in_session);
+}
+
+TEST_CASE("A8: a connection still closing at Go is the gate's to close") {
+  GateRoom s;
+  Raw& r = s.raw();
+  REQUIRE(lobbyUntil(s, 120, [&] { return r.connected; }));
+  // Its Hello comes while the room starts: refused in_session, and it lingers, acknowledging
+  // nothing, across Go.
+  REQUIRE(s.lobby->start());
+  REQUIRE(r.proc.endpoint.sendReliable(r.conn, static_cast<std::uint16_t>(lb::MsgType::hello), lb::encodeHello(helloFor(8)), true));
+  r.poll(s.net.now());
+  r.polled = false;
+  REQUIRE(lobbyUntil(s, 60, [&] { return s.lobby->closingCount() == 1; }));
+  REQUIRE(lobbyUntil(s, 60, [&] {
+    return s.lobby->started().has_value() && s.pls[0]->started().has_value() && s.pls[1]->started().has_value();
+  }));
+  REQUIRE(s.lobby->closingCount() == 1);
+  s.handOver();
+  CHECK(s.gate->closingCount() == 1);
+  s.ticks(static_cast<int>(lb::SessionGate::kCloseLingerUs / kFrameUs) + 30);
+  CHECK(s.gate->closingCount() == 0);
+  CHECK(s.host.endpoint.connectionCount() == 2);  // only the two players' links
+}
+
+TEST_CASE("A8: a connection that arrives in the batch after Go reaches the gate through the leftover events") {
+  GateRoom s;
+  s.startLobby();
+  Raw& r = s.raw();
+  s.lobbyTicks(30);  // the host lobby is started: its EvConnected is kept for the driver
+  s.handOver();
+  REQUIRE(s.until(120, [&] { return r.connected; }));
+  r.hello(9);
+  REQUIRE(s.until(120, [&] { return r.refused.has_value(); }));
+  CHECK(r.refused->reason == lb::RefuseReason::in_session);
+}
+
+TEST_CASE("A8: a waiting connection that closes leaves the gate's wait at once") {
+  GateRoom s;
+  s.go();
+  Raw& r = s.raw();
+  REQUIRE(s.until(120, [&] { return r.connected; }));
+  s.ticks(5);
+  REQUIRE(s.gate->awaitingHello() == 1);
+  r.proc.endpoint.close(r.conn, CloseReason::normal);
+  REQUIRE(s.until(120, [&] { return s.gate->awaitingHello() == 0; }));
+  CHECK(s.net.now() < 3 * 1'000'000 + 2 * lb::SessionGate::kHelloTimeoutUs);
+}
+
+TEST_CASE("A2: a rejoiner the gate refuses ends as refused, with the reason") {
+  GateRoom s;
+  s.go();
+  s.ticks(120);
+  // Peer 1 is still connected, so its own key gets in_session: try again later.
+  Raw& back = s.raw();
+  REQUIRE(s.until(120, [&] { return back.connected; }));
+  back.hello(1, s.claim(0));
+  back.polled = false;
+  back.proc.boot(0xFEED);
+  const auto& known = *s.pls[0]->started();
+  ls::PeerDriver d(back.proc.endpoint, back.conn, known.seats, static_cast<ls::PeerId>(*s.pls[0]->self()), known.input_delay,
+                   back.proc.stepper, padsAt);
+  ls::PeerRecovery rec{s.identity, &s.compressor, ls::JoinKind::private_room, true, 600, {}};
+  SUBCASE("with the lobby's refusal check") {
+    rec.refusal = lb::rejoinRefusal();
+    d.enableRecovery(rec);
+    for (int t = 0; t < 200 && d.state() != ls::SessionState::ended; ++t) {
+      s.ticks(1);
+      d.tick(s.net.now());
+    }
+    CHECK(d.endReason() == ls::EndReason::refused);
+    REQUIRE(d.refusal());
+    CHECK(*d.refusal() == static_cast<std::uint8_t>(lb::RefuseReason::in_session));
+  }
+  SUBCASE("a Refuse the check does not take is malformed") {
+    rec.refusal = lb::rejoinRefusal();
+    rec.refusal.decode = [](std::span<const std::byte>) { return std::optional<std::uint8_t>{}; };
+    d.enableRecovery(rec);
+    for (int t = 0; t < 200 && d.state() != ls::SessionState::ended; ++t) {
+      s.ticks(1);
+      d.tick(s.net.now());
+    }
+    CHECK(d.endReason() == ls::EndReason::malformed);
+    CHECK_FALSE(d.refusal());
+  }
+  SUBCASE("without it, a refusal is out of place") {
+    d.enableRecovery(rec);
+    for (int t = 0; t < 200 && d.state() != ls::SessionState::ended; ++t) {
+      s.ticks(1);
+      d.tick(s.net.now());
+    }
+    CHECK(d.endReason() == ls::EndReason::malformed);
+  }
+}
+
+TEST_CASE("A2: rejoinRefusal() takes only a valid Refuse") {
+  const auto check = lb::rejoinRefusal();
+  CHECK(check.type == static_cast<std::uint16_t>(lb::MsgType::refuse));
+  CHECK(check.decode(lb::encodeRefuse(lb::Refuse{lb::RefuseReason::banned, {}})) ==
+        static_cast<std::uint8_t>(lb::RefuseReason::banned));
+  CHECK_FALSE(check.decode(std::vector<std::byte>{std::byte{0xFF}}));
+  CHECK_FALSE(check.decode(std::vector<std::byte>(300, std::byte{1})));
 }

@@ -164,7 +164,17 @@ if(MPT_BUILD_TESTS)
   target_link_libraries(mpt_net_lobby_tests PRIVATE mpt::net_lobby mpt::net_sim doctest::doctest)
   mpt_set_warnings(mpt_net_lobby_tests)
   add_test(NAME net_lobby COMMAND mpt_net_lobby_tests --test-case-exclude=net_sim_fake*)
-  add_test(NAME net_sim_fake_lobby COMMAND mpt_net_lobby_tests --test-case=net_sim_fake*)
+  add_test(NAME net_sim_fake_lobby COMMAND mpt_net_lobby_tests --test-case=net_sim_fake*
+           --test-case-exclude=net_sim_fake_lobby_b1*,net_sim_fake_lobby_b2*)
+  # B1 (#182): lobby-to-lockstep handover over many rooms, one profile per test so they run side by side.
+  foreach(profile o2 o6 bad)
+    add_test(NAME net_sim_fake_lobby_b1_${profile}
+             COMMAND mpt_net_lobby_tests "--test-case=net_sim_fake_lobby_b1 ${profile}:*")
+  endforeach()
+  # B2 (#182): 60 s floods at 8, 32 and 128 calls a tick, a member's and the host's.
+  foreach(who member host)
+    add_test(NAME net_sim_fake_lobby_b2_${who} COMMAND mpt_net_lobby_tests "--test-case=net_sim_fake_lobby_b2 ${who}:*")
+  endforeach()
 
   # The wire fuzz target replayed over seeded mutations: runs everywhere as a plain test. qa
   # runs the libFuzzer build in CI (P2-73).

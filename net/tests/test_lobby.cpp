@@ -119,7 +119,8 @@ std::vector<std::byte> rulesetOfSize(std::size_t size) {
 }
 
 struct Node {
-  explicit Node(NetworkSim& net) : socket(net, net.addEndpoint()), endpoint(socket) {}
+  explicit Node(NetworkSim& net) : ep(net.addEndpoint()), socket(net, ep), endpoint(socket) {}
+  EndpointId ep;
   SimSocket socket;
   Endpoint endpoint;
 };
@@ -1259,4 +1260,507 @@ TEST_CASE("a host without a compressor offers blank media only") {
   HostLobby bare(node.endpoint, c);
   CHECK_FALSE(bare.setSaveMedia(noise(100, 7)));
   CHECK(bare.setSaveMedia(std::nullopt));
+}
+
+namespace {
+
+std::uint16_t ty(MsgType t) { return static_cast<std::uint16_t>(t); }
+
+// Ticks the room and a lobby that is not one of its joiners (a second connection from one node).
+void runWith(Room& room, PeerLobby& extra, std::uint64_t duration_us) {
+  const std::uint64_t end = room.net.now() + duration_us;
+  while (room.net.now() < end) {
+    room.net.advanceBy(kTickUs);
+    room.host->tick(room.net.now());
+    for (auto& j : room.joiners) {
+      if (!j->frozen) j->lobby->tick(room.net.now());
+    }
+    extra.tick(room.net.now());
+  }
+}
+
+// A Raw member, welcomed and holding the current offer.
+Raw& rawMember(Room& room, std::vector<std::unique_ptr<Raw>>& keep, std::uint8_t tag) {
+  Raw& r = rawJoin(room, keep, helloFor(identity(), tag));
+  std::vector<Raw*> all;
+  for (auto& k : keep) all.push_back(k.get());
+  for (int t = 0; t < 200 && r.of(MsgType::welcome).empty(); ++t) step(room, all, kTickUs);
+  REQUIRE(r.of(MsgType::welcome).size() == 1);
+  return r;
+}
+
+}  // namespace
+
+TEST_CASE("net_sim_fake_lobby_b2 member: ordinary SetReady and ClaimSeats calls cannot throw a slower member out") {
+  for (const bool ready_calls : {false, true}) {
+    for (const int per_tick : {8, 32, 128}) {
+      CAPTURE(ready_calls);
+      CAPTURE(per_tick);
+      Room room({});
+      room.net.setDefaultProfile(*profileByName("lan"));
+      Joiner& a = room.join(1);
+      room.run(1 * kSecond);
+      room.net.setDefaultProfile(*profileByName("o2"));
+      Joiner& b = room.join(2);
+      room.run(3 * kSecond);
+      REQUIRE(a.lobby->phase() == LobbyPhase::lobby);
+      REQUIRE(b.lobby->phase() == LobbyPhase::lobby);
+      const std::uint64_t t0 = room.net.now();
+      while (room.net.now() - t0 < 60 * kSecond && a.lobby->phase() == LobbyPhase::lobby) {
+        for (int i = 0; i < per_tick; ++i) (void)(ready_calls ? a.lobby->setReady((i & 1) != 0) : a.lobby->claimSeats(1));
+        room.run(kTickUs);
+        REQUIRE(b.lobby->phase() == LobbyPhase::lobby);
+      }
+      CHECK(b.lobby->phase() == LobbyPhase::lobby);
+      CHECK(room.host->peers().size() == 2);
+    }
+  }
+}
+
+TEST_CASE("net_sim_fake_lobby_b2 host: the host's own quick changes cannot throw a slower member out, and an offer comes before its state") {
+  const auto big_a = rulesetOfSize(60000);
+  auto big_b = big_a;
+  {
+    // Another canonical ruleset of the same size: change one option value's last character.
+    const auto text = std::string(reinterpret_cast<const char*>(big_b.data()), big_b.size());
+    const auto at = text.rfind('a');
+    REQUIRE(at != std::string::npos);
+    big_b[at] = static_cast<std::byte>('b');
+  }
+  for (const int per_tick : {8, 32, 128}) {
+    CAPTURE(per_tick);
+    Room room({});
+    std::vector<std::unique_ptr<Raw>> keep;
+    room.net.setDefaultProfile(*profileByName("o2"));
+    Raw& slow = rawMember(room, keep, 7);
+    Joiner& b = room.join(2);
+    room.run(3 * kSecond);
+    REQUIRE(b.lobby->phase() == LobbyPhase::lobby);
+    const std::uint64_t t0 = room.net.now();
+    int n = 0;
+    const auto small_a = ruleset('c');
+    const auto small_b = ruleset('d');
+    int ticks = 0;
+    while (room.net.now() - t0 < 60 * kSecond) {
+      // One 60 KB offer a tick (decoding it is the slow part), the rest small ones and other changes.
+      (void)room.host->setRuleset(++ticks % 2 ? big_a : big_b);
+      for (int i = 0; i < per_tick; ++i, ++n) {
+        switch (n % 4) {
+          case 0: (void)room.host->setRuleset((n / 4) % 2 ? small_a : small_b); break;
+          case 1: (void)room.host->setSeat(3, (n / 4) % 2 ? SeatWire::cpu : SeatWire::empty); break;
+          case 2: (void)room.host->setInputDelay(static_cast<std::uint8_t>(2 + n % 13)); break;
+          default: (void)room.host->setSaveMedia((n / 4) % 2 ? std::optional(noise(64, 1)) : std::nullopt); break;
+        }
+      }
+      step(room, {&slow}, kTickUs);
+      REQUIRE(b.lobby->phase() == LobbyPhase::lobby);
+    }
+    CHECK(room.host->peers().size() == 2);
+    // Every LobbyState the slow member got names an offer it already held.
+    std::vector<Sha256> held;
+    std::size_t states = 0;
+    for (const auto& m : slow.got) {
+      if (m.type == ty(MsgType::ruleset_offer)) held.push_back(mpt::Sha256::of(m.body));
+      if (m.type == ty(MsgType::lobby_state)) {
+        const auto st = decodeLobbyState(m.body);
+        REQUIRE(st);
+        CHECK(std::find(held.begin(), held.end(), st->offer_hash) != held.end());
+        ++states;
+      }
+    }
+    CHECK(states > 0);
+  }
+}
+
+TEST_CASE("B2: a SetReady that changes nothing sends no LobbyState") {
+  Room room({});
+  std::vector<std::unique_ptr<Raw>> keep;
+  Raw& p = rawMember(room, keep, 1);
+  step(room, {&p}, 1 * kSecond);
+  REQUIRE(p.send(MsgType::set_ready, encodeSetReady(SetReady{true, room.host->offerHash()})));
+  step(room, {&p}, 500 * kMillisecond);
+  REQUIRE(room.host->isReady(1));
+  // Just after a refresh, so none falls in the window.
+  const std::size_t before = p.of(MsgType::lobby_state).size();
+  for (int i = 0; i < 50; ++i) {
+    REQUIRE(p.send(MsgType::set_ready, encodeSetReady(SetReady{true, room.host->offerHash()})));
+    step(room, {&p}, kTickUs);
+  }
+  // At most the 2 s refresh in those 0.8 s.
+  CHECK(p.of(MsgType::lobby_state).size() - before <= 1);
+}
+
+TEST_CASE("A1: while starting the host can see whose Ready is missing") {
+  Room room({});
+  std::vector<std::unique_ptr<Raw>> keep;
+  Raw& p = rawMember(room, keep, 1);
+  Raw& q = rawMember(room, keep, 2);
+  const Sha256 offer = room.host->offerHash();
+  REQUIRE(p.send(MsgType::set_ready, encodeSetReady(SetReady{true, offer})));
+  REQUIRE(q.send(MsgType::set_ready, encodeSetReady(SetReady{true, offer})));
+  step(room, {&p, &q}, 500 * kMillisecond);
+  CHECK(room.host->notLoaded().empty());  // not starting
+  REQUIRE(room.host->start());
+  step(room, {&p, &q}, 300 * kMillisecond);
+  CHECK(room.host->notLoaded() == std::vector<PeerId>{1, 2});
+  REQUIRE(p.send(MsgType::ready, encodeReady(Ready{1, offer, {}})));
+  step(room, {&p, &q}, 500 * kMillisecond);
+  CHECK(room.host->notLoaded() == std::vector<PeerId>{2});
+  REQUIRE(room.host->cancelStart());
+  CHECK(room.host->notLoaded().empty());
+}
+
+TEST_CASE("A6: once listed, the room offers blank media only, for good") {
+  Room room({});
+  PeerLimits priv;
+  priv.joined = JoinKind::private_room;
+  Joiner& a = room.join(1, priv);
+  room.run(2 * kSecond);
+  const auto image = noise(4096, 2);
+  REQUIRE(room.host->setSaveMedia(image));
+  REQUIRE(a.lobby->setReady(true));
+  room.run(1 * kSecond);
+  REQUIRE(room.host->isReady(*a.lobby->self()));
+  SUBCASE("in the lobby") {
+    room.host->markListed();
+    room.run(1 * kSecond);
+    CHECK_FALSE(room.host->isReady(*a.lobby->self()));  // the media changed
+    REQUIRE(a.lobby->lobbyState());
+    CHECK(a.lobby->lobbyState()->save_media_mode == static_cast<std::uint8_t>(SaveMediaMode::blank));
+  }
+  SUBCASE("while an attempt sends the image: it is cancelled") {
+    a.frozen = true;
+    REQUIRE(room.host->start());
+    room.host->markListed();
+    CHECK(room.host->phase() == LobbyPhase::lobby);
+    a.frozen = false;
+    room.run(1 * kSecond);
+    CHECK(a.lobby->phase() == LobbyPhase::lobby);
+  }
+  CHECK_FALSE(room.host->setSaveMedia(image));
+  room.host->markListed();  // again: nothing to undo
+  CHECK_FALSE(room.host->setSaveMedia(image));
+  REQUIRE(a.lobby->setReady(true));
+  room.run(1 * kSecond);
+  REQUIRE(room.host->start());
+  room.run(2 * kSecond);
+  REQUIRE(a.lobby->phase() == LobbyPhase::started);
+  CHECK_FALSE(a.lobby->started()->save_media);
+}
+
+TEST_CASE("A8: an address ban alone keeps out another tag from the same address") {
+  Room room({});
+  Joiner& a = room.join(1);
+  room.run(2 * kSecond);
+  REQUIRE(room.host->kick(*a.lobby->self(), true));
+  room.run(1 * kSecond);
+  REQUIRE(a.lobby->kicked() == KickReason::banned);
+  a.frozen = true;  // its node's events are the second lobby's from here
+  // A new connection from the same node, with a tag nobody banned.
+  const auto c = a.node.endpoint.connect(room.host_node.socket.address(), room.keys.public_key, room.net.now());
+  PeerLobby again(a.node.endpoint, c, helloFor(identity(), 9), {}, &zstd());
+  runWith(room, again, 2 * kSecond);
+  REQUIRE(again.refused());
+  CHECK(again.refused()->reason == RefuseReason::banned);
+  // The same tag from another address is let in: the ban was by address.
+  Joiner& b = room.join(9);
+  room.run(2 * kSecond);
+  CHECK(b.lobby->phase() == LobbyPhase::lobby);
+}
+
+TEST_CASE("A8: the ban set holds 256 and drops the oldest first") {
+  Room room({});
+  room.net.setDefaultProfile(*profileByName("lan"));
+  std::vector<std::unique_ptr<Raw>> keep;
+  for (int i = 0; i < static_cast<int>(HostLobby::kMaxBans) + 1; ++i) {
+    Hello h = helloFor(identity(), 0);
+    h.peer_tag[0] = static_cast<std::uint8_t>(i & 0xFF);
+    h.peer_tag[1] = static_cast<std::uint8_t>(i >> 8);
+    h.peer_tag[2] = 0xB0;
+    Raw& r = rawJoin(room, keep, h);
+    for (int t = 0; t < 100 && r.of(MsgType::welcome).empty(); ++t) step(room, {&r}, kTickUs);
+    REQUIRE(r.of(MsgType::welcome).size() == 1);
+    const PeerId id = *decodeWelcome(r.of(MsgType::welcome)[0].body);
+    REQUIRE(room.host->kick(id, true));
+    step(room, {&r}, 100 * kMillisecond);
+    keep.back()->node.endpoint.close(r.conn, CloseReason::normal);
+  }
+  auto tagged = [](int i) {
+    Hello h = helloFor(identity(), 0);
+    h.peer_tag[0] = static_cast<std::uint8_t>(i & 0xFF);
+    h.peer_tag[1] = static_cast<std::uint8_t>(i >> 8);
+    h.peer_tag[2] = 0xB0;
+    return h;
+  };
+  // The first ban was dropped for the 257th; the second still holds.
+  Joiner& first = room.join(tagged(0));
+  Joiner& second = room.join(tagged(1));
+  room.run(2 * kSecond);
+  CHECK(first.lobby->phase() == LobbyPhase::lobby);
+  REQUIRE(second.lobby->refused());
+  CHECK(second.lobby->refused()->reason == RefuseReason::banned);
+}
+
+TEST_CASE("A8: a second Ready for the same attempt drops that peer") {
+  Room room({});
+  std::vector<std::unique_ptr<Raw>> keep;
+  Raw& p = rawMember(room, keep, 1);
+  Raw& q = rawMember(room, keep, 2);
+  const Sha256 offer = room.host->offerHash();
+  REQUIRE(p.send(MsgType::set_ready, encodeSetReady(SetReady{true, offer})));
+  REQUIRE(q.send(MsgType::set_ready, encodeSetReady(SetReady{true, offer})));
+  step(room, {&p, &q}, 500 * kMillisecond);
+  REQUIRE(room.host->start());
+  step(room, {&p, &q}, 300 * kMillisecond);
+  REQUIRE(p.send(MsgType::ready, encodeReady(Ready{1, offer, {}})));
+  REQUIRE(p.send(MsgType::ready, encodeReady(Ready{1, offer, {}})));
+  step(room, {&p, &q}, 500 * kMillisecond);
+  CHECK(room.host->peers() == std::vector<PeerId>{2});
+  CHECK(room.host->phase() == LobbyPhase::lobby);  // its drop cancelled the attempt
+}
+
+TEST_CASE("A8: a cancel clears every Ready, so the next attempt waits for each again") {
+  Room room({});
+  std::vector<std::unique_ptr<Raw>> keep;
+  Raw& p = rawMember(room, keep, 1);
+  Raw& q = rawMember(room, keep, 2);
+  const Sha256 offer = room.host->offerHash();
+  auto readyBoth = [&] {
+    REQUIRE(p.send(MsgType::set_ready, encodeSetReady(SetReady{true, offer})));
+    REQUIRE(q.send(MsgType::set_ready, encodeSetReady(SetReady{true, offer})));
+    step(room, {&p, &q}, 500 * kMillisecond);
+  };
+  readyBoth();
+  REQUIRE(room.host->start());  // attempt 1
+  step(room, {&p, &q}, 300 * kMillisecond);
+  REQUIRE(p.send(MsgType::ready, encodeReady(Ready{1, offer, {}})));
+  step(room, {&p, &q}, 300 * kMillisecond);
+  REQUIRE(room.host->cancelStart());
+  step(room, {&p, &q}, 300 * kMillisecond);
+  readyBoth();
+  REQUIRE(room.host->start());  // attempt 2
+  step(room, {&p, &q}, 300 * kMillisecond);
+  REQUIRE(q.send(MsgType::ready, encodeReady(Ready{2, offer, {}})));
+  step(room, {&p, &q}, 500 * kMillisecond);
+  // p's Ready for attempt 1 does not count: no Go yet.
+  CHECK(room.host->phase() == LobbyPhase::starting);
+  CHECK(p.of(MsgType::go).empty());
+  REQUIRE(p.send(MsgType::ready, encodeReady(Ready{2, offer, {}})));
+  step(room, {&p, &q}, 500 * kMillisecond);
+  CHECK(room.host->phase() == LobbyPhase::started);
+  CHECK(p.of(MsgType::go).size() == 1);
+}
+
+TEST_CASE("A8: a cancelled attempt's image stops, and a blank next attempt starts cleanly") {
+  Room room({});
+  PeerLimits priv;
+  priv.joined = JoinKind::private_room;
+  Joiner& a = room.join(1, priv);
+  room.run(2 * kSecond);
+  REQUIRE(room.host->setSaveMedia(noise(1 << 20, 5)));
+  REQUIRE(a.lobby->setReady(true));
+  room.run(1 * kSecond);
+  a.frozen = true;  // the pacing holds most of the image back
+  REQUIRE(room.host->start());
+  room.run(300 * kMillisecond);
+  REQUIRE(room.host->cancelStart());
+  REQUIRE(room.host->setSaveMedia(std::nullopt));
+  a.frozen = false;
+  room.run(1 * kSecond);
+  REQUIRE(a.lobby->phase() == LobbyPhase::lobby);
+  REQUIRE(a.lobby->setReady(true));
+  room.run(1 * kSecond);
+  REQUIRE(room.host->start());  // blank: no chunk of the old image may follow
+  room.run(3 * kSecond);
+  REQUIRE(a.lobby->phase() == LobbyPhase::started);
+  CHECK_FALSE(a.lobby->started()->save_media);
+}
+
+TEST_CASE("B1: a starting peer keeps the host's early ConfirmedInputs for its driver, and nothing else") {
+  REQUIRE(mpt::net::crypto::initialize());
+  NetworkSim net(11);
+  net.setDefaultProfile(*profileByName("lan"));
+  const auto keys = mpt::net::crypto::generateKeyPair();
+  const auto offer = ruleset('q');
+  const Sha256 offer_hash = mpt::Sha256::of(offer);
+  const auto media = noise(5000, 4);
+  auto session = [&](StartId id, bool image) {
+    StartSession s;
+    s.start_id = id;
+    s.ruleset_hash = offer_hash;
+    s.seed = 1;
+    s.seats = {{SeatWire::human, 0, 0}, {SeatWire::human, 1, 0}};
+    s.input_delay = 2;
+    s.checkpoint_interval = kCheckpointInterval;
+    if (image) {
+      s.save_media_mode = static_cast<std::uint8_t>(SaveMediaMode::host_image);
+      s.save_media_size = media.size();
+      s.save_media_sha256 = mpt::Sha256::of(media);
+    }
+    return encodeStartSession(s);
+  };
+  const auto confirmed = static_cast<std::uint16_t>(mpt::net::lockstep::MsgType::confirmed_inputs);
+  const std::vector<std::byte> block(40, std::byte{7});  // the lobby only keeps it
+  struct Rig {
+    Rig(NetworkSim& n, const mpt::net::crypto::KeyPair& k) : host(n), peer_node(n) {
+      host.node.endpoint.listen(k);
+      const ConnectionId c = peer_node.endpoint.connect(host.node.socket.address(), k.public_key, n.now());
+      PeerLimits priv;
+      priv.joined = JoinKind::private_room;
+      lobby = std::make_unique<PeerLobby>(peer_node.endpoint, c, helloFor(identity(), 1), priv, &zstd());
+    }
+    void run(NetworkSim& n, std::uint64_t us) {
+      const std::uint64_t end = n.now() + us;
+      while (n.now() < end) {
+        n.advanceBy(kTickUs);
+        host.poll(n.now());
+        lobby->tick(n.now());
+      }
+    }
+    void early(int count, const std::vector<std::byte>& body, std::uint16_t t) {
+      for (int i = 0; i < count; ++i) REQUIRE(host.node.endpoint.sendUnreliable(host.conn, t, body, true));
+    }
+    Raw host;
+    Node peer_node;
+    std::unique_ptr<PeerLobby> lobby;
+  };
+  auto keptConfirmed = [&](PeerLobby& l) {
+    std::size_t n = 0;
+    for (const auto& e : l.takeLeftover()) {
+      if (const auto* m = std::get_if<EvMessage>(&e); m && m->message.type == confirmed) ++n;
+    }
+    return n;
+  };
+  auto toLobby = [&](Rig& rig) {
+    rig.run(net, 1 * kSecond);
+    REQUIRE(rig.host.send(MsgType::welcome, encodeWelcome(1)));
+    REQUIRE(rig.host.send(MsgType::ruleset_offer, offer));
+    rig.run(net, 300 * kMillisecond);
+    REQUIRE(rig.lobby->phase() == LobbyPhase::lobby);
+  };
+  auto startAndReady = [&](Rig& rig, StartId id) {
+    REQUIRE(rig.host.send(MsgType::start_session, session(id, false)));
+    for (int t = 0; t < 100 && rig.host.of(MsgType::ready).size() < id; ++t) rig.run(net, kTickUs);
+    REQUIRE(rig.host.of(MsgType::ready).size() == id);
+  };
+
+  SUBCASE("after its Ready: kept, in order, and handed over after Go") {
+    Rig rig(net, keys);
+    toLobby(rig);
+    startAndReady(rig, 1);
+    rig.early(3, block, confirmed);
+    rig.run(net, 300 * kMillisecond);
+    REQUIRE(rig.lobby->phase() == LobbyPhase::starting);
+    REQUIRE(rig.host.send(MsgType::rejoin_key, encodeRejoinKey(RejoinKey{})));
+    REQUIRE(rig.host.send(MsgType::go, encodeGo(Go{1, 0})));
+    rig.run(net, 300 * kMillisecond);
+    REQUIRE(rig.lobby->phase() == LobbyPhase::started);
+    CHECK(keptConfirmed(*rig.lobby) == 3);
+  }
+  SUBCASE("a cancel drops them") {
+    Rig rig(net, keys);
+    toLobby(rig);
+    startAndReady(rig, 1);
+    rig.early(2, block, confirmed);
+    rig.run(net, 300 * kMillisecond);
+    REQUIRE(rig.host.send(MsgType::start_cancelled, encodeStartCancelled(1)));
+    rig.run(net, 300 * kMillisecond);
+    startAndReady(rig, 2);
+    REQUIRE(rig.host.send(MsgType::rejoin_key, encodeRejoinKey(RejoinKey{})));
+    REQUIRE(rig.host.send(MsgType::go, encodeGo(Go{2, 0})));
+    rig.run(net, 300 * kMillisecond);
+    REQUIRE(rig.lobby->phase() == LobbyPhase::started);
+    CHECK(keptConfirmed(*rig.lobby) == 0);
+  }
+  SUBCASE("before its Ready (still waiting for the image): malformed") {
+    Rig rig(net, keys);
+    toLobby(rig);
+    REQUIRE(rig.host.send(MsgType::start_session, session(1, true)));
+    rig.run(net, 300 * kMillisecond);
+    REQUIRE(rig.lobby->waitingForMedia());
+    rig.early(1, block, confirmed);
+    rig.run(net, 300 * kMillisecond);
+    CHECK(rig.lobby->closeReason() == CloseReason::malformed);
+  }
+  SUBCASE("sent reliably: malformed, it cannot overtake Go") {
+    Rig rig(net, keys);
+    toLobby(rig);
+    startAndReady(rig, 1);
+    REQUIRE(rig.host.node.endpoint.sendReliable(rig.host.conn, confirmed, block, true));
+    rig.run(net, 300 * kMillisecond);
+    CHECK(rig.lobby->closeReason() == CloseReason::malformed);
+  }
+  SUBCASE("another unreliable lockstep message: malformed") {
+    Rig rig(net, keys);
+    toLobby(rig);
+    startAndReady(rig, 1);
+    rig.early(1, block, static_cast<std::uint16_t>(mpt::net::lockstep::MsgType::inputs));
+    rig.run(net, 300 * kMillisecond);
+    CHECK(rig.lobby->closeReason() == CloseReason::malformed);
+  }
+  SUBCASE("past the bound: malformed, not dropped") {
+    Rig rig(net, keys);
+    toLobby(rig);
+    startAndReady(rig, 1);
+    for (std::size_t sent = 0; sent <= HostLobby::kMaxLeftover; sent += 64) {
+      rig.early(64, block, confirmed);
+      rig.run(net, kTickUs);
+      if (rig.lobby->phase() == LobbyPhase::closed) break;
+    }
+    rig.run(net, 300 * kMillisecond);
+    CHECK(rig.lobby->closeReason() == CloseReason::malformed);
+  }
+}
+
+TEST_CASE("A8: a message the host cannot queue closes that member, never drops it silently") {
+  Room room({});
+  room.net.setDefaultProfile(*profileByName("lan"));
+  Joiner& a = room.join(1);
+  Joiner& b = room.join(2);
+  room.run(2 * kSecond);
+  REQUIRE(room.host->peers().size() == 2);
+  // b hears only a few of the host's packets from here: enough to keep the link up, too few to
+  // drain what the host queues for it, one state a tick, so its queue fills.
+  LinkProfile thin = *profileByName("lan");
+  thin.loss_ppm = 985'000;
+  room.net.setLink(room.host_node.ep, b.node.ep, thin);
+  const auto big = rulesetOfSize(60000);
+  int t = 0;
+  for (; t < 20000 && room.host->peers().size() == 2; ++t) {
+    if (t < 8) (void)room.host->setRuleset(t % 2 ? big : ruleset('q'));  // up to the offer budget
+    (void)room.host->setInputDelay(static_cast<std::uint8_t>(2 + t % 13));
+    if (t % 10 == 0) (void)b.lobby->claimSeats(static_cast<std::uint8_t>(1 + (t / 10) % 2));  // keeps b's side of the link alive
+    room.run(kTickUs);
+  }
+  MESSAGE("dropped after " << t << " ticks");
+  CHECK(room.host->peers() == std::vector<PeerId>{*a.lobby->self()});
+  CHECK(t > 1000);  // by the full queue, not by the 10 s without a packet from b
+}
+
+TEST_CASE("B2: start() waits while a member still waits for the offer it would name") {
+  Room room({});
+  room.net.setDefaultProfile(*profileByName("lan"));
+  std::vector<std::unique_ptr<Raw>> keep;
+  Raw& p = rawMember(room, keep, 1);
+  step(room, {&p}, 1 * kSecond);
+  // p hears nothing from here (its packets still reach the host), so the offers pile up in its
+  // queue until the budget holds the next one back.
+  room.net.addLinkOutage(room.host_node.ep, p.node.ep, room.net.now(), room.net.now() + 100 * kSecond);
+  std::vector<std::vector<std::byte>> offers;
+  for (char c = 'b'; c <= 'g'; ++c) {
+    auto r = rulesetOfSize(60000);
+    const auto text = std::string(reinterpret_cast<const char*>(r.data()), r.size());
+    r[text.rfind('a')] = static_cast<std::byte>(c);  // the last option value's last character
+    offers.push_back(r);
+  }
+  for (const auto& r : offers) {
+    REQUIRE(room.host->setRuleset(r));
+    step(room, {&p}, kTickUs);
+  }
+  // p knows the latest bytes from elsewhere, and claims ready for them.
+  REQUIRE(p.send(MsgType::set_ready, encodeSetReady(SetReady{true, mpt::Sha256::of(offers.back())})));
+  step(room, {&p}, 300 * kMillisecond);
+  REQUIRE(room.host->isReady(1));
+  CHECK_FALSE(room.host->start());
+  CHECK(room.host->phase() == LobbyPhase::lobby);
 }
