@@ -46,6 +46,9 @@ Every source we currently pin or install, with its license. All are compatible w
 | tracy (headers only) | `vcpkg.json` | BSD-3-Clause | Yes |
 | Lato Latin font (`ui/assets/fonts/`) | committed with `OFL.txt` | OFL-1.1 | Yes as a separate data file shipped alongside (mere aggregation). It is not compiled into the program. Keep it a separate file. |
 | libco API (`runtimes/gc_wii/mp4/include/libco/`) | our own implementation on the SDK coroutines; upstream libco is not a dependency | ours | Yes |
+| cpp-httplib (HTTP front of the self-hosted room-listing server, ADR 0015 §5; added with P2-36, row drafted by netplay, **proposed**; download approved by the user, 2026-12-24) | `vcpkg.json` (port 0.51.0 at baseline `9e593bb`, no features) | MIT | Yes. Only `server/` links it, not the app. |
+| Unicode Character Database 15.1 (normalization, case folding and general category tables for room names, read from Python 3.13's `unicodedata`; P2-36, row drafted by netplay, **proposed**) | generated files in `server/` (`src/unicode_data.inc`, `worker/src/unicode_ranges.ts`) | Unicode-3.0 | Yes |
+| The Worker's development packages: wrangler, miniflare, workerd, esbuild, TypeScript, type definitions and their dependencies (P2-36, row drafted by netplay, **proposed**; download approved by the user, 2026-12-24) | `server/worker/package-lock.json` | MIT, Apache-2.0, BSD, ISC, 0BSD, LGPL-3.0-or-later (sharp's libvips, a dependency of miniflare) and similar | Yes. Used only to check, test and deploy. The deployed Worker has no runtime dependency. |
 | Not yet pinned, Phase 3: N64Recomp/RSPRecomp (build tools, run locally), RT64 | to be pinned in N64-M1 | MIT | Yes. RT64's own submodules are checked when it is pinned (P3-03). |
 
 **Not compatible or not usable**, and therefore not dependencies:
