@@ -2161,11 +2161,13 @@ These made no difference: the debug directory (empty) and PDB references (none),
   - Null backend: same build ID, identical `mp4_game.dll` and manifest, no host path in the module.
   - Dawn backend: same build ID, identical `mp4_game.dll`, manifest and `webgpu_dawn.dll`, no host path in the module.
   - With no vcpkg library left in the module, this also covers a second user's own vcpkg.
-  - **Final module tree (`e6eeef5`):** null build ID `mp4-2fac362e86a71100`, 2 files byte-identical; Dawn `mp4-2c86de2697aeb381`, 3 files byte-identical; no host path in either module. Later commits touch only docs, which are outside `build_id`.
+  - **Final module tree (`e6eeef5`):** null build ID `mp4-2fac362e86a71100`, 2 files byte-identical; Dawn `mp4-2c86de2697aeb381`, 3 files byte-identical; no host path in either module. Superseded by the fix round below.
+  - **After qa's review (fix round, `b9d0453`; A in a worktree inside the repository, B in a tree exported with `git archive` outside it, with its own copies of the source checkouts and the vcpkg and Dawn prefixes, another `TEMP` and `USERNAME`):** null build ID `mp4-fbbacd04bf5a01cc`, 2 files byte-identical; Dawn `mp4-49adc1a840d1d96e`, 3 files byte-identical; no host path in either module. A's manifest names the commit, B's names none; the comparison leaves those lines out. Later commits touch only docs, which are outside `build_id`.
 - **R1 on the final tree** (null host, recipe build `mp4-3c7b85205766285d`, its own `MPT_BUILD_CACHE`):
   - Save run with refusals (`--state-save-at 60000,92550,120000,200000,230000 DIR --state-refusals`): 3,897 of 3,897 checkpoints, PASS. All 40 damaged loads were refused by the check named for them, with the game unchanged (all live bytes).
   - Fresh-process resume from 60,000: load hash `27cf2fd18f74a62a`, 2,897 checkpoints, last hash `c8ab2d7b0b11e6f2`, PASS.
   - No state hash moved, although the module's code changed (abseil from source, the renderer without SDL and libpng, prefix-mapped strings).
+- **R1 after the fix round** (null host at `b9d0453`, recipe build `mp4-652db7dfa0bcd920`, a fresh `MPT_BUILD_CACHE`): 233,820 of 233,820 frames, 3,897 of 3,897 checkpoints, last hash `c8ab2d7b0b11e6f2`, PASS. The recipe's link passed the new link check.
 - **GX tests**, standalone gc_wii Dawn build, this branch against `3e4e59b`:
   - Every `gx_` test passes on both, including `gx_scenes_dawn`, `gx_null_vs_dawn`, `gx_dawn_repeatable` and `gx_dawn_probes`. The results files (GX state, command stream and image hashes) are identical between the two builds.
   - Scene runner with `--keep-cache`, three runs each: cold 1.26 to 1.30 s, warm 0.345 to 0.352 s, 18 pipelines, the same on both builds.
