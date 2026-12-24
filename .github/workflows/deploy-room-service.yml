@@ -1,0 +1,68 @@
+name: Deploy room service
+
+# Deploys server/worker to Cloudflare (ADR 0015 section 5.5, R15-24). Set-up: server/worker/DEPLOY.md.
+#
+# - Pushes to main only. No pull request, branch or fork can start it.
+# - The job is skipped until the repository variable ROOM_SERVICE_DEPLOY is 'true'. A skipped job does
+#   not touch the environment, so GitHub does not create it without protection rules.
+# - The token and the account ID are secrets of the protected environment `room-service`: a reviewer
+#   approves each run before the job can read them, and only the deploy step gets them.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'server/worker/**'
+      - 'server/data/**'
+      - '.github/workflows/deploy-room-service.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-room-service
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy
+    if: ${{ github.ref == 'refs/heads/main' && vars.ROOM_SERVICE_DEPLOY == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: room-service
+    defaults:
+      run:
+        working-directory: server/worker
+    env:
+      WRANGLER_SEND_METRICS: 'false'
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+
+      - name: Install the locked packages
+        run: npm ci --ignore-scripts
+
+      - name: Check types and run the conformance suite
+        run: npm run check && npm test
+
+      - name: Deploy
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
+            echo "::notice::Not deployed: the environment has no Cloudflare secrets (server/worker/DEPLOY.md)."
+            exit 0
+          fi
+          npm exec --no -- wrangler deploy
+
+      - name: Check the live service
+        if: ${{ vars.ROOM_SERVICE_URL != '' }}
+        env:
+          MPT_ROOMS_URL: ${{ vars.ROOM_SERVICE_URL }}
+        run: npm test

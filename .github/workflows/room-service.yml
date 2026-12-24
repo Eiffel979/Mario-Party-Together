@@ -1,0 +1,56 @@
+name: Room service
+
+# The Cloudflare Worker in server/worker: types, the HTTP conformance suite in workerd, and a dry run of
+# the deployment. No secrets: `check:deploy` has --dry-run written into package.json. The C++ server
+# is built and tested by ci.yml.
+
+on:
+  push:
+    paths:
+      - 'server/**'
+      - '.github/workflows/room-service.yml'
+  pull_request:
+    paths:
+      - 'server/**'
+      - '.github/workflows/room-service.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: room-service-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  worker:
+    name: Worker (types, conformance, dry run)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: server/worker
+    env:
+      WRANGLER_SEND_METRICS: 'false'
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: server/worker/package-lock.json
+
+      # No package's install script runs, here or on a developer's machine.
+      - name: Install the locked packages
+        run: npm ci --ignore-scripts
+
+      - name: Check types
+        run: npm run check
+
+      - name: Conformance suite in workerd
+        run: npm test
+
+      - name: Dry run of the deployment
+        run: npm run check:deploy
