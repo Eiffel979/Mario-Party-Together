@@ -226,9 +226,13 @@ if(MPT_BUILD_MP4_GAME_MODULE)
   set(ABSL_PROPAGATE_CXX_STD ON)
   set(ABSL_BUILD_TESTING OFF)
   set(ABSL_ENABLE_INSTALL OFF)
+  # PIC, as vcpkg built it: abseil keeps thread_local variables, and the module's own objects are PIE
+  # (mp4/CMakeLists.txt), whose local-exec TLS lld refuses in a -shared link. Only for abseil's directory.
+  set(CMAKE_POSITION_INDEPENDENT_CODE ON)
   # SYSTEM: abseil's headers are not our code, so our warning flags do not apply to them. Only what the
   # module links is built (EXCLUDE_FROM_ALL).
   add_subdirectory("${MPT_ABSEIL_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/abseil" EXCLUDE_FROM_ALL SYSTEM)
+  unset(CMAKE_POSITION_INDEPENDENT_CODE)
   message(STATUS "runtimes/gc_wii/gx: abseil from ${_abseil_commit} (dawn.lock), built for the game module")
 else()
   find_package(absl CONFIG REQUIRED)
