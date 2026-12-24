@@ -3,6 +3,7 @@
 #include <cstdlib>
 #include <cstring>
 
+#include "../src/context.h"
 #include "harness.h"
 #include "mpt_gc/coro.h"
 #include "mpt_gc/os.h"
@@ -133,6 +134,15 @@ TEST_CASE("saveState scrubs dead stack in the written copy and never in the live
   constexpr std::size_t kSavedFrame = 64;  // the SysV switch frame
 #endif
   for (std::size_t i = co_sp; i < co_sp + kSavedFrame; ++i) REQUIRE(copy[i] == before[i]);
+#if defined(_WIN32)
+  // The home area the switch's caller reserved above the frame is dead: painted.
+  bool home_had_data = false;
+  for (std::size_t i = co_sp + kSavedFrame; i < co_sp + kSavedFrame + 32; ++i) {
+    REQUIRE(copy[i] == Sdk::kStackScrubPaint);
+    home_had_data = home_had_data || before[i] != Sdk::kStackScrubPaint;
+  }
+  CHECK(home_had_data);  // so the paint shows
+#endif
 }
 
 TEST_CASE("a scrubbed state loads and runs on to the same hashes as the run that saved it") {
@@ -220,3 +230,96 @@ TEST_CASE("with the switch check off, the same switch runs") {
   CHECK(g_compares > 1);
 }
 #endif
+
+// A2 (qa, PR #181): a thread that ran and exited leaves a free slot, painted whole; a thread created
+// but never resumed and a title coroutine made but never entered are fresh contexts, scrubbed but
+// for their saved frame.
+namespace {
+OSThread g_exiter;
+OSThread g_never_run;
+void* g_exiter_mark = nullptr;
+TitleCo* g_fresh = nullptr;
+
+__attribute__((noinline)) void markExiter() {
+  volatile std::byte deep[4096];
+  for (std::size_t i = 0; i < sizeof deep; ++i) deep[i] = std::byte{0x5A};
+  g_exiter_mark = const_cast<std::byte*>(&deep[2048]);
+}
+
+void* exiterMain(void*) {
+  markExiter();
+  return nullptr;
+}
+
+void* neverRunMain(void*) { return nullptr; }
+
+void freshGameMain(void*) {
+  OSCreateThread(&g_exiter, &exiterMain, nullptr, nullptr, 0, 12, 0);
+  OSResumeThread(&g_exiter);
+  OSCreateThread(&g_never_run, &neverRunMain, nullptr, nullptr, 0, 13, 0);
+  auto* co = static_cast<TitleCo*>(OSAllocFromArenaLo(sizeof(TitleCo), 32));
+  co->size = 16 * 1024;
+  co->stack = static_cast<std::byte*>(OSAllocFromArenaLo(co->size, 32));
+  std::memset(co->stack, 0x11, co->size);
+  co->sp = mpt_gc_coro_make(co->stack, co->size, &coBody, nullptr);
+  g_fresh = co;
+  for (;;) VIWaitForRetrace();
+}
+}  // namespace
+
+TEST_CASE("exited threads are painted whole and fresh contexts are recognised") {
+  g_exiter_mark = nullptr;
+  std::unique_ptr<Sdk> sdk;
+  REQUIRE(Sdk::create(SdkConfig{}, &freshGameMain, nullptr, sdk).ok());
+  stepN(*sdk, 6);
+  REQUIRE(g_exiter_mark != nullptr);
+  REQUIRE(g_fresh != nullptr);
+  REQUIRE(detail::context_is_fresh(g_fresh->sp));
+  Sdk::TitleStacks t;
+  t.stacks.push_back({g_fresh->stack, g_fresh->stack + g_fresh->size});
+  t.saved_sps.push_back(g_fresh->sp);
+  const std::vector<std::byte> before = liveArena(*sdk);
+  const std::vector<std::byte> state = sdk->saveState(t);
+  const Sdk::ScrubReport& r = sdk->lastScrub();
+  CHECK(r.unresolved == 0);
+  CHECK(r.stacks == 4);                 // the root, the interrupt coroutine, the unrun thread, the title coroutine
+  CHECK(r.fresh == 2);                  // the unrun thread and the title coroutine
+  CHECK(r.whole == kMaxThreads - 2);    // the exited thread's slot is among them
+  const std::span<const std::byte> copy = arenaIn(state, *sdk);
+  const std::size_t mark = static_cast<std::size_t>(static_cast<std::byte*>(g_exiter_mark) - sdk->arenaBase());
+  CHECK(before[mark] == std::byte{0x5A});
+  CHECK(copy[mark] == Sdk::kStackScrubPaint);
+  // The fresh coroutine: below its frame and above it (the 16 bytes make_context leaves) painted,
+  // the frame kept.
+  const std::size_t lo = static_cast<std::size_t>(g_fresh->stack - sdk->arenaBase());
+  const std::size_t hi = lo + g_fresh->size;
+  const std::size_t sp = static_cast<std::size_t>(static_cast<std::byte*>(g_fresh->sp) - sdk->arenaBase());
+  const std::size_t frame = detail::context_frame_bytes();
+  REQUIRE(sp + frame < hi);
+  for (std::size_t i = lo; i < sp; ++i) REQUIRE(copy[i] == Sdk::kStackScrubPaint);
+  for (std::size_t i = sp; i < sp + frame; ++i) REQUIRE(copy[i] == before[i]);
+  for (std::size_t i = sp + frame; i < hi; ++i) REQUIRE(copy[i] == Sdk::kStackScrubPaint);
+}
+
+namespace {
+std::uintptr_t g_entry_return = 0;
+void* g_tramp_back = nullptr;
+void* g_tramp_sp = nullptr;
+
+__attribute__((noinline)) void trampolineEntry(void*) {
+  g_entry_return = reinterpret_cast<std::uintptr_t>(__builtin_return_address(0));
+  for (;;) mpt_gc_coro_switch(&g_tramp_sp, g_tramp_back);
+}
+}  // namespace
+
+TEST_CASE("the context trampoline is recognised as a context's first frame") {
+  std::vector<std::byte> stack(16 * 1024);
+  g_tramp_sp = mpt_gc_coro_make(stack.data(), stack.size(), &trampolineEntry, nullptr);
+  CHECK(detail::context_is_fresh(g_tramp_sp));
+  mpt_gc_coro_switch(&g_tramp_back, g_tramp_sp);
+  CHECK_FALSE(detail::context_is_fresh(g_tramp_sp));  // it has run and switched away
+  REQUIRE(g_entry_return != 0);
+  CHECK(detail::is_context_trampoline_return(g_entry_return));  // the entry returns into the trampoline
+  CHECK_FALSE(detail::is_context_trampoline_return(g_entry_return + 64));
+  CHECK_FALSE(detail::is_context_trampoline_return(reinterpret_cast<std::uintptr_t>(&trampolineEntry)));
+}

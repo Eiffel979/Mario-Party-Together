@@ -952,6 +952,13 @@ void scrubDeadStacks(const Sdk::Impl& I, std::byte* out, const Sdk::TitleStacks&
       continue;
     }
     live.push_back(r);
+    // A slot's ctx_sp is written only when that slot switches away. A fault inside an interrupt
+    // handler run at a call boundary (runDueOffStack) goes to the host from the interrupt stack
+    // (switchToHost saves kIrqSlot's pointer), while the interrupted thread stays parked with its
+    // pointer in runDueOffStack's local: that thread's ctx_sp is stale, from its last suspension
+    // before the fault, and its live frames may lie below it. The scrub of a state saved from such
+    // a faulted game can paint those frames. The state's status is faulted (ADR 0011), so it never
+    // runs that thread again, but its stack bytes are not a proof of rule 2.
     if (t.ctx_sp != nullptr) sps.push_back(static_cast<const std::byte*>(t.ctx_sp));
   }
   for (const Sdk::TitleStacks::Stack& st : title.stacks) live.push_back({st.lo, st.lo, st.hi});
