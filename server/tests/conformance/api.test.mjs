@@ -110,7 +110,8 @@ controlled("publish refuses every bad field by name", async () => {
     protocol_version: [undefined, "1", "1.", "01.0", "1.0.0", "65536.0", "1.65536", 1, "1.0\n"],
     platform: [undefined, "", "Windows", "x".repeat(33)],
     dump_sha256: [undefined, hex("A"), hex("a", 63), hex("a", 65), hex("g")],
-    build_id: [undefined, hex("B"), "", null],
+    build_id: [undefined, "", null, hex("b"), hex("b", 16), `mp4-${hex("B", 16)}`, `mp4-${hex("b", 15)}`, `mp4-${hex("b", 17)}`,
+      `mp5-${hex("b", 16)}`, `mp4-${hex("b", 16)}\n`],
     module_sha256: [undefined, hex("C"), hex("c", 63), hex("c", 65), "", null, 7],
     region: [undefined, "us", "EU", ""],
     nat: [undefined, "symmetric", null],
@@ -157,7 +158,7 @@ controlled("the listing has every field the browser compares, and no address or 
     ruleset_summary: { preset: "Star Market", options: ["20 turns", "Star cost 30"] },
     seats: { total: 4, humans: 1, cpus: 2, free: 1 }, state: "lobby", region: "eu",
     app_version: "0.0.0+0123456789abcdef0123456789abcdef01234567", protocol_version: "1.0", platform: "windows-x64",
-    dump_sha256: hex("a"), build_id: hex("b"), module_sha256: hex("c"), password_required: false, age_s: 3,
+    dump_sha256: hex("a"), build_id: `mp4-${hex("b", 16)}`, module_sha256: hex("c"), password_required: false, age_s: 3,
   };
   assert.deepEqual(listed.json, { api_version: 1, rooms: [expected], truncated: false });
   const looked = await call("GET", `/v1/invites/${host.invite_code}`, { from: source() });
@@ -188,7 +189,7 @@ controlled("no refusal repeats an address or anything the caller sent", async ()
 controlled("list filters", async () => {
   await publish(source(), { name: "one", region: "eu" });
   await publish(source(), { name: "two", region: "na" });
-  await publish(source(), { name: "three", region: "eu", title: "mp5", app_version: "2.0+a" });
+  await publish(source(), { name: "three", region: "eu", title: "mp5", build_id: `mp5-${hex("b", 16)}`, app_version: "2.0+a" });
   await publish(source(), { name: "secret", visibility: "unlisted" });
   const names = async (q) => (await list(q)).rooms.map((r) => r.name).sort();
   assert.deepEqual(await names(""), ["one", "three", "two"]);
@@ -226,7 +227,7 @@ controlled("the list is newest first and stops at 50 rooms", async () => {
 controlled("the list stops at 65536 bytes with whole rooms", async () => {
   const big = {
     name: "\u{1F3B2}".repeat(32), app_version: "9".repeat(96), platform: "p".repeat(32), protocol_version: "65535.65535",
-    title: "mp10", region: "asia", ruleset_summary: { preset: "\u{1F3B2}".repeat(48), options: Array(8).fill('"'.repeat(48)) },
+    title: "mp10", build_id: `mp10-${hex("b", 16)}`, region: "asia", ruleset_summary: { preset: "\u{1F3B2}".repeat(48), options: Array(8).fill('"'.repeat(48)) },
     password: { salt: hex("1", 32), verifier: hex("2") },
   };
   const small = await publish(source(), { region: "oce" });

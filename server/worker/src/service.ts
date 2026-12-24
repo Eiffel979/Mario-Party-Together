@@ -89,6 +89,7 @@ class Invalid extends Error {
 
 const HEX32 = /^[0-9a-f]{32}$/;
 const HEX64 = /^[0-9a-f]{64}$/;
+const BUILD_ID = /^mp[0-9]+-[0-9a-f]{16}$/;
 const TITLE = /^mp(?:10|[1-9])$/;
 const REGIONS = ["eu", "na", "sa", "asia", "oce", "af"];
 const APP_VERSION = /^[0-9A-Za-z.+_-]{1,96}$/;
@@ -353,7 +354,9 @@ export class RoomService {
     const protocol = protocolVersion(b.get("protocol_version"));
     const platform = text(b.get("platform"), "platform", PLATFORM);
     const dumpSha256 = text(b.get("dump_sha256"), "dump_sha256", HEX64);
-    const buildId = text(b.get("build_id"), "build_id", HEX64);
+    // The printed form (ADR 0009, ADR 0015's amendment for #189, item 5): "mp4-0123456789abcdef".
+    const buildId = text(b.get("build_id"), "build_id", BUILD_ID);
+    if (!buildId.startsWith(`${title}-`)) throw new Invalid("invalid", "build_id");
     const moduleSha256 = text(b.get("module_sha256"), "module_sha256", HEX64);
     const region = text(b.get("region"), "region", REGIONS);
     const nat = text(b.get("nat"), "nat", NATS);

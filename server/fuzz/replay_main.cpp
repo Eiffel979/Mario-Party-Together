@@ -47,7 +47,7 @@ std::string publishBody(std::string_view name, std::string_view more) {
   return R"({"name":")" + std::string(name) +
          R"(","visibility":"public","title":"mp4","ruleset_summary":{"preset":"Star Market","options":["20 turns"]},)"
          R"("seats":{"total":4,"humans":1,"cpus":2,"free":1},"app_version":"1.0+abc","protocol_version":"1.0",)"
-         R"("platform":"windows-x64","dump_sha256":")" + h + R"(","build_id":")" + h + R"(","module_sha256":")" + h +
+         R"("platform":"windows-x64","dump_sha256":")" + h + R"(","build_id":"mp4-0123456789abcdef","module_sha256":")" + h +
          R"(","region":"eu","nat":"unknown","host_key":")" + h + R"(",)" + std::string(more) + "}";
 }
 

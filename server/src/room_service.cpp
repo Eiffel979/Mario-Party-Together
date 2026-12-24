@@ -536,7 +536,10 @@ ApiResponse RoomService::publish(const Json& b, const ApiRequest& r, std::int64_
   room.protocol_version = F::text(F::get(b, "protocol_version"), "protocol_version", validProtocol);
   room.platform = F::text(F::get(b, "platform"), "platform", validPlatform);
   room.dump_sha256 = F::hex(F::get(b, "dump_sha256"), "dump_sha256", 64);
-  room.build_id = F::hex(F::get(b, "build_id"), "build_id", 64);
+  // The printed form (ADR 0009, ADR 0015's amendment for #189, item 5): "mp4-0123456789abcdef".
+  room.build_id = F::text(F::get(b, "build_id"), "build_id", [&](std::string_view s) {
+    return s.starts_with(room.title + "-") && isHex(s.substr(room.title.size() + 1), 16);
+  });
   room.module_sha256 = F::hex(F::get(b, "module_sha256"), "module_sha256", 64);
   room.region = F::text(F::get(b, "region"), "region", validRegion);
   room.nat = F::text(F::get(b, "nat"), "nat", validNat);

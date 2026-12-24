@@ -47,7 +47,7 @@ struct Api {
                     {"ruleset_summary", {{"preset", "x"}, {"options", json::array()}}},
                     {"seats", {{"total", 4}, {"humans", 1}, {"cpus", 0}, {"free", 3}}},
                     {"app_version", "1"}, {"protocol_version", "1.0"}, {"platform", "p"}, {"dump_sha256", h},
-                    {"build_id", h}, {"module_sha256", h}, {"region", "eu"}, {"nat", "unknown"}, {"host_key", h},
+                    {"build_id", "mp4-0123456789abcdef"}, {"module_sha256", h}, {"region", "eu"}, {"nat", "unknown"}, {"host_key", h},
                     {"password", nullptr}, {"candidates", json::array()}};
     const auto r = send("POST", "/v1/rooms", ip(from), b.dump());
     json out = json::parse(r.body);
