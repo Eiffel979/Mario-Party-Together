@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstring>
 
+#include "mpt/gc/host_call.h"
 #include "sdk_internal.h"
 
 using namespace mpt::gc;
@@ -659,22 +660,27 @@ void OSResetSystem(int reset, u32 resetCode, BOOL forceMenu) {
 }
 
 void OSReport(const char* fmt, ...) {
-  char buf[1024];
   va_list ap;
   va_start(ap, fmt);
-  std::vsnprintf(buf, sizeof buf, fmt, ap);
+  onHostStack([&] {
+    char buf[1024];
+    std::vsnprintf(buf, sizeof buf, fmt, ap);
+    report(buf);
+  });
   va_end(ap);
-  report(buf);
 }
 
 void OSPanic(const char* file, int line, const char* fmt, ...) {
-  char buf[1024];
   va_list ap;
   va_start(ap, fmt);
-  std::vsnprintf(buf, sizeof buf, fmt, ap);
+  const std::string msg = onHostStack([&] {
+    char buf[1024];
+    std::vsnprintf(buf, sizeof buf, fmt, ap);
+    char text[1300];
+    std::snprintf(text, sizeof text, "OSPanic at %s:%d: %s", file ? file : "?", line, buf);
+    return std::string(text);
+  });
   va_end(ap);
-  char msg[1300];
-  std::snprintf(msg, sizeof msg, "OSPanic at %s:%d: %s", file ? file : "?", line, buf);
   fatal(msg);
 }
 
@@ -725,11 +731,13 @@ void OSResetStopwatch(OSStopwatch* sw) { OSInitStopwatch(sw, sw->name); }
 
 void OSDumpStopwatch(OSStopwatch* sw) {
   boundary();
-  char buf[256];
-  std::snprintf(buf, sizeof buf, "Stopwatch [%s]: hits %u, total %lld ticks, min %lld, max %lld\n",
-                sw->name ? sw->name : "", sw->hits, static_cast<long long>(sw->total),
-                static_cast<long long>(sw->min), static_cast<long long>(sw->max));
-  report(buf);
+  onHostStack([&] {
+    char buf[256];
+    std::snprintf(buf, sizeof buf, "Stopwatch [%s]: hits %u, total %lld ticks, min %lld, max %lld\n",
+                  sw->name ? sw->name : "", sw->hits, static_cast<long long>(sw->total),
+                  static_cast<long long>(sw->min), static_cast<long long>(sw->max));
+    report(buf);
+  });
 }
 
 // ---- Address spaces -------------------------------------------------------------------------------

@@ -8,6 +8,7 @@
 // from the (possibly new) block length.
 #include <cstring>
 
+#include "mpt/gc/host_call.h"
 #include "sdk_internal.h"
 
 // The engine's AI DMA callback has a C name. Game code keeps it: msm stores the previous AI DMA
@@ -86,9 +87,11 @@ void aiDispatch(const Event&) {
     const std::uint32_t samples = (a.dma_len / 4) * 2;
     a.frames_out += a.dma_len / 4;
     if (I.config.audio_output) {
-      const std::size_t at = I.pcm.size();
-      I.pcm.resize(at + samples);
-      std::memcpy(I.pcm.data() + at, a.dma_addr, samples * sizeof(std::int16_t));
+      onHostStack([&] {  // the host heap
+        const std::size_t at = I.pcm.size();
+        I.pcm.resize(at + samples);
+        std::memcpy(I.pcm.data() + at, a.dma_addr, samples * sizeof(std::int16_t));
+      });
     }
   }
   const std::int64_t deadline = a.next_deadline;

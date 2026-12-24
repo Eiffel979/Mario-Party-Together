@@ -3,6 +3,7 @@
 #include <cstring>
 #include <vector>
 
+#include "mpt/gc/host_call.h"
 #include "sdk_internal.h"
 
 using namespace mpt::gc;
@@ -75,7 +76,8 @@ void doRead(DVDFileInfo* fi, void* addr, s32 length, s32 offset) {
   const std::uint64_t avail = off < f.size ? std::min<std::uint64_t>(len, f.size - off) : 0;
   if (avail > 0) {
     const IFileSource* src = impl().config.files;
-    if (!src || !src->read(fi->startAddr, off, {dst, static_cast<std::size_t>(avail)}))
+    // The host's file I/O.
+    if (!src || !onHostStack([&] { return src->read(fi->startAddr, off, {dst, static_cast<std::size_t>(avail)}); }))
       fatal("DVDRead: host read failed for " + f.name);
   }
   // Past the end of the file: the disc would return the next file's bytes; we return zeros.

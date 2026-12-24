@@ -15,8 +15,11 @@
 #include <limits>
 #include <utility>
 
+#include <xmmintrin.h>
+
 #include "context.h"
 #include "mpt/core/rng.h"
+#include "mpt/gc/host_call.h"
 #include "sdk_internal.h"
 
 #if defined(_WIN32)
@@ -56,25 +59,67 @@ std::uint64_t g_resumes = 0;
 
 std::size_t alignUp(std::size_t v, std::size_t a) { return (v + a - 1) & ~(a - 1); }
 
-// Stack canary: the lowest bytes of every coroutine stack hold a fixed pattern.
-// Stacks grow down, so an overflow overwrites it before anything else, and the
-// check after every switch turns the overflow into a deterministic fault.
+// Stack canary: the lowest bytes of every coroutine stack hold a fixed pattern, and the band above them
+// the save-state scrub's paint. Stacks grow down, so an overflow overwrites them before anything else, and
+// the check after every switch turns the overflow into a deterministic fault.
+//
+// A frame can only step over both unseen if it is larger than the band, and the compiler probes every
+// frame of 4 KiB or more: __chkstk (context.cpp, Windows) refuses one that does not fit before it writes a
+// byte. A smaller frame's call pushes a return address at most 4 KiB plus eight saved registers and
+// itself below the last one, so a chain of them always leaves one in the band (issue #188).
+//
+// The band is painted, not patterned: saveState paints dead stack from the canary up, so its bytes are
+// the same in every state as before the band existed.
 constexpr std::size_t kCanaryBytes = 256;
 constexpr std::uint64_t kCanaryWord = 0x4D50'5443'414E'4152ull;  // "MPTCANAR"
+constexpr std::size_t kBandBytes = 4096;                           // above the canary
+constexpr std::uint64_t kBandWord = 0xA5A5'A5A5'A5A5'A5A5ull;    // Sdk::kStackScrubPaint
+static_assert(kCanaryBytes + kBandBytes >= 4096 + 9 * 8);
 
 void writeStackCanary(Sdk::Impl& I, std::uint32_t slot) {
   std::byte* lo = I.arena + I.st->threads[slot].stack_offset;
   for (std::size_t i = 0; i < kCanaryBytes; i += 8) std::memcpy(lo + i, &kCanaryWord, 8);
+  std::memset(lo + kCanaryBytes, static_cast<int>(Sdk::kStackScrubPaint), kBandBytes);
 }
 
 bool stackCanaryIntact(const Sdk::Impl& I, std::uint32_t slot) {
   const std::byte* lo = I.arena + I.st->threads[slot].stack_offset;
+  std::uint64_t diff = 0;
+  std::uint64_t w = 0;
   for (std::size_t i = 0; i < kCanaryBytes; i += 8) {
-    std::uint64_t w;
     std::memcpy(&w, lo + i, 8);
-    if (w != kCanaryWord) return false;
+    diff |= w ^ kCanaryWord;
   }
-  return true;
+  for (std::size_t i = kCanaryBytes; i < kCanaryBytes + kBandBytes; i += 8) {
+    std::memcpy(&w, lo + i, 8);
+    diff |= w ^ kBandWord;
+  }
+  return diff == 0;
+}
+
+// The end of the memory-card region, right below the stacks: no card block uses it, so it stays zero. A
+// frame of code we do not compile (a DLL has its own __chkstk) that runs off the root thread's stack
+// lands here. Issue #188 was found by such bytes.
+std::span<const std::byte> belowRootStack(const Sdk::Impl& I) {
+  constexpr std::size_t kMost = 64 * 1024;  // a 16 Mbit card leaves 40 KiB, a smaller one more
+  const std::size_t used = std::size_t{I.st->card.user_blocks} * kCardSectorSize;
+  const std::size_t end = I.stacks_offset - I.card_offset;
+  return {I.cardData() + std::max(used, end - kMost), I.arena + I.stacks_offset};
+}
+
+std::uint64_t strayBytes(const Sdk::Impl& I) {
+  const std::span<const std::byte> below = belowRootStack(I);
+  std::uint64_t any = 0;
+  std::size_t i = 0;
+  for (; i + 8 <= below.size(); i += 8) {
+    std::uint64_t w;
+    std::memcpy(&w, below.data() + i, 8);
+    any |= w;
+  }
+  for (; i < below.size(); ++i) any |= static_cast<std::uint64_t>(below[i]);
+  if (any == 0) return 0;
+  return static_cast<std::uint64_t>(
+      std::count_if(below.begin(), below.end(), [](std::byte b) { return b != std::byte{0}; }));
 }
 
 // The context switch returns into other stacks, which CET shadow stacks reject.
@@ -245,6 +290,70 @@ void runDueOffStack() {
   }
 }
 
+std::string stackName(const Sdk::Impl& I, std::int32_t slot) {
+  return slot == static_cast<std::int32_t>(kIrqSlot)
+             ? std::string("on the interrupt stack")
+             : "in SDK thread slot " + std::to_string(slot) + " (its " +
+                   std::to_string(I.config.thread_stack_bytes / 1024) +
+                   " KiB arena stack; raise SdkConfig::thread_stack_bytes)";
+}
+
+// The slot whose stack is running: on the interrupt stack inside runDueOffStack that is not s.current.
+std::int32_t runningSlot() {
+  return impl().irq_return_slot != nullptr ? static_cast<std::int32_t>(kIrqSlot) : st().current;
+}
+
+// A fatal error inside a host call: leaves the call for runHostCalls, which has the fault already.
+struct HostCallFault {};
+
+// The game context that ran asked for host calls instead of ending its turn (host_call.h): make them
+// here, on the host thread's own stack, and go back each time.
+void runHostCalls() {
+  auto& s = st();
+  auto& I = impl();
+  while (I.host_call.fn != nullptr) {
+    const Sdk::Impl::HostCall call = std::exchange(I.host_call, {});
+    // The front end's floating point must not depend on what the host thread left in MXCSR.
+    const unsigned int host_mxcsr = _mm_getcsr();
+    _mm_setcsr(kDeterministicMxcsr);
+    std::string threw;
+    I.in_host_call = true;
+    try {
+      call.fn(call.arg);
+    } catch (const HostCallFault&) {
+      threw = I.fault;
+    } catch (const std::exception& e) {
+      threw = std::string("an exception left a host call: ") + e.what();
+    } catch (...) {
+      threw = "an exception left a host call";
+    }
+    I.in_host_call = false;
+    _mm_setcsr(host_mxcsr);
+    if (!threw.empty()) {
+      // The game stack stays parked for good, like any faulted thread's.
+      s.threads[runningSlot()].ctx_sp = call.game_sp;
+      if (!s.faulted) I.fault = threw;
+      s.faulted = 1;
+      return;
+    }
+    mpt_gc_switch_context(&mpt_gc_host_sp, call.game_sp);
+  }
+}
+
+// A frame that did not fit on the stack that ran (__chkstk, context.cpp).
+void takeProbeOverflow() {
+  auto& s = st();
+  auto& I = impl();
+  const std::uint64_t frame = std::exchange(mpt_gc_overflow_frame, 0);
+  if (frame == 0 || s.faulted) return;
+  const auto sp = static_cast<std::uint64_t>(mpt_gc_overflow_sp - reinterpret_cast<std::uintptr_t>(I.arena));
+  std::string where = "in a title coroutine";
+  if (sp >= I.stacks_offset && sp <= I.stacks_offset + std::uint64_t{kSlotCount} * I.config.thread_stack_bytes)
+    where = stackName(I, static_cast<std::int32_t>((sp - 1 - I.stacks_offset) / I.config.thread_stack_bytes));
+  s.faulted = 1;
+  I.fault = "stack overflow " + where + ": a frame of " + std::to_string(frame) + " bytes does not fit";
+}
+
 void resumeSlot(std::int32_t slot) {
   auto& s = st();
   auto& I = impl();
@@ -255,14 +364,15 @@ void resumeSlot(std::int32_t slot) {
     t.started = 1;
   }
   ++g_resumes;
-  mpt_gc_switch_context(&I.host_sp, t.ctx_sp);
+  mpt_gc_switch_context(&mpt_gc_host_sp, t.ctx_sp);
+  runHostCalls();
+  takeProbeOverflow();
+  mpt_gc_host_sp = nullptr;
   s.current = -1;
   // Every switch comes back here, so this checks the stack that just ran.
   if (!stackCanaryIntact(I, static_cast<std::uint32_t>(slot)) && !s.faulted) {
     s.faulted = 1;
-    I.fault = "stack overflow in SDK thread slot " + std::to_string(slot) + " (its " +
-              std::to_string(I.config.thread_stack_bytes / 1024) +
-              " KiB arena stack; raise SdkConfig::thread_stack_bytes)";
+    I.fault = "stack overflow " + stackName(I, slot);
   }
 }
 
@@ -345,14 +455,16 @@ void switchToHost() {
   auto& I = impl();
   // On the interrupt stack inside runDueOffStack (a fault in a handler), save that coroutine's
   // context, not the interrupted thread's: the thread is still parked in runDueOffStack.
-  const std::int32_t slot = I.irq_return_slot != nullptr ? static_cast<std::int32_t>(kIrqSlot) : s.current;
+  if (I.in_host_call) fatal("a host call tried to switch game threads");
+  const std::int32_t slot = runningSlot();
   checkSwitch("an SDK call boundary");
-  mpt_gc_switch_context(&s.threads[slot].ctx_sp, I.host_sp);
+  mpt_gc_switch_context(&s.threads[slot].ctx_sp, mpt_gc_host_sp);
 }
 
 void boundary() {
   if (!active()) return;
   auto& s = st();
+  if (impl().in_host_call) fatal("an SDK call from a host call (host_call.h)");
   if (s.current < 0 || s.current == static_cast<std::int32_t>(kIrqSlot) || s.in_interrupt) return;
   if (s.now >= g_earliest) runDueOffStack();
   if (s.faulted || s.halted || s.reset_requested) switchToHost();
@@ -553,6 +665,7 @@ void fatal(const std::string& message) {
     auto& s = st();
     if (!s.faulted) I.fault = message;
     s.faulted = 1;
+    if (I.in_host_call) throw HostCallFault{};  // on the host stack: back to runHostCalls
     if (s.current >= 0) {
       switchToHost();     // a faulted runtime never resumes its threads
       __builtin_trap();   // unreachable
@@ -567,16 +680,37 @@ void fatal(const std::string& message) {
 
 void report(const char* text) {
   auto& I = impl();
-  if (I.report_sink) {
-    I.report_sink(text);
-  } else {
-    std::fputs(text, stderr);
-  }
+  // The sink is the host program's, and stderr is the CRT's.
+  onHostStack([&] {
+    if (I.report_sink) {
+      I.report_sink(text);
+    } else {
+      std::fputs(text, stderr);
+    }
+  });
 }
 
 }  // namespace detail
 
 using namespace detail;
+
+bool onArenaStack() { return g_impl != nullptr && g_impl->inArena(__builtin_frame_address(0)); }
+
+void callOnHostStack(void (*fn)(void*), void* arg) {
+  if (!onArenaStack()) {
+    fn(arg);
+    return;
+  }
+  auto& I = *g_impl;
+  // Not checkSwitch: this always comes back before anything else runs, and no state can be saved
+  // meanwhile, so frames of other images on this stack are safe here (ADR 0014 rule 3 is about states).
+  I.host_call = {fn, arg, nullptr};
+  mpt_gc_switch_context(&I.host_call.game_sp, mpt_gc_host_sp);
+}
+
+void requireHostStack(const char* what) {
+  if (onArenaStack()) fatal(std::string(what) + " ran on a game stack; reach it through onHostStack (host_call.h)");
+}
 
 std::uint64_t hashGamePointer(const void* p) { return hashPointer(p); }
 std::uint64_t hashGameFunction(const void* f) { return hashFunction(f); }
@@ -738,6 +872,10 @@ StepStatus Sdk::stepFrame(const InputFrame& input) {
   }
   idleArm();
   runUntilIdle();
+  if (!s.faulted && strayBytes(*impl_) != 0) {
+    s.faulted = 1;
+    impl_->fault = "stack overflow in SDK thread slot 0: something wrote below its stack without touching the canary";
+  }
   ++s.frame;
   return status();
 }
@@ -928,6 +1066,7 @@ namespace {
 // ADR 0014 rule 2, on the written copy `out` of the arena at `arena`. See Sdk::saveState in sdk.h.
 void scrubDeadStacks(const Sdk::Impl& I, std::byte* out, const Sdk::TitleStacks& title) {
   Sdk::ScrubReport report;
+  report.stray = strayBytes(I);
   const SdkState& s = *I.st;
   const auto copy = [&](const void* p) { return out + (static_cast<const std::byte*>(p) - I.arena); };
   const auto paint = [&](const std::byte* lo, const std::byte* hi) {
@@ -995,6 +1134,9 @@ void scrubDeadStacks(const Sdk::Impl& I, std::byte* out, const Sdk::TitleStacks&
 const Sdk::ScrubReport& Sdk::lastScrub() const { return impl_->scrub; }
 
 std::vector<std::byte> Sdk::saveState(const TitleStacks& title) const {
+  // A running stack has no saved stack pointer, and inside a host call the parked one is only in host
+  // memory: such a state could not be resumed.
+  if (impl_->st->current >= 0) return {};
   SaveHeader h{kSaveMagic,
                sizeof(SdkState),
                impl_->arena_size,

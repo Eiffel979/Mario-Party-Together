@@ -31,6 +31,20 @@ namespace mpt::gc::detail {
 
 extern "C" void mpt_gc_context_trampoline();
 
+extern "C" {
+void* mpt_gc_host_sp = nullptr;
+std::uint64_t mpt_gc_overflow_frame = 0;
+std::uint64_t mpt_gc_overflow_sp = 0;
+}
+
+// The stack probe below replaces the CRT's. Not in ASan builds: they have their own stack checks, and
+// a jump to the host context would bypass the fiber annotations.
+#if defined(_WIN32) && !MPT_GC_ASAN_FIBERS
+#define MPT_GC_STACK_PROBE 1
+#else
+#define MPT_GC_STACK_PROBE 0
+#endif
+
 #if defined(_WIN32)
 
 #if MPT_GC_ASAN_FIBERS
@@ -83,6 +97,10 @@ extern "C" __attribute__((naked)) void MPT_GC_SWITCH_NAKED(void** /*save_sp*/, v
       "movq %gs:0x1748, %rax\n\t"
       "movq %rax, 192(%rsp)\n\t"
       "movq %rsp, (%rcx)\n\t"
+#if MPT_GC_STACK_PROBE
+      ".globl mpt_gc_load_context\n"  // __chkstk below enters here: load rdx, save nothing
+      "mpt_gc_load_context:\n\t"
+#endif
       "movq %rdx, %rsp\n\t"
       "movups 0(%rsp), %xmm6\n\t"
       "movups 16(%rsp), %xmm7\n\t"
@@ -115,6 +133,62 @@ extern "C" __attribute__((naked)) void MPT_GC_SWITCH_NAKED(void** /*save_sp*/, v
       "popq %rbp\n\t"
       "retq\n\t");
 }
+
+#if MPT_GC_STACK_PROBE
+// __chkstk for every image that links the SDK (issue #188). The compiler calls it before it allocates a
+// frame of 4 KiB or more, with the size in rax, and it must keep every register but the flags. The CRT's
+// version only touches the pages below the TIB's StackLimit, so that a thread's stack can grow. On one
+// of our contexts there is nothing to grow into: below StackLimit lies other game memory, and a large
+// frame steps over the canary unseen. Here StackLimit equals DeallocationStack, which never happens on
+// a thread's own stack, and that tells the two apart:
+// - a thread's stack: touch the pages one by one, as the CRT does;
+// - one of our contexts: the frame does not fit. Nothing has been written yet. Record the frame and leave
+//   for the host context without saving this one; resumeSlot turns it into a fault, and the thread never
+//   runs again.
+// It has unwind data, because on a thread's stack the touch can raise a stack overflow exception.
+extern "C" __attribute__((naked, noinline, used)) void __chkstk() {
+  __asm__(
+    ".seh_proc __chkstk\n\t"
+    "subq $16, %rsp\n\t"
+    ".seh_stackalloc 16\n\t"
+    ".seh_endprologue\n\t"
+    "movq %r10, 0(%rsp)\n\t"
+    "movq %r11, 8(%rsp)\n\t"
+    "xorl %r11d, %r11d\n\t"
+    "leaq 24(%rsp), %r10\n\t"  // the caller's stack pointer
+    "subq %rax, %r10\n\t"
+    "cmovbq %r11, %r10\n\t"    // larger than the address: the new bottom is 0
+    "movq %gs:0x10, %r11\n\t"  // StackLimit
+    "cmpq %r11, %r10\n\t"
+    "jb 2f\n"
+    "1:\n\t"
+    "movq 0(%rsp), %r10\n\t"
+    "movq 8(%rsp), %r11\n\t"
+    "addq $16, %rsp\n\t"
+    "retq\n"
+    "2:\n\t"
+    "cmpq %gs:0x1478, %r11\n\t"  // DeallocationStack
+    "je 4f\n\t"
+    "andq $-4096, %r10\n"
+    "3:\n\t"
+    "subq $4096, %r11\n\t"
+    "testb $0, (%r11)\n\t"
+    "cmpq %r10, %r11\n\t"
+    "ja 3b\n\t"
+    "jmp 1b\n"
+    "4:\n\t"
+    "movq mpt_gc_host_sp(%rip), %rdx\n\t"
+    "testq %rdx, %rdx\n\t"
+    "je 5f\n\t"
+    "movq %rax, mpt_gc_overflow_frame(%rip)\n\t"
+    "leaq 24(%rsp), %r10\n\t"
+    "movq %r10, mpt_gc_overflow_sp(%rip)\n\t"
+    "jmp mpt_gc_load_context\n"
+    "5:\n\t"
+    "ud2\n\t"  // a context outside a frame step (tests only)
+    ".seh_endproc\n\t");
+}
+#endif
 
 // Entered by `ret` with rsp 16-byte aligned, rbx = entry, r12 = arg. Under ASan, rbx is the shim below
 // and r13 the real entry, passed as its second argument.

@@ -153,7 +153,7 @@ class Sdk {
   // The save state: the whole arena (SDK state, main RAM, ARAM, card, stacks). Valid only for the
   // same build at the same arena and code addresses (ADR 0008 §10-11, ADR 0014: across processes of
   // one build and platform); loadState rejects anything else before it changes anything. Only between
-  // frames.
+  // frames: inside a frame step (a report sink, a host call) it returns an empty state.
   //
   // The written copy has its dead stack scrubbed (ADR 0014 rule 2); the live arena is never changed.
   // Every arena stack is filled with kStackScrubPaint below its saved stack pointer, and so is the
@@ -180,6 +180,9 @@ class Sdk {
     std::size_t home_areas = 0;  // home areas scrubbed
     std::size_t unresolved = 0;
     std::uint64_t bytes = 0;     // bytes written with the paint
+    // Non-zero bytes in the unused end of the card region, right below the root thread's stack. Always 0
+    // unless a frame ran off that stack (issue #188); stepFrame faults on it too.
+    std::uint64_t stray = 0;
   };
   static constexpr std::byte kStackScrubPaint{0xA5};  // libco's paint (runtimes/gc_wii/mp4/src/libco.c)
   std::vector<std::byte> saveState(const TitleStacks& title = {}) const;

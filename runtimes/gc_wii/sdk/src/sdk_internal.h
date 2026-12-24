@@ -296,7 +296,16 @@ struct Sdk::Impl {
   std::size_t stacks_offset = 0;
   detail::SdkState* st = nullptr;
 
-  void* host_sp = nullptr;
+  // The host context's stack pointer while a game context runs is mpt_gc_host_sp (context.h).
+  // A call that a game stack asked the host stack to make (host_call.h), and whether one is running.
+  // Transient, inside one frame step: host-side, never in the arena, a save state or the hash.
+  struct HostCall {
+    void (*fn)(void*) = nullptr;
+    void* arg = nullptr;
+    void* game_sp = nullptr;  // the parked game stack
+  };
+  HostCall host_call;
+  bool in_host_call = false;
   // What the last saveState scrubbed (ADR 0014 rule 2). Host-side, never saved or hashed.
   mutable Sdk::ScrubReport scrub;
   // Set while a call boundary runs due interrupts on the interrupt coroutine's stack: where the
