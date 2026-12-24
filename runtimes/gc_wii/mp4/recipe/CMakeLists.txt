@@ -19,4 +19,7 @@ if(MPT_BUILD_TESTS)
     COMMAND "${CMAKE_COMMAND}" "-DGC_WII_DIR=${CMAKE_CURRENT_SOURCE_DIR}/../.."
             "-DCORE_INCLUDE_DIR=${MPT_CORE_INCLUDE_DIR}" "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/build_id_test"
             -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/build_id_test.cmake")
+  add_test(NAME mp4_abseil_pin
+    COMMAND "${CMAKE_COMMAND}" "-DGC_WII_DIR=${CMAKE_CURRENT_SOURCE_DIR}/../.."
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/abseil_pin_test.cmake")
 endif()

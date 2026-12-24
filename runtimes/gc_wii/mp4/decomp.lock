@@ -33,6 +33,13 @@
       "commit": "514339438178ef2bed1b14e5149d90ece0c6e0cc",
       "tree": "87e25e889e08af3db179efd3e9bedb6b87ded425",
       "license": "MIT"
+    },
+    {
+      "name": "dawn_abseil_cpp",
+      "repo": "https://chromium.googlesource.com/chromium/src/third_party/abseil-cpp",
+      "commit": "d16e32215c3ab90ba57c2e904a5344d85c7353e4",
+      "tree": "ace871bd59bbbcf9111fc3bcfe3966de28eef89f",
+      "license": "Apache-2.0"
     }
   ]
 }

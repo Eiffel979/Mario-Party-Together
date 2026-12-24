@@ -22,7 +22,8 @@ using asset_import::ToolchainInfo;
 
 namespace {
 
-constexpr const char* kSourceNames[] = {"partyboard", "musyx", "aurora"};
+// dawn_abseil_cpp: abseil for the module, from dawn.lock's pin (ADR 0009, P2-21 amendment item 8).
+constexpr const char* kSourceNames[] = {"partyboard", "musyx", "aurora", "dawn_abseil_cpp"};
 
 std::string program(const fs::path& configured, const char* name) {
   if (!configured.empty()) return configured.string();
@@ -152,7 +153,8 @@ class ConfigureStep final : public BuildStep {
         "-DCMAKE_BUILD_TYPE=" + config_.build_type, "-DMPT_CORE_INCLUDE_DIR=" + config_.core_include_dir.string(),
         "-DMPT_BUILD_TESTS=OFF", "-DMPT_REQUIRE_GC_WII=ON", "-DMPT_BUILD_MP4_GAME_MODULE=ON"};
     const std::pair<const char*, const char*> dirs[] = {
-        {"partyboard", "-DMPT_MP4_PARTYBOARD_DIR="}, {"musyx", "-DMPT_MUSYX_DIR="}, {"aurora", "-DMPT_AURORA_DIR="}};
+        {"partyboard", "-DMPT_MP4_PARTYBOARD_DIR="}, {"musyx", "-DMPT_MUSYX_DIR="}, {"aurora", "-DMPT_AURORA_DIR="},
+        {"dawn_abseil_cpp", "-DMPT_ABSEIL_DIR="}};
     for (const auto& [source, arg] : dirs) {
       const auto it = context.sources.find(source);
       if (it == context.sources.end()) return Result::failure(std::string("source ") + source + " was not resolved");
