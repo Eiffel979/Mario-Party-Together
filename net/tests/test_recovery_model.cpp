@@ -444,7 +444,8 @@ TEST_CASE("recovery_model: randomized desyncs, losses, rejoins and delay changes
     if (err) {
       ++failed;
       std::printf("recovery model FAILED %s\n", err->c_str());
-      FAIL_CHECK(*err);
+      // The details are on the line above; doctest repeating them would print the dump twice.
+      FAIL_CHECK("recovery model seed " << seed << " failed");
     }
   }
   // CI reads "recovery model FAILED seed N" and "recovery model: N seeds, M failed": keep both
