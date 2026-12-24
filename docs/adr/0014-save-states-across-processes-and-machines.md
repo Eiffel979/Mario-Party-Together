@@ -48,7 +48,7 @@ Two facts settle most of the choice. First, a raw state can be made to load in a
    - Only inputs, the trail, the ruleset and the session's save media cross the network, so a malicious host can make a public peer desync but not run code.
 10. **Trust and transfer.**
     - A raw state contains return addresses and function pointers, so loading one runs what its producer chose. Rule 6 limits network states to hosts the player chose to trust by invite.
-    - The transfer header lists `build_id`, platform, state format version, frame, raw size, compressed size and the SHA-256 of the uncompressed bytes. A peer refuses before receiving the body if any field is wrong.
+    - The transfer header lists `build_id`, the module file's SHA-256 (ADR 0015, amendment for #189), platform, state format version, frame, raw size, compressed size and the SHA-256 of the uncompressed bytes. A peer refuses before receiving the body if any field is wrong.
     - The receiver decompresses into a buffer of the build's documented raw size, and refuses if the zstd frame's content size differs or the output would overflow it. The compressed cap is set by P2-11 from a measurement at the frame of peak arena use (`memory_use`), with headroom; until then it is 32 MiB.
     - The SHA-256 comes from the host, so it guards integrity, not authenticity. That is acceptable under rule 6.
     - **Any state not made locally** carries this trust warning: a state from a host, and also a state file a user loads through any shell or UI path. Rule 4's checks are not a security boundary.

@@ -92,12 +92,13 @@ After the Noise handshake the joiner sends `Hello`. The host compares each field
 | `title` | The host's `TitleId` (`mp4` in Phase 2). |
 | `dump_sha256` | Equal to the host's (`VerifiedDump::sha256`). |
 | `build_id` | Equal to the host's module `build_id` (ADR 0009, covering pins, patches, recipe and toolchain). |
+| `module_sha256` | Equal to the host's: the SHA-256 of the game module file the app loaded (amendment for #189). |
 | `unpinned` | Must be false. An `unpinned` build never joins (ADR 0009). The host refuses to open a room from an `unpinned` build too. |
 | `role` | `player` only in Phase 2 (`spectator` is reserved, R-4). |
 | `peer_tag` | `BLAKE2b-128(key = local_secret, message = host static key)` (R15-12). `local_secret` is 32 random bytes made once per installation, stored locally and never sent. The tag is stable for one room, so a ban holds if the peer comes back, but tags for two rooms cannot be linked to each other or to the installation. Used only for kick and ban in that room (§6). |
 | `room_password` | Present only if the room has one. Sent inside the encrypted channel. |
 
-`Refuse` carries a reason code, the field name, the host's value and the joiner's value, so the UI can say exactly what differs ("Your MP4 build differs from the host's: …"). Reason codes: `protocol`, `app_version`, `core_contract`, `platform`, `title`, `dump`, `build_id`, `unpinned`, `ruleset_hash`, `save_media_hash`, `password`, `room_full`, `banned`, `kicked`, `host_ending`, `malformed`, `timeout` (a connection closed by a timeout, §2.2), and from the peer's side `host_values` (§3.2). The UI shows the same checks before a join from the room browser, using the listing's fields (§5.2), so most refusals happen before any connection.
+`Refuse` carries a reason code, the field name, the host's value and the joiner's value, so the UI can say exactly what differs ("Your MP4 build differs from the host's: …"). Reason codes: `protocol`, `app_version`, `core_contract`, `platform`, `title`, `dump`, `build_id`, `module` (amendment for #189), `unpinned`, `ruleset_hash`, `save_media_hash`, `password`, `room_full`, `banned`, `kicked`, `host_ending`, `malformed`, `timeout` (a connection closed by a timeout, §2.2), and from the peer's side `host_values` (§3.2). The UI shows the same checks before a join from the room browser, using the listing's fields (§5.2), so most refusals happen before any connection.
 
 #### 3.2 Lobby and session start
 1. `Welcome` gives the joiner a peer id. The host then sends `LobbyState` (seats, who is ready, measured pings, the ruleset summary) whenever it changes.
@@ -175,11 +176,11 @@ All paths start with `/v1`. Requests and responses are JSON, at most 4 KiB, vali
 
 | Method and path | Who | Request | Response |
 |---|---|---|---|
-| `POST /v1/rooms` | host | `name`, `visibility` (`public` or `unlisted`), `title`, `ruleset_summary` (preset name and up to 8 short option strings), `seats` (total, humans, cpus, free), `app_version`, `protocol_version`, `platform`, `dump_sha256`, `build_id`, `region` (coarse, chosen by the host: `eu`, `na`, `sa`, `asia`, `oce`, `af`), `host_key` (X25519 public key), `password` (`null` or `{salt, verifier}`), `candidates` (host endpoints) | `room_id`, `invite_code`, `host_token`, `heartbeat_s`, `ttl_s` |
+| `POST /v1/rooms` | host | `name`, `visibility` (`public` or `unlisted`), `title`, `ruleset_summary` (preset name and up to 8 short option strings), `seats` (total, humans, cpus, free), `app_version`, `protocol_version`, `platform`, `dump_sha256`, `build_id`, `module_sha256`, `region` (coarse, chosen by the host: `eu`, `na`, `sa`, `asia`, `oce`, `af`), `host_key` (X25519 public key), `password` (`null` or `{salt, verifier}`), `candidates` (host endpoints) | `room_id`, `invite_code`, `host_token`, `heartbeat_s`, `ttl_s` |
 | `GET /v1/rooms/{id}/events?after=n` | host (`host_token`) | long poll, held up to 25 s. **This is also the heartbeat** (R15-15). | join events: `join_id`, joiner `candidates`, `punch_token`; or `404` (re-publish) |
 | `PATCH /v1/rooms/{id}` | host (`host_token`) | `seats` | `204`, or `404` |
 | `DELETE /v1/rooms/{id}` | host (`host_token`, required, R15-10) | | `204`; `403` without the right token |
-| `GET /v1/rooms?title=&region=&app_version=` | anyone | | public rooms: `room_id`, `name`, `title`, `ruleset_summary`, `seats`, `region`, `app_version`, `protocol_version`, `platform`, `dump_sha256`, `build_id`, `password_required`, `password_salt` (password rooms only, R15-10), `age_s`. **No addresses.** |
+| `GET /v1/rooms?title=&region=&app_version=` | anyone | | public rooms: `room_id`, `name`, `title`, `ruleset_summary`, `seats`, `region`, `app_version`, `protocol_version`, `platform`, `dump_sha256`, `build_id`, `module_sha256`, `password_required`, `password_salt` (password rooms only, R15-10), `age_s`. **No addresses.** |
 | `GET /v1/invites/{code}` | joiner | | the same fields as one listing entry, for any open room with that code (public or unlisted), including `password_salt` (R15-10). **No addresses.** `404` if no such room. |
 | `POST /v1/attest` | anyone, on `v4.` or `v6.` | | `attest_token` (60 s), binding the source IP the service saw (§4.1) |
 | `POST /v1/join` | joiner | `room_id` or `invite_code`, `verifier` (if the room has a password), `candidates` | `join_id`, `host_key`, host `candidates`, `punch_token` |
@@ -190,7 +191,7 @@ All paths start with `/v1`. Requests and responses are JSON, at most 4 KiB, vali
 - **Where the long poll waits (R15-23):** in the stateless Worker, never inside the Durable Object. The Worker asks the Durable Object for new events when the request starts and then every 5 s while the room is in the lobby; while a session runs (the host sets `state: running` with `PATCH`), it asks only at the start. The Durable Object answers each check at once and never holds a request open, because a request it holds keeps it active and billed for duration (§5.5). Join latency is at most 5 s in the lobby and 25 s during a session (rejoin, ADR 0014).
 - **The room browser refreshes on request or every 30 s while it is open**, not faster, to stay inside the free tier (§5.5).
 - **Invite codes** are 8 Crockford base32 characters (`ABCD-EFGH`), random, valid while the room lives.
-- **Join checks before joining:** the browser greys out rooms whose `title`, `dump_sha256`, `build_id`, `app_version`, `protocol_version` or `platform` differ from the local install, and says which. `ping` cannot be shown before a join without revealing the host's address (§7), so the browser shows `region`, and the lobby shows the measured ping after the join.
+- **Join checks before joining:** the browser greys out rooms whose `title`, `dump_sha256`, `build_id`, `module_sha256`, `app_version`, `protocol_version` or `platform` differ from the local install, and says which. `ping` cannot be shown before a join without revealing the host's address (§7), so the browser shows `region`, and the lobby shows the measured ping after the join.
 - **Password rooms:** the host publishes a random salt and `verifier = BLAKE2b(salt ‖ password)`. The salt is public (`password_salt` in the listing and in the invite lookup); the verifier never leaves the service. A joiner reads the salt, computes and sends its own verifier, and gets the host's address only if it matches; the host checks the password again inside the encrypted channel. Room passwords are low-value and live only as long as the room.
 - **Rate limits per source address:** publish 5 per minute and at most 3 open rooms, join, invite lookup and attest 20 per minute together, list 60 per minute, report 10 per hour. Over the limit: `429`.
 - **Reports:** a room reported by 3 distinct addresses within its lifetime is hidden from the list (still joinable by code). Reporter addresses are kept only as keyed hashes (§7) for that count and are dropped with the room.
@@ -367,7 +368,7 @@ Building the handshake and lobby (§3.1, §3.2, §6) needed message numbers and 
 
    | Type | Name | Direction | Body |
    |---|---|---|---|
-   | 0x0101 | `Hello` | joiner → host | `major u16`, `minor u16`, `app_version str8`, `core_contract u32`, `platform str8`, `title u8`, `dump_sha256 [32]`, `build_id [32]`, `flags u8` (1 = unpinned, 2 = password follows), `role u8`, `peer_tag [16]`, then `room_password str8` if flag 2 |
+   | 0x0101 | `Hello` | joiner → host | `major u16`, `minor u16`, `app_version str8`, `core_contract u32`, `platform str8`, `title u8`, `dump_sha256 [32]`, `build_id [32]`, `module_sha256 [32]` (amendment for #189), `flags u8` (1 = unpinned, 2 = password follows), `role u8`, `peer_tag [16]`, then `room_password str8` if flag 2 |
    | 0x0102 | `Welcome` | host → joiner | `peer_id u16` (1-65535) |
    | 0x0103 | `Refuse` | host → joiner | `reason u8`, `host_value str8`; then the host closes |
    | 0x0104 | `LobbyState` | host → peer | `offer_hash [32]`, `save_media_mode u8`, `input_delay u8`, `seat_count u8` + seats, `peer_count u8` + `{peer u16, ready u8, ping_ms u16}` in ascending peer order |
@@ -470,7 +471,7 @@ ADR 0014 rules 6-10 decide when a state, an input log or a trail may cross; this
 
    | Type | Name | Direction | Body |
    |---|---|---|---|
-   | 0x0301 | `TransferBegin` | host → peer | the header of one bulk object (item 2), 100 bytes |
+   | 0x0301 | `TransferBegin` | host → peer | the header of one bulk object (item 2), 100 bytes; 132 with `module_sha256` (amendment for #189) |
    | 0x0302 | `TransferChunk` | host → peer | `transfer_id u32`, `offset u64`, 1 to 16 KiB of the compressed object |
    | 0x0303 | `Synced` | peer → host | `frame u64`, `hash u64`: loaded or re-simulated to `frame` |
    | 0x0304 | `Resume` | host → peer | `frame u64`: running again from `frame` |
@@ -507,3 +508,20 @@ ADR 0014 rules 6-10 decide when a state, an input log or a trail may cross; this
 6. **UPnP renewal.** The mapper renews at half the lease the backend reports, never for a lease of 0. A renewal that gets the same port keeps the candidate. One that gets another port replaces it, and the old mapping is removed. One that fails or times out takes the candidate away and removes the old mapping, best effort.
 7. **UPnP removal.** All router calls run in order on one worker thread. `stop`, a timeout or destroying the mapper cancel any add in progress. The worker undoes a cancelled add as soon as the router answers, before its next call, so the undo can never close a port that a newer add got. An add that finished but was never collected is removed too, and so is the mapping held when the mapper is destroyed.
 8. **Exit limit.** The worker does not keep the process alive. At exit the shell calls `stop` and then `flush`, which waits at most 2 s for the queued router calls. A router slower than that keeps the mapping until its lease ends, at most 1 h. On a router that only grants permanent leases, it stays until the router restarts or the user removes it.
+
+## Amendment for #189: the join check compares the module's bytes (architect, 2026-12-24; accepted once qa has reviewed it)
+**Why.** `build_id` is a hash of the module build's *inputs*. An input nobody listed gives two PCs equal ids and different module bytes. #187 found two such inputs in review: the launcher and the CRT libraries. A raw state carries code addresses of the module (ADR 0014), so a state from a PC with other bytes would run wrong code, and lockstep between them could desync with no visible cause. This check compares the *result* of the build. Nothing has shipped, so `protocol_version` does not change.
+
+1. **The value.** `module_sha256` is the SHA-256 of the whole game module file (for MP4 on Windows, the DLL) that this process loaded. ADR 0009's reproducible build makes it equal on two PCs with equal inputs (O5).
+2. **It describes the loaded file, not a file that was there earlier.** The module loader opens the file so that nobody can write, replace or delete it, hashes it through that handle, loads it, and keeps the handle for as long as the module stays loaded. A second load in the process returns the first hash. A hash from the build manifest or a cache is never used.
+3. **It is known before the lobby.** The app loads the module before it publishes a room or sends `Hello`. If the module cannot be loaded or hashed, the app neither hosts nor joins, and says why. The value reaches `net/` from the shell as plain bytes, next to `build_id`. `core/` does not change.
+4. **`Hello`** carries `module_sha256 [32]` directly after `build_id`. The host compares it directly after `build_id`, so a different `build_id` is still reported as that. A difference is refused with the new reason `module = 21`. It carries the host's value, in lowercase hex. An all-zero value is malformed.
+5. **`build_id` on the wire.** `Hello` and `TransferBegin` have 32 bytes for it, and no text said how the printed id (`mp4-` and 16 hex digits) fills them. They hold the SHA-256 of the printed id's ASCII bytes. The room listing carries the printed id itself.
+6. **`TransferBegin`** carries `module_sha256 [32]` directly after `build_id`, so its body is 132 bytes. It is the sender's module for `kind = state`, and all zero for every other kind. The receiver compares it before taking any of the body and refuses with `host_values` and `Leave`, like item 3 of the P2-35 amendment. `Hello` has checked it already. This second check keeps the state's own identity complete, as ADR 0014 rule 10 asks.
+7. **The state itself.** MP4's state header gains the module hash, and `loadState` refuses a state from other module bytes. This also covers a state saved on the same PC before a rebuild. The state format version moves with it.
+8. **The room listing** carries `module_sha256` (64 lowercase hex digits) in publish, list and invite answers (§5.2), and the room browser compares it before a join.
+9. **What the player is told.** Equal `build_id` with other module bytes means a build input we do not know about, so the text must not claim a cause: "Your MP4 build is not identical to the host's, although both have the same build ID. Compare the app version and the Visual Studio version on both PCs, update both to the same, and build MP4 again." The text belongs to `ui/`. Both hashes, shortened to 12 digits, are shown for a bug report.
+10. **What it does not do.** The joiner reports its own hash, so this guards against accidents, not against a modified client. Host authority and desync detection cover that (§3.5). It does not cover other DLLs in the process (Dawn, the GPU driver, system DLLs): their code must never be on a saved stack (#188, ADR 0014 rule 2).
+11. **When.** Items 1 to 7 land before `enableRecovery` is switched on in a real session (#168) and before the two-PC run (O5, O1). Item 8 lands with P2-36.
+
+**Tests:** a one-byte difference in the module with an equal `build_id` is refused with `module`, before any lobby message; different `build_id`s are still refused with `build_id`; all-zero and truncated bodies are malformed; a state with another module hash is refused with the runtime unchanged; and a write to, or replacement of, the module file while it is loaded fails.
