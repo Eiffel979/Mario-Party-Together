@@ -159,7 +159,7 @@ mpt_mp4_build_id(ID MPT_MP4_RECIPE_RUNTIME_VERSION MANIFEST _mp4_manifest INPUTS
   GC_WII_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../.." CORE_INCLUDE_DIR "${MPT_MP4_RECIPE_CORE_INCLUDE_DIR}"
   COMPILER "${MPT_MP4_RECIPE_CLANG_C}" BUILD_TYPE "${MPT_MP4_RECIPE_BUILD_TYPE}" GX_BACKEND "${MPT_GX_BACKEND}"
   MSVC_FRONTEND ${_recipe_msvc_frontend} RECIPE_ARGS_HASH "${_args_hash}"
-  SOURCE_STATES partyboard=pinned musyx=pinned aurora=pinned)
+  SOURCE_STATES partyboard=pinned musyx=pinned aurora=pinned dawn_abseil_cpp=pinned)
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${_mp4_id_inputs})
 file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/mp4_recipe_build_id.txt"
      CONTENT "${_mp4_manifest}recipe_args ${_args_hash}\n${_args_text}${_args_paths}" @ONLY)

@@ -53,6 +53,10 @@ else()
 endif()
 
 if(MPT_GX_BACKEND STREQUAL "dawn")
+  # The scene runner writes PNGs (test output only; the game module links no libpng or zlib). The Clang
+  # build has no vcpkg toolchain, whose zlib wrapper names vcpkg's static zlib (zs.lib, zsd.lib) for
+  # FindZLIB, which FindPNG needs. Name it here; a system zlib is still found as z/zlib.
+  find_library(ZLIB_LIBRARY NAMES zs z zlib zlibstatic NAMES_PER_DIR)
   find_package(PNG REQUIRED)
   _mpt_gx_scene_exe(mpt_gx_scenes mpt_gx_renderer_dawn)
   target_link_libraries(mpt_gx_scenes PRIVATE PNG::PNG)

@@ -37,6 +37,8 @@ set(MPT_AURORA_DIR "" CACHE PATH "Verified aurora checkout at the pin (default: 
 if(NOT MPT_AURORA_DIR)
   set(MPT_AURORA_DIR "${MPT_SOURCE_CACHE}/aurora/${_aurora_commit}")
 endif()
+mpt_repro_root(aurora "${MPT_AURORA_DIR}")
+mpt_repro_root(dawn "${MPT_DAWN_PREFIX}")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/aurora.lock")
 
 # The dawn renderer is asked for explicitly, so it is required: anything missing fails the configure.
@@ -100,7 +102,7 @@ set(MPT_GX_MTX_SOURCES
 set(MPT_GX_RENDERER_SOURCES
   lib/gfx/clear.cpp lib/gfx/common.cpp lib/gfx/depth_peek.cpp lib/gfx/pipeline_cache.cpp lib/gfx/render_worker.cpp
   lib/gfx/dds_io.cpp lib/gfx/tex_copy_conv.cpp lib/gfx/tex_palette_conv.cpp lib/gfx/texture.cpp
-  lib/gfx/texture_format.cpp lib/gfx/texture_convert.cpp lib/gfx/texture_replacement.cpp lib/gfx/png_io.cpp
+  lib/gfx/texture_format.cpp lib/gfx/texture_convert.cpp lib/gfx/texture_replacement.cpp
   lib/gx/gx.cpp lib/gx/pipeline.cpp lib/gx/shader.cpp lib/gx/shader_info.cpp
   lib/webgpu/gpu.cpp lib/webgpu/gpu_cache.cpp)
 set(MPT_GX_NULL_SOURCES tests/gx_test_stubs.cpp)
@@ -187,11 +189,66 @@ endif()
 add_library(mpt_gx_dawn_headers INTERFACE)
 target_include_directories(mpt_gx_dawn_headers SYSTEM INTERFACE "${MPT_DAWN_PREFIX}/include")
 
-# ---- vcpkg libraries (gc-wii manifest feature) --------------------------------------------------
-find_package(absl CONFIG REQUIRED)
+# ---- abseil ------------------------------------------------------------------------------------
+# The game module links no library built by vcpkg (ADR 0009, P2-21 amendment item 8): vcpkg builds
+# with each user's own compiler, settings and paths, so two users' modules would differ in their bytes
+# while their build IDs agree. In a module build (MPT_BUILD_MP4_GAME_MODULE) abseil is built here, by
+# the pinned clang with the module's prefix maps, from the checkout dawn.lock pins as dawn_abseil_cpp
+# (headers and library from that one checkout). Its commit and tree are in build_id's sources group
+# (dawn.lock and decomp.lock), and these lines are in its tree group. Builds without the module (the
+# unit tests) keep vcpkg's abseil.
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/dawn.lock" _dawn_lock)
+string(JSON _dawn_n LENGTH "${_dawn_lock}" sources)
+math(EXPR _dawn_last "${_dawn_n} - 1")
+set(_abseil_commit "")
+foreach(_i RANGE ${_dawn_last})
+  string(JSON _name GET "${_dawn_lock}" sources ${_i} name)
+  if(_name STREQUAL "dawn_abseil_cpp")
+    string(JSON _abseil_commit GET "${_dawn_lock}" sources ${_i} commit)
+  endif()
+endforeach()
+if(NOT _abseil_commit)
+  message(FATAL_ERROR "runtimes/gc_wii/gx: dawn.lock pins no dawn_abseil_cpp")
+endif()
+set(MPT_ABSEIL_DIR "" CACHE PATH
+  "Verified abseil checkout at dawn.lock's dawn_abseil_cpp pin, for the game module (default: <MPT_SOURCE_CACHE>/dawn_abseil_cpp/<commit>)")
+if(NOT MPT_ABSEIL_DIR)
+  set(MPT_ABSEIL_DIR "${MPT_SOURCE_CACHE}/dawn_abseil_cpp/${_abseil_commit}")
+endif()
+mpt_repro_root(abseil "${MPT_ABSEIL_DIR}")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/dawn.lock")
+if(MPT_BUILD_MP4_GAME_MODULE)
+  if(NOT EXISTS "${MPT_ABSEIL_DIR}/CMakeLists.txt")
+    message(FATAL_ERROR "runtimes/gc_wii/gx: the game module needs the abseil checkout dawn.lock pins "
+                        "(dawn_abseil_cpp ${_abseil_commit}) at MPT_ABSEIL_DIR (${MPT_ABSEIL_DIR}). Fetch it with "
+                        "mpt_fetch_sources --lock runtimes/gc_wii/mp4/decomp.lock --cache <MPT_SOURCE_CACHE>.")
+  endif()
+  set(ABSL_PROPAGATE_CXX_STD ON)
+  set(ABSL_BUILD_TESTING OFF)
+  set(ABSL_ENABLE_INSTALL OFF)
+  # PIC, as vcpkg built it: abseil keeps thread_local variables, and the module's own objects are PIE
+  # (mp4/CMakeLists.txt), whose local-exec TLS lld refuses in a -shared link. Only for abseil's directory.
+  set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+  # SYSTEM: abseil's headers are not our code, so our warning flags do not apply to them. Only what the
+  # module links is built (EXCLUDE_FROM_ALL).
+  add_subdirectory("${MPT_ABSEIL_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/abseil" EXCLUDE_FROM_ALL SYSTEM)
+  unset(CMAKE_POSITION_INDEPENDENT_CODE)
+  message(STATUS "runtimes/gc_wii/gx: abseil from ${_abseil_commit} (dawn.lock), built for the game module")
+else()
+  find_package(absl CONFIG REQUIRED)
+endif()
+
+# ---- vcpkg headers (gc-wii manifest feature) -----------------------------------------------------
+# fmt, xxHash and Tracy are used as headers only (fmt::fmt-header-only, XXH_INLINE_ALL, TRACY_ENABLE
+# never defined), so no vcpkg library of theirs is linked into the module (item 8). The installed
+# header contents are hashed into build_id (build_id.cmake, mpt_mp4_recipe_args_identity).
 find_package(xxHash CONFIG REQUIRED)
 find_package(fmt CONFIG REQUIRED)
 find_package(Tracy CONFIG REQUIRED)
+get_target_property(_xxhash_inc xxHash::xxhash INTERFACE_INCLUDE_DIRECTORIES)
+add_library(mpt_gx_xxhash_headers INTERFACE)
+target_include_directories(mpt_gx_xxhash_headers SYSTEM INTERFACE ${_xxhash_inc})
+target_compile_definitions(mpt_gx_xxhash_headers INTERFACE XXH_INLINE_ALL)
 # Tracy: headers only. TRACY_ENABLE is never defined, so every zone macro compiles to nothing, and
 # TracyClient is never linked (ADR 0007 section 6).
 get_target_property(_tracy_inc Tracy::TracyClient INTERFACE_INCLUDE_DIRECTORIES)
@@ -231,8 +288,8 @@ target_include_directories(mpt_gx_frontend SYSTEM
   PRIVATE "${MPT_GX_AURORA}/lib/dolphin/gx")
 target_compile_definitions(mpt_gx_frontend PUBLIC ${_aurora_defs})
 target_link_libraries(mpt_gx_frontend
-  PUBLIC mpt::gc_sdk mpt_gx_dawn_headers mpt_gx_tracy_headers fmt::fmt xxHash::xxhash
-         absl::flat_hash_map absl::flat_hash_set absl::btree absl::hash)
+  PUBLIC absl::flat_hash_map absl::flat_hash_set absl::btree absl::hash
+         mpt::gc_sdk mpt_gx_dawn_headers mpt_gx_tracy_headers fmt::fmt-header-only mpt_gx_xxhash_headers)
 # aurora's sources: no warnings (not our code), the math redirect forced in.
 set_source_files_properties(${MPT_GX_FRONTEND_SOURCES} ${MPT_GX_MTX_SOURCES} TARGET_DIRECTORY mpt_gx_frontend
   PROPERTIES COMPILE_OPTIONS "${_aurora_nowarn};${_force_include}")
@@ -252,19 +309,59 @@ target_compile_options(mpt_gx_renderer_null PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:$
 
 if(MPT_GX_BACKEND STREQUAL "dawn")
   find_package(Dawn CONFIG REQUIRED PATHS "${MPT_DAWN_PREFIX}" NO_DEFAULT_PATH)
-  find_package(SDL3 CONFIG REQUIRED)
-  # The Clang build has no vcpkg toolchain, whose zlib wrapper names vcpkg's static zlib (zs.lib,
-  # zsd.lib) for FindZLIB, which FindPNG needs. Name it here; a system zlib is still found as z/zlib.
-  find_library(ZLIB_LIBRARY NAMES zs z zlib zlibstatic NAMES_PER_DIR)
-  find_package(PNG REQUIRED)
-  find_package(unofficial-sqlite3 CONFIG REQUIRED)
-  add_library(mpt_gx_renderer_dawn STATIC ${MPT_GX_RENDERER_SOURCES} src/dawn_renderer.cpp)
-  set_source_files_properties(${MPT_GX_RENDERER_SOURCES} TARGET_DIRECTORY mpt_gx_renderer_dawn
+  # No SDL, libpng or zlib (ADR 0009, P2-21 amendment item 8; ADR 0007 section 6): the renderer is
+  # headless, aurora's pipeline-cache seed reader uses src/host_io.cpp, and PNG texture replacement,
+  # which we do not offer, is stubbed (src/png_io_stub.cpp replaces lib/gfx/png_io.cpp).
+  add_library(mpt_gx_renderer_dawn STATIC ${MPT_GX_RENDERER_SOURCES} src/dawn_renderer.cpp src/host_io.cpp
+                                          src/png_io_stub.cpp)
+  set_source_files_properties(${MPT_GX_RENDERER_SOURCES} src/png_io_stub.cpp TARGET_DIRECTORY mpt_gx_renderer_dawn
     PROPERTIES COMPILE_OPTIONS "${_aurora_nowarn}")
   target_link_libraries(mpt_gx_renderer_dawn
     PUBLIC mpt_gx_frontend dawn::webgpu_dawn
-    PRIVATE SDL3::SDL3 PNG::PNG unofficial::sqlite3::sqlite3 absl::flat_hash_map absl::flat_hash_set absl::hash)
+    PRIVATE absl::flat_hash_map absl::flat_hash_set absl::hash)
+  target_include_directories(mpt_gx_renderer_dawn PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
   target_include_directories(mpt_gx_renderer_dawn SYSTEM PRIVATE "${MPT_GX_AURORA}/lib" "${MPT_GX_AURORA}/lib/dolphin/gx")
+  # SQLite for the pipeline and shader caches. Windows: the system's winsqlite3.dll, with header and
+  # import library from the Windows SDK (its version is in build_id), delay-loaded so that a missing or
+  # old DLL means no cache instead of a module that fails to load (host_io::sqlite_available). Every
+  # function aurora calls must be in host_io.cpp's kSqliteFunctions, which that check probes.
+  # Elsewhere: vcpkg's SQLite (Linux is its own track, D-2; open there).
+  if(WIN32)
+    target_include_directories(mpt_gx_renderer_dawn BEFORE PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/winsqlite_shim")
+    target_link_libraries(mpt_gx_renderer_dawn PRIVATE winsqlite3 delayimp)
+    target_link_options(mpt_gx_renderer_dawn INTERFACE "/DELAYLOAD:winsqlite3.dll")
+    file(READ "${CMAKE_CURRENT_SOURCE_DIR}/src/host_io.cpp" _host_io)
+    string(REGEX MATCHALL "\"sqlite3_[a-z0-9_]+\"" _probed "${_host_io}")
+    string(REPLACE "\"" "" _probed "${_probed}")
+    set(_unprobed)
+    foreach(_f IN LISTS MPT_GX_RENDERER_SOURCES)
+      if(_f MATCHES "/lib/(gfx/pipeline_cache|webgpu/gpu_cache)\\.cpp$")
+        file(READ "${_f}" _text)
+        string(REGEX MATCHALL "sqlite3_[a-z0-9_]+\\(" _calls "${_text}")
+        foreach(_c IN LISTS _calls)
+          string(REPLACE "(" "" _c "${_c}")
+          if(NOT _c IN_LIST _probed)
+            list(APPEND _unprobed "${_c}")
+          endif()
+        endforeach()
+      endif()
+    endforeach()
+    file(READ "${MPT_GX_AURORA}/lib/sqlite_utils.hpp" _text)
+    string(REGEX MATCHALL "sqlite3_[a-z0-9_]+\\(" _calls "${_text}")
+    foreach(_c IN LISTS _calls)
+      string(REPLACE "(" "" _c "${_c}")
+      if(NOT _c IN_LIST _probed)
+        list(APPEND _unprobed "${_c}")
+      endif()
+    endforeach()
+    if(_unprobed)
+      list(REMOVE_DUPLICATES _unprobed)
+      message(FATAL_ERROR "runtimes/gc_wii/gx: aurora calls SQLite functions host_io.cpp does not probe: ${_unprobed}")
+    endif()
+  else()
+    find_package(unofficial-sqlite3 CONFIG REQUIRED)
+    target_link_libraries(mpt_gx_renderer_dawn PRIVATE unofficial::sqlite3::sqlite3)
+  endif()
   target_compile_options(mpt_gx_renderer_dawn PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:${MPT_GX_WARN_FLAGS}>")
   add_library(mpt::gx ALIAS mpt_gx_renderer_dawn)
 else()

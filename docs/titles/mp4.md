@@ -2102,3 +2102,108 @@ OSAlloc's peak (`memory_use`) is reached at boot and stays flat: the heaps are c
   - `gc_sdk_unit`, round 4: `Sdk::checkState` reports the frame of a state from an earlier frame and writes nothing, and four damaged states are refused with every live byte unchanged (`test_state.cpp`); the home area above a suspended frame painted (Win64), an exited thread's slot painted whole, a never-resumed thread and a never-entered coroutine counted fresh and painted but for their frame, and the trampoline recognised as a context's first frame (`test_save_scrub.cpp`);
   - `mp4_module_loader` (`test_state_header.cpp`): every header refusal and its order, the guard constant, and a stub DLL with the fixed cookie read back through its load config next to a stub with the CRT's random cookie;
   - `mp4_module_loader`, round 4 (`test_state_load.cpp`): the host's load path on a fake module table. qa's two B1 cases with a body from an earlier frame, the header against `SaveState`'s frame and format, header refusals, a module without `check_state` or whose check refuses: none calls `load_state`, and the fake game's live bytes, frame and load count are unchanged. A load that lands on the wrong frame after the checks is a fault, not a refusal. `check_module_cookie` refuses a missing, wrong or CRT-default cookie (the check `boot()` makes).
+
+## 32. Reproducible module builds (P2-13, ADR 0009 P2-21 amendment items 7 and 8; 2026-12-24, `p2-repro`)
+
+The goal: with the same dump, sources and toolchain, a different repository path, source cache, build folder, user name and temp folder must give the same `build_id` **and** byte-identical module files. A save state holds return addresses and function pointers of the module, so an equal `build_id` must mean an equal module.
+
+**What differed before** (two null-backend builds of `3e4e59b`; B had a repository path with spaces, another source cache, build folder, `TEMP`, `USERNAME`, and copies of the vcpkg and Dawn prefixes; both had build ID `mp4-e82e40d5b161168e`):
+
+1. The PE time stamp.
+2. Absolute `__FILE__` strings from three of our C sources (`port.c`, `libco.c`, `musyx_memory.c`). Their lengths differ, so `.rdata` shifts, and with it about 23,000 RIP displacements in `.text`, pointers in `.data` and the load-config directory.
+3. The COFF symbol table. 465 names differ: MS-ABI anonymous-namespace names (`?A0x<hash>`) of our C++ and of aurora's patched copies. clang-cl hashes the main file's name exactly as given on the command line. `-ffile-prefix-map` does not change that hash. The state hash names globals by symbol (`module_symbols.cpp`), so this was more than cosmetic.
+4. vcpkg's prebuilt abseil carried `C:\Users\<user>\AppData\Local\vcpkg\bt\...` paths.
+
+These made no difference: the debug directory (empty) and PDB references (none), import and export order, archive member order, parallel build order (the recipe's own build at full parallelism against `-j2` hours later differed only in items 1 and 3), and `TEMP` or `USERNAME` themselves.
+
+**Fixes:**
+
+- **Prefix maps and relative sources** (`runtimes/gc_wii/cmake/MptReproducible.cmake`, `mpt_repro_cc.cmake`). In a module build with clang-cl, every C and C++ compile runs through a CMake launcher.
+  - Every registered root is mapped to a fixed name with `-ffile-prefix-map`: the repository (`mpt`), the build folder (`build`), `partyboard`, `musyx`, `aurora`, `abseil`, `dawn`, `core_include` and each `CMAKE_PREFIX_PATH` entry (`prefix<n>`).
+  - The source is passed relative to the deepest root holding it, with `-working-directory` set to that root. Relative output paths are made absolute first.
+  - `SOURCE_DATE_EPOCH=0` fixes `__DATE__` and `__TIME__`.
+  - Afterwards the launcher rewrites the dependency file back to absolute paths, so Ninja tracks the same files.
+  - `/Brepro` is set for compile and link: objects get no time stamp, and the image's time stamp is a hash of its contents.
+  - A root given in another spelling than its long name (an 8.3 short name such as `C:/PROGRA~1`) is registered under both, so paths in either spelling map to the root's name.
+  - Every compile command carries a tag, a hash of `mpt_repro_cc.cmake` and of the root names (no path). Ninja does not know that the launcher feeds each compile, so a changed launcher or a renamed, added or dropped root now rebuilds every object.
+  - The launcher checks each compile's dependency file: a header below a vcpkg prefix must belong to a port whose content is in the id (below), or the compile fails.
+- **Nothing built by vcpkg is linked into the module** (item 8):
+  - abseil is built from `dawn.lock`'s `dawn_abseil_cpp` checkout, which `decomp.lock` now also names; test `mp4_abseil_pin`.
+  - fmt, xxHash and Tracy are used as headers only.
+  - The Dawn renderer links no SDL3, libpng or zlib (aurora patch 0020; `gx/src/host_io.cpp`, `png_io_stub.cpp`).
+  - On Windows, SQLite is the system's `winsqlite3.dll`, delay-loaded and probed first (see below).
+  - lld-link runs through `mp4/tools/check_module_link.cmake` with `/verbose`. Every file it read, as lld-link resolved it, must lie below the build folder or the Dawn prefix, or be a toolchain library hashed into the id with unchanged content. Anything else fails the link, whatever the command line's spelling (`/LIBPATH` plus a bare name, `/DEFAULTLIB:`, object directives, `.obj` or `.a`, `..`, 8.3 names, `vcpkg/installed`, `vcpkg/packages`). `/WHOLEARCHIVE:` is not covered yet (issue #191; no normal module build uses it). Test `mp4_module_link_check`.
+- **build_id inputs:**
+  - The tree group now includes `runtimes/gc_wii/cmake/` (the launcher and its setup). Each folder's own build files are globbed flat, and the folders the module reads as a whole recursively. `build_id_test` fails on any file under `runtimes/gc_wii` that is in no group and in no excused folder (tests, the recipe, the host side, host tools, licence text, READMEs), so a lost or new folder cannot slip by.
+  - The MSVC toolset and Windows SDK versions (item 7), read from clang-cl's include search list. Neither path enters the id, so the install root and its language do not matter.
+  - By content (item 7, reworded 2026-12-24): the toolset and SDK libraries the link resolves (`msvcrt`, `vcruntime`, `msvcprt`, `oldnames`, `delayimp`, `ucrt` and the import libraries on the link line), found as lld-link finds them (the first folder of `LIB`), and the toolset's `crtversion.h` and `yvals_core.h`. Going by the Visual Studio catalogs, the folder version 14.51.36231 has held CRT package 36244 or 36254, depending on the update. Hashing the 22 files costs about 0.2 s per configure, and the link check hashes the ones it read again.
+  - The installed vcpkg headers of SDL3, fmt, xxHash and Tracy (`MPT_MP4_VCPKG_HEADERS`), by relative path and content, through the recipe-arguments constant. Another port in the installed tree no longer changes the id.
+
+**The link inventory now** (lld-link `/MAP`):
+- Null backend: our own libraries and objects, abseil built here, and the MSVC toolset and Windows SDK libraries (msvcrt, vcruntime, msvcprt, ucrt, kernel32, advapi32, dbghelp).
+- Dawn backend: the same, plus Windows SDK import libraries, `webgpu_dawn`'s import library and `winsqlite3` as a delay import.
+
+**DLLs beside the module.** Their bytes may differ between PCs as long as none of their addresses can enter a state. **That does not hold yet for Dawn builds:** with synchronous pipelines, Dawn creates pipelines on the game thread's 256 KiB arena stack and runs past its bottom, so saved states hold Dawn and CRT return addresses and a host heap pointer below the stack slot (issue #188, "MP4 with graphics: Dawn pipeline creation overflows the game's 256 KiB stack"; null-backend states hold none). Until #188 is fixed:
+- `webgpu_dawn.dll`: renderer objects on the host heap, not in the state hash, but its frames reach the arena below the game stack (#188).
+- The CRT DLLs: rule 3's switch check covers callback frames such as `qsort`'s, and fresh-process resumes pass.
+- `winsqlite3.dll`: the pipeline and shader caches only, on the host side.
+- SDL3 is no longer in the module at all.
+
+**SQLite and the caches.**
+- `host_io::sqlite_available()` loads `winsqlite3.dll` from System32 only. It checks for every function aurora calls (25 of them; a configure check keeps the list complete), at version 3.37.0 or newer.
+- If that check fails, or a database fails, there is no cache, never a module that fails to load.
+- The SDK header is 3.51.1 and the DLL on the reference machine is 3.53.4.
+- Linux keeps vcpkg's SQLite (open for the Linux track, D-2).
+
+**Verification (Windows, reference machine):**
+
+- **A/B, byte for byte** (`mp4/tools/compare_module_dirs.cmake`; B as above, now also with its own copy of the abseil checkout):
+  - Null backend: same build ID, identical `mp4_game.dll` and manifest, no host path in the module.
+  - Dawn backend: same build ID, identical `mp4_game.dll`, manifest and `webgpu_dawn.dll`, no host path in the module.
+  - With no vcpkg library left in the module, this also covers a second user's own vcpkg.
+  - **Final module tree (`e6eeef5`):** null build ID `mp4-2fac362e86a71100`, 2 files byte-identical; Dawn `mp4-2c86de2697aeb381`, 3 files byte-identical; no host path in either module. Superseded by the fix round below.
+  - **After qa's review (fix round, `b9d0453`; A in a worktree inside the repository, B in a tree exported with `git archive` outside it, with its own copies of the source checkouts and the vcpkg and Dawn prefixes, another `TEMP` and `USERNAME`):** null build ID `mp4-fbbacd04bf5a01cc`, 2 files byte-identical; Dawn `mp4-49adc1a840d1d96e`, 3 files byte-identical; no host path in either module. A's manifest names the commit, B's names none; the comparison leaves those lines out. Later commits touch only docs, which are outside `build_id`.
+- **R1 on the final tree** (null host, recipe build `mp4-3c7b85205766285d`, its own `MPT_BUILD_CACHE`):
+  - Save run with refusals (`--state-save-at 60000,92550,120000,200000,230000 DIR --state-refusals`): 3,897 of 3,897 checkpoints, PASS. All 40 damaged loads were refused by the check named for them, with the game unchanged (all live bytes).
+  - Fresh-process resume from 60,000: load hash `27cf2fd18f74a62a`, 2,897 checkpoints, last hash `c8ab2d7b0b11e6f2`, PASS.
+  - No state hash moved, although the module's code changed (abseil from source, the renderer without SDL and libpng, prefix-mapped strings).
+- **R1 after the fix round** (null host at `b9d0453`, recipe build `mp4-652db7dfa0bcd920`, a fresh `MPT_BUILD_CACHE`): 233,820 of 233,820 frames, 3,897 of 3,897 checkpoints, last hash `c8ab2d7b0b11e6f2`, PASS. The recipe's link passed the new link check.
+- **GX tests**, standalone gc_wii Dawn build, this branch against `3e4e59b`:
+  - Every `gx_` test passes on both, including `gx_scenes_dawn`, `gx_null_vs_dawn`, `gx_dawn_repeatable` and `gx_dawn_probes`. The results files (GX state, command stream and image hashes) are identical between the two builds.
+  - Scene runner with `--keep-cache`, three runs each: cold 1.26 to 1.30 s, warm 0.345 to 0.352 s, 18 pipelines, the same on both builds.
+  - A cache written by the old build is read by the new one: warm time, same results.
+- **The real game, Dawn host from this branch** (D3D12, `internal_scale` 1, its own `MPT_BUILD_CACHE`, never the user's gx-cache):
+  - Setup: `mpt_dump_lane --boot mp4 --verify-replay R1 --frames 14600 --frame-log`, covering boot, menus, turn 1, the first minigame (`m408Dll`, frames 11,181 to 14,062) and its results. First run with an empty cache, then again on the cache that run left. Two pairs, each starting empty. Both caches (`pipeline_cache.db`, `dawn_cache.db`) were created and opened through `winsqlite3`.
+
+    | Run | All steps: mean, p99, > 16.68 ms | Steady steps (14,471): mean, p99, p99.9, > 16.68 ms, max | Steps > 50 ms (time in them) |
+    |---|---|---|---|
+    | Cold 1 | 3.79, 5.30 ms, 43 | 3.49, 4.89, 130.8 ms, 30, 1,452 ms | 35 (11.2 s) |
+    | Warm 1 | 3.04, 4.94 ms, 12 | 2.99, 4.66, 7.92 ms, 3, 94.8 ms | 6 (0.54 s) |
+    | Cold 2 | 3.82, 5.30 ms, 43 | 3.51, 4.92, 134.5 ms, 30, 1,436 ms | 34 (11.5 s) |
+    | Warm 2 | 3.07, 5.11 ms, 12 | 3.02, 4.79, 8.13 ms, 3, 92.7 ms | 6 (0.54 s) |
+
+  - The slowest steps cold are first pipeline compiles: frame 4,309 on the board (1.69 s), 725 in the boot (1.61 to 1.75 s), and 1,702 in the mode select (1.44 s). Warm, the slowest are 117 ms (frame 4,309, board load), 114 ms (frame 14,507, board reload after the results) and 90 ms (`mentDll` load). These are I/O frames, as in §23 and issue #114.
+  - For comparison, today's recorded figures (no valid Dawn build of `main` was left to rerun): the E7 run, full party, warm (§23): steady mean 4.45 ms, p99 9.13 ms. #114's cold-against-warm measurement: 44 against 14 steps over 50 ms over frames 2,000 to 60,000. Warm is not worse.
+  - The same host played the whole of R1 with checks: 233,820 of 233,820 frames, 3,897 of 3,897 checkpoints, last hash `c8ab2d7b0b11e6f2`, PASS. Captures every 1,000 frames to 14,000 (board, minigame and results) render normally (not committed).
+
+**What a developer does differently:**
+
+- **Debugging and crash addresses.** File names in the module are mapped:
+  - `mpt/...` is the repository, `build/...` the module build folder (patched copies of Party Board, MusyX and aurora), `partyboard/`, `musyx/`, `aurora/` and `abseil/` the checkouts in the source cache, and `prefix0/` the vcpkg prefix.
+  - Source paths in compiler diagnostics stay absolute or relative to the build root.
+  - A crash address still maps back as before: the module loads at its fixed base (ADR 0008 section 11), so `address − base` is the RVA. Then `llvm-symbolizer --obj mp4_game.dll <address>`, or the crash report's own symbolisation, uses the COFF symbol table (`/DEBUG:SYMTAB`).
+  - In a debugger, map `mpt` to the checkout (Visual Studio: source file search path).
+- **No extra configure step.** The launcher is set up by the gc_wii CMake when `MPT_BUILD_MP4_GAME_MODULE` is on with clang-cl. It needs Ninja, as the recipe uses. A path containing `;` or `=` is refused at configure.
+- **A new vcpkg include** in module code (another port's header) fails the compile until the port is added to `MPT_MP4_VCPKG_HEADERS` in `mp4/build_id.cmake`. A new SDK or toolset library on the link line fails the link until it is added to `MPT_MP4_TOOLCHAIN_LIBS` there. The link's full `/verbose` output is in `mp4/mp4_game_link.log` in the module build folder.
+- **Players need the same Visual Studio update** and Windows SDK (`docs/BUILDING.md`), or the join is refused.
+- **The module rebuilds once,** because `build_id` changed: new tree files, two toolchain lines, the vcpkg header hash and the abseil source. Cached builds and replays named after the old ID are re-recorded.
+
+**Left for P2-21 (the exact pin) and P2-22 (the lane test):**
+
+- P2-21 has to pin, or record in `build_id`:
+  - `lld-link` (it comes with clang 22.1.3);
+  - the MSVC toolset and Windows SDK headers other than `crtversion.h` and `yvals_core.h` (their versions are in the id; their libraries are hashed by content);
+  - the Dawn prefix (`dawn.lock`, already in the id).
+- Not simulated here: Visual Studio installed at another path. No toolset or SDK path appears in the module today (the comparison script scans for any).
+- P2-22: run `cmake -DA=<module folder> -DB=<module folder> -P runtimes/gc_wii/mp4/tools/compare_module_dirs.cmake` on two recipe builds made under different paths and users. It compares every file byte for byte and fails on a host path in the module.
+- Linux (D-2): no `?A0x` hash there, but `__FILE__` and ELF `STT_FILE` symbols still hold paths, and the launcher is Windows-only so far.

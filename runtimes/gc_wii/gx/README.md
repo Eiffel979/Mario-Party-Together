@@ -16,7 +16,7 @@ aurora's GX front end, MTX and WebGPU renderer at a pinned commit, built without
 
 - **`mpt_gx_frontend`** is game code. It holds the GX API, FIFO, command processor and MTX, plus the SDK entry points aurora lacks. It is built under ADR 0008's flags, and its math is redirected to the SDK's `mpt_*` functions (`include/mpt_gx/math_redirect.h`).
 - **`mpt_gx_renderer_null`** is the null renderer. It always builds, needs no GPU, and links no Dawn library.
-- **`mpt_gx_renderer_dawn`** is aurora's renderer on Dawn plus the host shim, with `cpu_rgba8` readback. It only builds with `MPT_GX_BACKEND=dawn`.
+- **`mpt_gx_renderer_dawn`** is aurora's renderer on Dawn plus the host shim, with `cpu_rgba8` readback. It only builds with `MPT_GX_BACKEND=dawn`. It links no SDL3, libpng or zlib. On Windows its SQLite caches use the system's `winsqlite3.dll`, delay-loaded, so if that DLL is missing there is simply no cache. In a module build, abseil comes from `dawn.lock`'s pinned source (ADR 0009, P2-21 amendment item 8).
 - **`mpt::gx`** is whichever of the two renderers `MPT_GX_BACKEND` selects (`null` by default).
 
 ## Building it (developer machine)

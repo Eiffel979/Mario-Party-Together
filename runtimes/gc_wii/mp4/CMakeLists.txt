@@ -23,6 +23,7 @@ endforeach()
 if(NOT MPT_MP4_PARTYBOARD_DIR)
   set(MPT_MP4_PARTYBOARD_DIR "${MPT_SOURCE_CACHE}/partyboard/${_mp4_commit_partyboard}")
 endif()
+mpt_repro_root(partyboard "${MPT_MP4_PARTYBOARD_DIR}")
 
 function(_mpt_mp4_unavailable)
   string(JOIN "" why ${ARGV})
@@ -285,6 +286,8 @@ if(MPT_MP4_SANITIZE)
   endif()
 endif()
 include("${CMAKE_CURRENT_SOURCE_DIR}/build_id.cmake")
+# Every compile may read only the vcpkg headers whose content the build ID holds (mpt_repro_cc.cmake).
+mpt_repro_prefix_headers(${MPT_MP4_VCPKG_HEADERS})
 if(CMAKE_C_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
   set(_mp4_msvc_frontend TRUE)
 else()
@@ -293,7 +296,8 @@ endif()
 mpt_mp4_build_id(ID _mp4_id MANIFEST _mp4_manifest INPUTS _mp4_id_inputs
   GC_WII_DIR "${CMAKE_CURRENT_SOURCE_DIR}/.." CORE_INCLUDE_DIR "${MPT_CORE_INCLUDE_DIR}"
   COMPILER "${CMAKE_C_COMPILER}" BUILD_TYPE "${CMAKE_BUILD_TYPE}" GX_BACKEND "${MPT_GX_BACKEND}"
-  MSVC_FRONTEND ${_mp4_msvc_frontend} RECIPE_ARGS_HASH "${MPT_MP4_RECIPE_ARGS_HASH}" SOURCE_STATES ${MPT_MP4_SOURCE_STATES})
+  MSVC_FRONTEND ${_mp4_msvc_frontend} RECIPE_ARGS_HASH "${MPT_MP4_RECIPE_ARGS_HASH}" SOURCE_STATES ${MPT_MP4_SOURCE_STATES}
+  TOOLCHAIN_RECORD _mp4_toolchain_record)
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${_mp4_id_inputs})
 set(MPT_MP4_BUILD_ID "${_mp4_id}" CACHE INTERNAL "MP4 game module build fingerprint")
 mpt_mp4_tree_state("${CMAKE_CURRENT_SOURCE_DIR}/.." "${MPT_CORE_INCLUDE_DIR}" _mp4_tree_state)
@@ -316,6 +320,34 @@ endforeach()
 # kernel for that address, and the host runtime checks where it landed.
 mpt_mp4_fixed_base_link(mp4_game)  # layout.cmake
 mpt_mp4_link_symtab(mp4_game)      # tools/MptMp4ModuleSymbols.cmake
+# Every file the module's link reads is built here, is Dawn, or is a toolchain library the build ID
+# holds by content (ADR 0009, P2-21 amendment items 7 and 8): lld-link runs through
+# tools/check_module_link.cmake, which checks its /verbose list of inputs. No vcpkg library, no other CRT.
+if(CMAKE_C_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+  set(_mp4_link_allow "${CMAKE_BINARY_DIR}")
+  if(MPT_GX_BACKEND STREQUAL "dawn" AND MPT_DAWN_PREFIX)
+    list(APPEND _mp4_link_allow "${MPT_DAWN_PREFIX}")
+  endif()
+  if(MPT_MP4_SANITIZE)
+    # The sanitizer runtimes come with the compiler, whose version is in the build ID.
+    get_filename_component(_mp4_llvm_root "${CMAKE_C_COMPILER}" DIRECTORY)
+    get_filename_component(_mp4_llvm_root "${_mp4_llvm_root}" DIRECTORY)
+    list(APPEND _mp4_link_allow "${_mp4_llvm_root}")
+  endif()
+  set(_mp4_link_record "")
+  foreach(_a IN LISTS _mp4_link_allow)
+    string(APPEND _mp4_link_record "allow ${_a}\n")
+  endforeach()
+  foreach(_r IN LISTS _mp4_toolchain_record)
+    string(APPEND _mp4_link_record "lib ${_r}\n")
+  endforeach()
+  file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/mp4_link_inputs.txt" CONTENT "${_mp4_link_record}" @ONLY)
+  set(_mp4_link_launcher "${CMAKE_COMMAND}" "-DRECORD=${CMAKE_CURRENT_BINARY_DIR}/mp4_link_inputs.txt"
+      "-DLOG=${CMAKE_CURRENT_BINARY_DIR}/mp4_game_link.log"
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/tools/check_module_link.cmake" --)
+  set_target_properties(mp4_game PROPERTIES C_LINKER_LAUNCHER "${_mp4_link_launcher}"
+                                            CXX_LINKER_LAUNCHER "${_mp4_link_launcher}")
+endif()
 # The state hash names the module's globals and functions by symbol (src/module_symbols.cpp, ADR 0008
 # amendment after P1-16), so the image keeps a symbol table: /DEBUG:SYMTAB writes lld-link's COFF table
 # (next to the PDB, outside every mapped section, so the layout does not change); ELF keeps .symtab

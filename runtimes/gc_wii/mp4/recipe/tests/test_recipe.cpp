@@ -135,7 +135,7 @@ TEST_CASE("the recipe pins the lock's sources and extracts the disc") {
   REQUIRE_MESSAGE(recipe != nullptr, error);
   CHECK(recipe->id() == "mp4");
   CHECK(recipe->extracts_disc());
-  for (const char* name : {"partyboard", "musyx", "aurora"}) CHECK(recipe->sources().find(name) != nullptr);
+  for (const char* name : {"partyboard", "musyx", "aurora", "dawn_abseil_cpp"}) CHECK(recipe->sources().find(name) != nullptr);
   FakeRunner runner;
   ToolchainInfo info;
   CHECK(recipe->check_toolchain(runner, info).ok());
@@ -153,7 +153,7 @@ BuildContext context_for(const fs::path& out, FakeRunner& runner, bool pinned) {
   ctx.report = [](double, std::string_view) {};
   ctx.cancelled = [] { return false; };
   ctx.unpinned = !pinned;
-  for (const char* name : {"partyboard", "musyx", "aurora"}) {
+  for (const char* name : {"partyboard", "musyx", "aurora", "dawn_abseil_cpp"}) {
     ResolvedSource s;
     s.name = name;
     s.dir = fs::path("sources") / name;
@@ -176,9 +176,10 @@ TEST_CASE("the steps configure, compile and install the module") {
   const auto& configure = runner.calls[0];
   CHECK(has(configure, "-DMPT_BUILD_MP4_GAME_MODULE=ON"));
   CHECK(has(configure, "-DMPT_MP4_PARTYBOARD_DIR=" + (fs::path("sources") / "partyboard").string()));
+  CHECK(has(configure, "-DMPT_ABSEIL_DIR=" + (fs::path("sources") / "dawn_abseil_cpp").string()));
   CHECK(has(configure, "-DMPT_GX_BACKEND=null"));
   CHECK(has(configure, "-DCMAKE_BUILD_TYPE=Release"));
-  CHECK(has(configure, "-DMPT_MP4_SOURCE_STATES=partyboard=pinned;musyx=pinned;aurora=pinned"));
+  CHECK(has(configure, "-DMPT_MP4_SOURCE_STATES=partyboard=pinned;musyx=pinned;aurora=pinned;dawn_abseil_cpp=pinned"));
   CHECK(has(runner.calls[1], "mp4_game"));
   CHECK(fs::exists(out / "module" / mpt::mp4::kModuleFileName));
   CHECK(fs::exists(out / "module" / "mp4_game_build_id.txt"));
@@ -209,7 +210,7 @@ TEST_CASE("an unpinned build reports its sources and keeps its own build ID") {
   runner.module_id = "mp4-unpinned";
   BuildContext ctx = context_for(fs::path(MPT_RECIPE_TEST_TMP) / "unpinned", runner, false);
   for (auto& step : recipe->steps()) REQUIRE_MESSAGE(step->run(ctx).ok(), step->name());
-  CHECK(has(runner.calls[0], "-DMPT_MP4_SOURCE_STATES=partyboard=pinned;musyx=unpinned:tree:abc;aurora=pinned"));
+  CHECK(has(runner.calls[0], "-DMPT_MP4_SOURCE_STATES=partyboard=pinned;musyx=unpinned:tree:abc;aurora=pinned;dawn_abseil_cpp=pinned"));
 }
 
 TEST_CASE("other revisions are refused") {
