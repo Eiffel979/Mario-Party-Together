@@ -13,6 +13,7 @@
 #include <map>
 #include <optional>
 #include <set>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -88,6 +89,7 @@ enum class EndReason : std::uint8_t {
   halted,       // the title halted or faulted (the host's, when a peer gets End{halted})
   left,         // peer: it left with Leave
   resim_failed,  // peer: re-simulation missed one of the host's checkpoints (ADR 0014 rule 9)
+  refused,       // rejoiner: the host's door refused its Hello (PeerDriver::refusal() says why)
 };
 
 // ADR 0014 on the host: how each peer joined (rule 6; a peer not listed is public), what a state
@@ -103,12 +105,24 @@ struct HostRecovery {
 
 // ADR 0014 on a peer: how it joined this time, and whether it is a returning peer that waits for
 // the host's state (private) or input log and trail (public).
+// How the host's door refuses a returning player's Hello (lobby::rejoinRefusal() gives the lobby's
+// Refuse): the message type, and a decoder that returns the reason byte, or nullopt if the body
+// is not a valid refusal.
+struct RejoinRefusal {
+  std::uint16_t type = 0;
+  std::function<std::optional<std::uint8_t>(std::span<const std::byte>)> decode;
+};
+
 struct PeerRecovery {
   StateIdentity identity;
   ICompressor* compressor = nullptr;
   JoinKind self = JoinKind::public_room;
   bool rejoining = false;
   std::size_t resim_frames_per_tick = 600;  // rule 9: unpaced, but a tick still ends
+  // A rejoiner that gets this refusal before RejoinAccepted ends as `refused`, so the app can tell
+  // "try again" (in_session) from a fault. Without it a refusal is malformed, as any message out
+  // of place.
+  RejoinRefusal refusal;
 };
 
 struct DriverStats {
@@ -126,6 +140,8 @@ class HostDriver {
              IStepper& stepper, PadSource local_pads);
 
   void tick(std::uint64_t now_us);
+  // An event the lobby polled after Go, before this driver existed (lobby::HostLobby::takeLeftover).
+  void deliver(const EndpointEvent& e) { handle(e); }
   // §3.4: announce a new delay. False if it is outside 2-15 or the session is not running.
   bool changeInputDelay(std::uint8_t new_delay);
   // §3.5/§3.6: end the session for everyone (End{frame = nextFrame()}). ended(desync) after a
@@ -147,9 +163,9 @@ class HostDriver {
   // frame is within the transfer frame cap.
   //
   // It trusts its caller: nothing here checks that the connection belongs to the player who held
-  // `peer`'s seats. Identifying a returning player is the app's (#168).
-  // The app must start the rejoiner's PeerDriver with core().schedule().current() as its input
-  // delay, the delay in force now, not the one the session started with.
+  // `peer`'s seats (lobby::SessionGate does, with the RejoinKey: ADR 0015 P2-34 item 17).
+  // On true it has sent RejoinAccepted on `connection`, ahead of every transfer: the delay in
+  // force at the pause frame and any change still pending. On false it sent nothing.
   bool rejoin(PeerId peer, ConnectionId connection, JoinKind kind);
   std::uint32_t recoveries() const { return recoveries_; }
   // The frame of the last Resume.
@@ -162,6 +178,11 @@ class HostDriver {
   static constexpr std::size_t kMaxIncoming = 8;
   std::vector<EvConnected> takeIncoming() { return std::exchange(incoming_, {}); }
   std::size_t incomingCount() const { return incoming_.size(); }
+  // Every event for a connection that is not a session peer's (new connections, their messages
+  // and closes) goes to `sink` instead, as it arrives; takeIncoming() then stays empty. The sink
+  // must not call into this driver: it runs inside tick() (lobby::SessionGate queues them).
+  using UnclaimedSink = std::function<void(const EndpointEvent&)>;
+  void setUnclaimedSink(UnclaimedSink sink) { unclaimed_ = std::move(sink); }
 
   SessionState state() const { return state_; }
   PauseCause pauseCause() const { return pause_cause_; }
@@ -231,6 +252,7 @@ class HostDriver {
   std::map<PeerId, Sync> syncing_;  // peers that have not sent Synced yet
   std::set<PeerId> synced_;          // peers that loaded or re-simulated during this pause
   std::vector<EvConnected> incoming_;
+  UnclaimedSink unclaimed_;
   std::optional<std::uint64_t> last_resume_;
 };
 
@@ -251,13 +273,21 @@ class PeerDriver {
              IStepper& stepper, PadSource local_pads);
 
   void tick(std::uint64_t now_us);
+  // An event the lobby polled after Go, before this driver existed (lobby::PeerLobby::takeLeftover).
+  void deliver(const EndpointEvent& e) { handle(e); }
   // §3.6: leave cleanly. Sends Leave and goes to ended(left); later ticks close the connection
   // once Leave is acknowledged (or the host closes it first).
   void leave();
-  // ADR 0014. With `rejoining`, the driver starts paused and waits for the host's transfers.
+  // ADR 0014. With `rejoining`, the driver starts paused and waits for RejoinAccepted, then the
+  // host's transfers. RejoinAccepted's schedule replaces the input delay the driver was built
+  // with, so a rejoiner may be built with any valid delay (the session's first, say).
   void enableRecovery(const PeerRecovery& recovery);
   // The frame this peer loaded or re-simulated to and now waits to resume from.
   std::optional<std::uint64_t> awaitingResume() const { return awaiting_resume_; }
+  // A rejoiner: the host's RejoinAccepted arrived (the claim was taken).
+  bool rejoinAccepted() const { return rejoin_accepted_; }
+  // Ended as `refused`: the reason byte the host's door gave.
+  std::optional<std::uint8_t> refusal() const { return refusal_; }
 
   SessionState state() const { return state_; }
   PauseCause pauseCause() const { return pause_cause_; }
@@ -324,6 +354,8 @@ class PeerDriver {
   std::optional<std::map<std::uint64_t, TrailEntry>> resim_trail_;
   std::uint64_t resim_frame_ = 0;  // the frame both objects are for
   std::optional<std::uint64_t> awaiting_resume_;
+  bool rejoin_accepted_ = false;
+  std::optional<std::uint8_t> refusal_;
 };
 
 }  // namespace mpt::net::lockstep

@@ -3,6 +3,7 @@
 #include <algorithm>
 
 #include "mpt/net/crypto/noise.h"
+#include "mpt/net/lockstep/core.h"
 #include "mpt/net/lockstep/messages.h"
 #include "mpt/net/wire/byte_io.h"
 
@@ -13,8 +14,8 @@ namespace {
 using wire::ByteReader;
 using wire::ByteWriter;
 
-bool kindValid(std::uint8_t k) { return k >= 1 && k <= 3; }
-bool purposeValid(std::uint8_t p) { return p == 1 || p == 2; }
+bool kindValid(std::uint8_t k) { return k >= 1 && k <= 4; }
+bool purposeValid(std::uint8_t p) { return p >= 1 && p <= 3; }
 
 }  // namespace
 
@@ -80,6 +81,29 @@ std::optional<TransferChunk> decodeTransferChunk(std::span<const std::byte> body
   c.bytes = r.rest();
   if (!r.ok() || c.transfer_id == 0) return std::nullopt;
   return c;
+}
+
+std::vector<std::byte> encodeRejoinAccepted(const RejoinAccepted& a) {
+  std::vector<std::byte> out;
+  ByteWriter w(out, 10);
+  w.u8(a.input_delay);
+  w.u8(a.new_delay);
+  w.u64(a.effective_frame);
+  return out;
+}
+
+std::optional<RejoinAccepted> decodeRejoinAccepted(std::span<const std::byte> body) {
+  if (body.size() != 10) return std::nullopt;
+  ByteReader r(body);
+  RejoinAccepted a;
+  a.input_delay = r.u8();
+  a.new_delay = r.u8();
+  a.effective_frame = r.u64();
+  if (!validInputDelay(a.input_delay)) return std::nullopt;
+  if (a.new_delay == 0 ? a.effective_frame != 0 : (!validInputDelay(a.new_delay) || a.effective_frame == 0)) {
+    return std::nullopt;
+  }
+  return a;
 }
 
 std::vector<std::byte> encodeResume(std::uint64_t frame) {
@@ -198,6 +222,8 @@ OutgoingTransfer withId(const OutgoingTransfer& t, std::uint32_t id) {
 
 TransferCheck checkTransfer(const TransferBegin& h, const StateIdentity& identity, JoinKind self,
                             std::uint64_t min_frame, std::uint64_t max_frame) {
+  // The lobby's objects never cross in a session.
+  if (h.kind == TransferKind::save_media || h.purpose == TransferPurpose::lobby_start) return TransferCheck::wrong_kind;
   if (h.build_id != identity.build_id || h.platform != identity.platform) return TransferCheck::wrong_build;
   // Before anything sized by the frame (the trail's checkpoint count would overflow near 2^64).
   if (h.frame > kMaxTransferFrame) return TransferCheck::wrong_frame;
@@ -224,6 +250,8 @@ TransferCheck checkTransfer(const TransferBegin& h, const StateIdentity& identit
       raw_cap = kTrailRawCap;
       compressed_cap = kTrailCompressedCap;
       break;
+    case TransferKind::save_media:
+      return TransferCheck::wrong_kind;  // refused above; here for the switch
   }
   if (h.frame < min_frame || h.frame > max_frame) return TransferCheck::wrong_frame;
   if (h.raw_size > raw_cap || h.compressed_size > compressed_cap) return TransferCheck::too_large;

@@ -218,6 +218,16 @@ std::optional<SetInputDelay> HostCore::changeDelay(std::uint8_t new_delay) {
 PeerCore::PeerCore(const SeatTable& seats, PeerId self, std::uint8_t input_delay)
     : seats_(seats), mask_(seatMaskOf(seats, self)), schedule_(input_delay) {}
 
+bool PeerCore::adoptSchedule(std::uint8_t delay, std::optional<SetInputDelay> pending) {
+  if (!validInputDelay(delay)) return false;
+  DelaySchedule s(delay);
+  if (pending && (!validInputDelay(pending->new_delay) || !s.change(pending->new_delay, pending->effective_frame))) {
+    return false;
+  }
+  schedule_ = s;
+  return true;
+}
+
 void PeerCore::jumpTo(std::uint64_t frame) {
   if (frame < next_) return;
   next_ = frame;

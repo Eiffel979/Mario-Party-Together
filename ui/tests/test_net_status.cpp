@@ -11,6 +11,8 @@
 #include <vector>
 
 #include "mpt/net/crypto/noise.h"
+#include "mpt/net/lobby/messages.h"
+#include "mpt/net/lobby/session_gate.h"
 #include "mpt/net/lockstep/session.h"
 #include "mpt/net/sim/network_sim.h"
 #include "mpt/ui/model/net_overlay.h"
@@ -173,4 +175,28 @@ TEST_CASE("net status: a player who comes back is catching up until its first go
                   [](std::uint64_t) { return Pads{}; });
   back.enableRecovery(recovery);
   CHECK(ui::read_status(back, room.pcs[1]->endpoint, room.to_host[1], room.seats, room.setup, room.net.now()).rejoining);
+}
+
+TEST_CASE("net status: the host's reason for not taking a player back") {
+  Room room;
+  room.setup.rejoining = true;
+  PeerRecovery recovery;
+  recovery.rejoining = true;
+  recovery.refusal = lobby::rejoinRefusal();
+  PeerDriver back(room.pcs[1]->endpoint, room.to_host[1], room.seats, PeerId{2}, 12, room.pcs[1]->stepper,
+                  [](std::uint64_t) { return Pads{}; });
+  back.enableRecovery(recovery);
+  const auto status = [&] {
+    return ui::read_status(back, room.pcs[1]->endpoint, room.to_host[1], room.seats, room.setup, room.net.now());
+  };
+  CHECK_FALSE(status().refusal);
+  REQUIRE(room.host.endpoint.sendReliable(room.conns.at(PeerId{2}), recovery.refusal.type,
+                                          lobby::encodeRefuse({lobby::RefuseReason::banned, {}}), true));
+  for (int t = 0; t < 60; ++t) {
+    room.net.advanceBy(kTickUs);
+    room.host.endpoint.poll(room.net.now());
+    back.tick(room.net.now());
+  }
+  CHECK(status().end == EndReason::refused);
+  CHECK(status().refusal == static_cast<std::uint8_t>(lobby::RefuseReason::banned));
 }

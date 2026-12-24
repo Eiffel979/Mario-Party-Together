@@ -55,6 +55,7 @@ NetStatus read_status(const ls::PeerDriver& driver, net::Endpoint& endpoint, net
   s.rejoining = setup.rejoining && driver.stats().ticks == 0;
   s.synced = driver.awaitingResume().has_value();
   s.lost_seats = driver.lostSeats();
+  s.refusal = driver.refusal();
   if (endpoint.connection(host)) s.links.push_back(read_link(endpoint, host, ls::seatMaskOf(seats, ls::kHostPeer), now_us));
   return s;
 }

@@ -47,6 +47,7 @@ struct NetStatus {
   bool rejoining = false;   // peer: it came back and is catching up
   std::size_t syncing = 0;  // host: PCs that are being brought up to date
   bool synced = false;      // peer: up to date, waiting for the others
+  std::optional<std::uint8_t> refusal{};  // peer, ended as `refused`: the host's lobby::RefuseReason
 };
 
 enum class NetAction { back_to_game, leave, end_for_everyone, confirm, cancel, to_library };
@@ -102,6 +103,7 @@ class NetOverlay {
   void build_out_of_step(NetView& v) const;
   void build_coming_back(NetView& v) const;
   void build_ended(NetView& v) const;
+  void build_refused(NetView& v) const;
   void add_sync_progress(NetView& v) const;
   std::vector<std::string> facts() const;
   std::string waiting_note() const;

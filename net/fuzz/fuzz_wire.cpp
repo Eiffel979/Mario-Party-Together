@@ -19,13 +19,18 @@
 #include <functional>
 #include <optional>
 #include <utility>
+#include <string>
+#include <string_view>
 #include <variant>
 #include <source_location>
 #include <span>
 #include <vector>
 
+#include "mpt/core/ruleset.h"
 #include "mpt/net/endpoint.h"
 #include "mpt/net/handshake.h"
+#include "mpt/net/lobby/lobby.h"
+#include "mpt/net/lobby/messages.h"
 #include "mpt/net/lockstep/core.h"
 #include "mpt/net/lockstep/messages.h"
 #include "mpt/net/lockstep/transfer.h"
@@ -505,6 +510,78 @@ void fuzzEstablished(std::span<const std::byte> in) {
   require(host.connectionCount() == 1 || host.connectionCount() == 2);
 }
 
+template <typename T, typename Decode, typename Encode>
+std::optional<T> roundTrip(std::span<const std::byte> in, Decode decode, Encode encode) {
+  auto v = decode(in);
+  if (v) {
+    const auto again = encode(*v);
+    require(again.size() == in.size() && std::equal(again.begin(), again.end(), in.begin()));
+  }
+  return v;
+}
+
+// The lobby messages (P2-34): each decoder takes only what its encoder writes, and the checks run
+// on whatever it takes, with bounded work.
+void fuzzLobby(std::span<const std::byte> in) {
+  namespace lb = mpt::net::lobby;
+  if (const auto h = roundTrip<lb::Hello>(in, lb::decodeHello, lb::encodeHello)) {
+    require(h->app_version.size() <= lb::kMaxAppVersion && h->platform.size() <= lb::kMaxPlatform);
+    lb::HostIdentity host;
+    host.app_version = "1.0.0";
+    host.platform = "windows-x64";
+    host.core_contract_version = 1;
+    lb::RoomRules room;
+    room.password = std::string("secret");
+    if (const auto r = lb::checkHello(*h, host, room)) {
+      const auto body = lb::encodeRefuse(*r);
+      require(!body.empty() && lb::decodeRefuse(body).has_value());
+      if (r->reason == lb::RefuseReason::password) require(r->host_value.empty());  // never echoed
+    }
+  }
+  (void)roundTrip<lb::Refuse>(in, lb::decodeRefuse, lb::encodeRefuse);
+  (void)roundTrip<lb::PeerId>(in, lb::decodeWelcome, lb::encodeWelcome);
+  if (const auto s = roundTrip<lb::LobbyState>(in, lb::decodeLobbyState, lb::encodeLobbyState)) {
+    require(s->seats.size() <= lb::kMaxSeatsOnWire && s->peers.size() <= lb::kMaxSeatsOnWire);
+  }
+  if (const auto s = roundTrip<lb::StartSession>(in, lb::decodeStartSession, lb::encodeStartSession)) {
+    require(s->seats.size() <= lb::kMaxSeatsOnWire);
+    for (const auto joined : {lb::JoinKind::public_room, lb::JoinKind::private_room}) {
+      lb::PeerLimits limits;
+      limits.joined = joined;
+      const auto bad = lb::checkStartSession(*s, limits, s->ruleset_hash, 1);
+      if (!bad) {
+        require(lb::validSeats(s->seats) && s->seats.size() <= mpt::kMaxPlayers);
+        require(s->input_delay >= 2 && s->input_delay <= 15);
+        require(s->save_media_size <= lb::kMaxSaveMediaBytes);
+        if (joined == lb::JoinKind::public_room) require(s->save_media_mode == 0);
+      }
+    }
+  }
+  if (const auto r = lb::decodeRulesetOffer(in)) require(r->size() <= mpt::kMaxCanonicalRulesetBytes);
+  (void)roundTrip<lb::SetReady>(in, lb::decodeSetReady, lb::encodeSetReady);
+  (void)roundTrip<std::uint8_t>(in, lb::decodeClaimSeats, lb::encodeClaimSeats);
+  (void)roundTrip<lb::KickReason>(in, lb::decodeKicked, lb::encodeKicked);
+  (void)roundTrip<lb::HostRefused>(in, lb::decodeHostRefused, lb::encodeHostRefused);
+  (void)roundTrip<lb::Ready>(in, lb::decodeReady, lb::encodeReady);
+  if (const auto g = roundTrip<lb::Go>(in, lb::decodeGo, lb::encodeGo)) require(g->start_frame == 0 && g->start_id != 0);
+  (void)roundTrip<lb::StartId>(in, lb::decodeStartCancelled, lb::encodeStartCancelled);
+  (void)roundTrip<lb::RejoinKey>(in, lb::decodeRejoinKey, lb::encodeRejoinKey);
+  // A save-media header (item 7), checked against the StartSession that would announce it.
+  if (const auto h = mpt::net::lockstep::decodeTransferBegin(in)) {
+    lb::StartSession s;
+    s.save_media_mode = static_cast<std::uint8_t>(lb::SaveMediaMode::host_image);
+    s.save_media_size = h->raw_size;
+    s.save_media_sha256 = h->sha256;
+    lb::PeerLimits limits;
+    limits.joined = lb::JoinKind::private_room;
+    if (lb::saveMediaHeaderOk(*h, s, limits)) {
+      require(h->kind == mpt::net::lockstep::TransferKind::save_media && h->frame == 0);
+      require(h->raw_size >= 1 && h->raw_size <= lb::kMaxSaveMediaBytes);
+      require(h->compressed_size >= 1 && h->compressed_size <= lb::kSaveMediaCompressedCap);
+    }
+  }
+}
+
 // Recovery transfers (ADR 0014 rule 10): the bulk-transfer decoders, and zstd decompression of
 // whatever arrives. Output is only ever the declared size, and memory stays bounded by it.
 void fuzzTransfer(std::span<const std::byte> in) {
@@ -518,6 +595,11 @@ void fuzzTransfer(std::span<const std::byte> in) {
     require(again.size() == in.size() && std::equal(again.begin(), again.end(), in.begin()));
   }
   (void)ls::decodeResume(in);
+  if (const auto a = ls::decodeRejoinAccepted(in)) {
+    require(ls::validInputDelay(a->input_delay) && (a->new_delay == 0) == (a->effective_frame == 0));
+    const auto again = ls::encodeRejoinAccepted(*a);
+    require(again.size() == in.size() && std::equal(again.begin(), again.end(), in.begin()));
+  }
 
   static ls::ZstdCompressor zstd;
   // The declared sizes a receiver might hold: none, the input's own, a small and a 1 MiB buffer.
@@ -535,6 +617,25 @@ void fuzzTransfer(std::span<const std::byte> in) {
 
 }  // namespace
 
+// The peer's ruleset decoder (core's decode_canonical_ruleset; a peer decodes the host's bytes and
+// never resolves them, ADR 0015 §3.2 step 5) on untrusted bytes: whatever it accepts is within the
+// cap and re-encodes to exactly the same bytes, so one ruleset has one accepted encoding and one
+// hash (ADR 0016 ruling D-1).
+void fuzzRuleset(std::span<const std::byte> in) {
+  const std::string_view text(reinterpret_cast<const char*>(in.data()), in.size());
+  const auto decoded = mpt::decode_canonical_ruleset(text);
+  const auto* r = std::get_if<mpt::TitledRuleset>(&decoded);
+  if (r == nullptr) return;
+  require(in.size() <= mpt::kMaxCanonicalRulesetBytes);
+  const auto again = mpt::encode_canonical_ruleset(*r);
+  const auto* bytes = std::get_if<std::string>(&again);
+  require(bytes != nullptr && *bytes == text);
+  // And it decodes the same way again.
+  const auto twice = mpt::decode_canonical_ruleset(*bytes);
+  const auto* r2 = std::get_if<mpt::TitledRuleset>(&twice);
+  require(r2 != nullptr && *r2 == *r);
+}
+
 extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size) {
   g_input = std::span(data, size);
   const std::span<const std::byte> in(reinterpret_cast<const std::byte*>(data), size);
@@ -550,6 +651,8 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
   fuzzEndpoint(in);
   // A world with a completed handshake costs about eight X25519: a quarter of the inputs.
   if ((u64At(in, 0) & 0xC0) == 0xC0) fuzzEstablished(in);
+  fuzzLobby(in);
+  fuzzRuleset(in);
   fuzzTransfer(in);
   // A STUN Binding response (P2-37): a mapped address is IPv4 or IPv6, an error code 300-699.
   if (const auto r = stun::parseBindingResponse(in)) {

@@ -2,7 +2,8 @@
 //
 // Each seed picks a link profile, one to three peers (sometimes one a spectator), private or
 // public joins, a state size and an input delay. It then plays a session in which peers desync,
-// leave, lose their link for a while (sometimes past the 10 s timeout), freeze, and the host
+// leave, lose their link for a while (sometimes past the 10 s timeout) or one direction of it,
+// freeze, and the host
 // changes the input delay or ends the session. The app brings lost seated peers back, several at
 // once. After a quiet tail every seated peer must be running in step with the host.
 //
@@ -160,6 +161,7 @@ struct World {
       for (auto& p : peers) p.proc->endpoint.poll(net.now());
     }
     if (host_conns.size() < n) return;  // never on the profiles used; such a seed checks nothing
+    start_delay = delay;
     host_driver = std::make_unique<HostDriver>(host->endpoint, seats, host_conns, delay, host->stepper,
                                                [](std::uint64_t t) { return padsFor(t, 0, 0); });
     identity.build_id.fill(9);
@@ -172,7 +174,7 @@ struct World {
     host_driver->enableRecovery(hr);
     for (std::size_t i = 0; i < n; ++i) {
       peers[i].driver = makeDriver(i, *peers[i].proc, peers[i].conn, delay);
-      peers[i].driver->enableRecovery(PeerRecovery{identity, &compressor, kinds[i], false, 600});
+      peers[i].driver->enableRecovery(PeerRecovery{identity, &compressor, kinds[i], false, 600, {}});
     }
   }
 
@@ -195,6 +197,7 @@ struct World {
   std::size_t pad;
   std::unique_ptr<Proc> host;
   std::unique_ptr<HostDriver> host_driver;
+  std::uint8_t start_delay = 0;  // the session's first input delay
   std::vector<Peer> peers;
   std::vector<Peer> gone;  // replaced by a rejoin; kept alive, their drivers are not ticked
   SeatTable seats;
@@ -210,11 +213,13 @@ bool honest(EndReason r) {
 }
 
 // Runs one seed. nullopt if every invariant held, else what broke, with the seed and the state.
-std::optional<std::string> runSeed(std::uint64_t seed) {
+// `profile_out` gets the link profile the seed picked.
+std::optional<std::string> runSeed(std::uint64_t seed, std::string& profile_out) {
   std::mt19937_64 rng(seed);
   auto rnd = [&](std::uint64_t n) { return rng() % n; };
   const char* profiles[] = {"perfect", "lan", "o2", "o6", "bad"};
   const char* profile = profiles[rnd(5)];
+  profile_out = profile;
   const std::size_t n = 1 + rnd(3);
   std::optional<std::size_t> spectator;
   if (n > 1 && rnd(4) == 0) spectator = n - 1;
@@ -275,11 +280,27 @@ std::optional<std::string> runSeed(std::uint64_t seed) {
       }
       if (rnd(400) == 0) {
         const auto& p = w.peers[rnd(n)];
-        w.net.addEndpointOutage(p.proc->ep, w.net.now(), w.net.now() + rnd(3) * kSecond + rnd(900) * 1000);
+        // One draw per statement: C++ leaves the order of two calls in one expression open, so the
+        // seeds would differ between builds (#171).
+        const std::uint64_t seconds = rnd(3);
+        const std::uint64_t ms = rnd(900);
+        w.net.addEndpointOutage(p.proc->ep, w.net.now(), w.net.now() + seconds * kSecond + ms * 1000);
       }
       if (rnd(2500) == 0) {
         const auto& p = w.peers[rnd(n)];
         w.net.addEndpointOutage(p.proc->ep, w.net.now(), w.net.now() + 11 * kSecond);  // past the timeout
+      }
+      if (rnd(450) == 0) {  // one direction only: its datagrams, or the host's to it
+        const auto& p = w.peers[rnd(n)];
+        const bool from_peer = rnd(2) == 0;
+        const std::uint64_t seconds = rnd(4);
+        const std::uint64_t ms = rnd(900);
+        const SimTime until = w.net.now() + seconds * kSecond + ms * 1000;
+        if (from_peer) {
+          w.net.addLinkOutage(p.proc->ep, w.host->ep, w.net.now(), until);
+        } else {
+          w.net.addLinkOutage(w.host->ep, p.proc->ep, w.net.now(), until);
+        }
       }
       if (rnd(600) == 0) w.peers[rnd(n)].frozen_until = w.net.now() + rnd(2500) * 1000;
       if (rnd(250) == 0) (void)w.host_driver->changeInputDelay(static_cast<std::uint8_t>(2 + rnd(14)));
@@ -306,9 +327,9 @@ std::optional<std::string> runSeed(std::uint64_t seed) {
         if (c.remote != it->peer.proc->socket.address()) continue;
         const std::size_t i = it->i;
         if (w.host_driver->rejoin(static_cast<PeerId>(i + 1), c.id, it->kind)) {
-          // The delay in force now, as rejoin() asks of the app.
-          it->peer.driver = w.makeDriver(i, *it->peer.proc, it->peer.conn, w.host_driver->core().schedule().current());
-          it->peer.driver->enableRecovery(PeerRecovery{w.identity, &w.compressor, it->kind, true, 600});
+          // Built with the session's first delay: RejoinAccepted brings the schedule in force.
+          it->peer.driver = w.makeDriver(i, *it->peer.proc, it->peer.conn, w.start_delay);
+          it->peer.driver->enableRecovery(PeerRecovery{w.identity, &w.compressor, it->kind, true, 600, {}});
           it->peer.rejoined = true;
           w.gone.push_back(std::move(w.peers[i]));
           w.peers[i] = std::move(it->peer);
@@ -403,10 +424,10 @@ std::vector<std::uint64_t> seedsToRun() {
     for (std::uint64_t s = a; s < b; ++s) out.push_back(s);
     return out;
   }
-  // Fixed seeds: each of these failed on 1557094 (the head qa reviewed), as host_values from a
-  // shrinking delay change or as malformed from a Pause overtaken by a Resume or an End reaching an
-  // unsynced rejoiner. Every profile and peer count is among them.
-  return {0, 4, 5, 18, 25, 37, 38, 42, 43, 44, 47, 48, 49, 50, 65, 66, 74, 81, 83, 85, 87};
+  // Fixed seeds: each of these fails on 1557094 (the head qa reviewed) in Debug and in Release,
+  // as host_values from a shrinking delay change or as malformed from a Pause overtaken by a
+  // Resume or an End reaching an unsynced rejoiner. Every profile and peer count is among them.
+  return {2, 14, 17, 20, 27, 34, 45, 47, 53, 64, 66, 67, 74, 78, 83, 84, 87, 88, 105, 125, 128};
 }
 
 }  // namespace
@@ -415,12 +436,23 @@ TEST_CASE("recovery_model: randomized desyncs, losses, rejoins and delay changes
   REQUIRE(crypto::initialize());
   const auto seeds = seedsToRun();
   std::size_t failed = 0;
+  std::map<std::string, std::size_t> per_profile;
   for (const std::uint64_t seed : seeds) {
-    if (const auto err = runSeed(seed)) {
+    std::string profile;
+    const auto err = runSeed(seed, profile);
+    ++per_profile[profile];
+    if (err) {
       ++failed;
       std::printf("recovery model FAILED %s\n", err->c_str());
-      FAIL_CHECK(*err);
+      // The details are on the line above; doctest repeating them would print the dump twice.
+      FAIL_CHECK("recovery model seed " << seed << " failed");
     }
   }
-  std::printf("recovery model: %zu seeds, %zu failed\n", seeds.size(), failed);
+  // CI reads "recovery model FAILED seed N" and "recovery model: N seeds, M failed": keep both
+  // beginnings; a failure's further lines are indented by two spaces.
+  std::string profiles;
+  for (const char* name : {"perfect", "lan", "o2", "o6", "bad"}) {
+    profiles += (profiles.empty() ? "" : ", ") + std::string(name) + " " + std::to_string(per_profile[name]);
+  }
+  std::printf("recovery model: %zu seeds, %zu failed (%s)\n", seeds.size(), failed, profiles.c_str());
 }

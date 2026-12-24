@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include "mpt/net/lobby/messages.h"
 #include "mpt/ui/model/net_overlay.h"
 #include "net_words.h"
 
@@ -310,7 +311,8 @@ TEST_CASE("net overlay: coming back to a party") {
 TEST_CASE("net overlay: every end says why, and Continue leads on") {
   for (const NetRole role : {NetRole::host, NetRole::peer}) {
     for (const EndReason reason : {EndReason::none, EndReason::host_ended, EndReason::desync, EndReason::host_lost, EndReason::host_values,
-                                   EndReason::malformed, EndReason::halted, EndReason::left, EndReason::resim_failed}) {
+                                   EndReason::malformed, EndReason::halted, EndReason::left, EndReason::resim_failed,
+                                   EndReason::refused}) {
       Game g;
       g.show(running(role));
       CHECK_FALSE(g.show(ended(role, reason)));
@@ -330,6 +332,42 @@ TEST_CASE("net overlay: every end says why, and Continue leads on") {
   Game l;
   l.show(ended(NetRole::peer, EndReason::host_lost));
   CHECK(l.says("The connection to the host is lost"));
+}
+
+TEST_CASE("net overlay: a player who could not come back learns what to do") {
+  using mpt::net::lobby::kMaxRefuseReason;
+  using mpt::net::lobby::RefuseReason;
+  const auto heading = [](std::optional<std::uint8_t> reason) {
+    Game g;
+    NetStatus s = ended(NetRole::peer, EndReason::refused);
+    s.refusal = reason;
+    g.show(s);  // checks the words
+    CHECK(g.overlay.view().lines.size() == 2);
+    REQUIRE(g.overlay.view().buttons.size() == 1);
+    CHECK(g.overlay.view().buttons[0].label == "Continue");
+    return g.overlay.view().heading;
+  };
+  const auto of = [&](RefuseReason r) { return heading(static_cast<std::uint8_t>(r)); };
+  const std::string version = "Your version is not the same as the host's";
+  const std::string general = "You could not come back";
+  CHECK(of(RefuseReason::in_session) == "You could not come back yet");
+  CHECK(of(RefuseReason::banned) == "You can't come back to this game");
+  CHECK(of(RefuseReason::password) == "The room password is needed");
+  for (const RefuseReason r : {RefuseReason::protocol, RefuseReason::app_version, RefuseReason::core_contract, RefuseReason::platform,
+                               RefuseReason::title, RefuseReason::dump, RefuseReason::build_id, RefuseReason::unpinned}) {
+    CAPTURE(static_cast<int>(r));
+    CHECK(of(r) == version);
+  }
+  for (const RefuseReason r : {RefuseReason::ruleset_hash, RefuseReason::save_media_hash, RefuseReason::room_full, RefuseReason::kicked,
+                               RefuseReason::host_ending, RefuseReason::malformed, RefuseReason::timeout, RefuseReason::host_values,
+                               RefuseReason::role}) {
+    CAPTURE(static_cast<int>(r));
+    CHECK(of(r) == general);
+  }
+  CHECK(heading(std::nullopt) == general);
+  CHECK(heading(std::uint8_t{0}) == general);
+  CHECK(heading(static_cast<std::uint8_t>(kMaxRefuseReason + 1)) == general);
+  CHECK(heading(std::uint8_t{255}) == general);
 }
 
 TEST_CASE("net overlay: a change of state drops the menu or question it overtakes") {
