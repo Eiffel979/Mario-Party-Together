@@ -37,6 +37,8 @@ set(MPT_AURORA_DIR "" CACHE PATH "Verified aurora checkout at the pin (default: 
 if(NOT MPT_AURORA_DIR)
   set(MPT_AURORA_DIR "${MPT_SOURCE_CACHE}/aurora/${_aurora_commit}")
 endif()
+mpt_repro_root(aurora "${MPT_AURORA_DIR}")
+mpt_repro_root(dawn "${MPT_DAWN_PREFIX}")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/aurora.lock")
 
 # The dawn renderer is asked for explicitly, so it is required: anything missing fails the configure.
@@ -213,6 +215,7 @@ set(MPT_ABSEIL_DIR "" CACHE PATH
 if(NOT MPT_ABSEIL_DIR)
   set(MPT_ABSEIL_DIR "${MPT_SOURCE_CACHE}/dawn_abseil_cpp/${_abseil_commit}")
 endif()
+mpt_repro_root(abseil "${MPT_ABSEIL_DIR}")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/dawn.lock")
 if(MPT_BUILD_MP4_GAME_MODULE)
   if(NOT EXISTS "${MPT_ABSEIL_DIR}/CMakeLists.txt")

@@ -23,6 +23,7 @@ endforeach()
 if(NOT MPT_MP4_PARTYBOARD_DIR)
   set(MPT_MP4_PARTYBOARD_DIR "${MPT_SOURCE_CACHE}/partyboard/${_mp4_commit_partyboard}")
 endif()
+mpt_repro_root(partyboard "${MPT_MP4_PARTYBOARD_DIR}")
 
 function(_mpt_mp4_unavailable)
   string(JOIN "" why ${ARGV})

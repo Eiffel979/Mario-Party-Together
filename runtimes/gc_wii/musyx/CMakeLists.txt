@@ -42,6 +42,7 @@ if(NOT MPT_MUSYX_DIR)
   endif()
   set(MPT_MUSYX_DIR "${MPT_SOURCE_CACHE}/musyx/${MPT_MUSYX_LOCKED_COMMIT}")
 endif()
+mpt_repro_root(musyx "${MPT_MUSYX_DIR}")
 if(NOT MPT_MUSYX_DIR OR NOT EXISTS "${MPT_MUSYX_DIR}/include/musyx/musyx.h")
   if(MPT_REQUIRE_MUSYX)
     message(FATAL_ERROR "runtimes/gc_wii/musyx: MPT_MUSYX_DIR is not a musyx checkout (MPT_REQUIRE_MUSYX is ON). "
