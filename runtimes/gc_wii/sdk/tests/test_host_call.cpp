@@ -192,8 +192,8 @@ TEST_CASE("no address of the host stack enters a save state") {
   std::uintptr_t deep = 0;
   Game g{[&] {
     for (int i = 0;; ++i) {
-      deep = onHostStack([&] { return deepHostFrame(i); });
-      deep = 0;
+      // The result stays on the host's side: returned, it would be the game's own local.
+      onHostStack([&] { deep = deepHostFrame(i); });
       VIWaitForRetrace();
     }
   }};
@@ -213,8 +213,10 @@ TEST_CASE("no address of the host stack enters a save state") {
     std::uint64_t w = 0;
     std::memcpy(&w, arena + i, 8);
     if (w >= lo && w < hi && (w < reinterpret_cast<std::uintptr_t>(&deep) - 4096 ||
-                              w > reinterpret_cast<std::uintptr_t>(&g) + 4096))
+                              w > reinterpret_cast<std::uintptr_t>(&g) + 4096)) {
       ++leaks;
+      MESSAGE("host stack address at arena offset ", i, " of ", sdk->arenaSize(), ": ", hi - w, " bytes below the stack's base");
+    }
   }
   CHECK(leaks == 0);
 }
