@@ -159,7 +159,7 @@ One owner each. "Test" says how the item is accepted. Items marked **(G2b)** wai
 ### frontend-ui (`ui/`)
 | # | Item | Depends on | Test |
 |---|---|---|---|
-| P2-60 | Room browser, host-a-room (name, visibility, ruleset), join by code, and the lobby screen. Includes the module-mismatch text and a "rebuild from scratch" action (#189, ADR 0015 amendment item 9). | P2-23, P2-34, P2-36 | Headless UI logic tests. Walkthrough. |
+| P2-60 | Room browser, host-a-room (name, visibility, ruleset), join by code, and the lobby screen. Includes the module-mismatch text and a "rebuild from scratch" action (#189, ADR 0015 amendment item 9), and clear text for `address_not_yours` (a typed address on another connection, for example behind a VPN) and for `EvPublishFailed` when the player's public address changed during play. | P2-23, P2-34, P2-36 | Headless UI logic tests. Walkthrough. |
 | P2-61 | Preset picker and ruleset editor, which show validation messages (including "unsupported"). | P2-40 | Headless tests. Walkthrough. |
 | P2-62 | Netplay overlay: input delay, ping, waiting for a peer, desync and resync progress, disconnect, and host-ends. | P2-33 | Walkthrough. |
 

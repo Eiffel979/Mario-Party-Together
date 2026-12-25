@@ -547,9 +547,11 @@ export class RoomService {
 // Candidates count only for an address the request can speak for, so nobody can point a peer at a
 // third party (R15-13, R15-22, P2-36 amendment item 5). A foreign manual one is refused, because the
 // player typed it and should learn why; foreign reflexive and UPnP ones are dropped. LAN candidates
-// have their own rule. Throws before the caller has changed anything.
+// have their own rule. IPv6 is compared by /64: a device sends from changing temporary addresses.
+// Throws before the caller has changed anything.
 function vouchedOnly(list: Candidate[], seen: string[]): Candidate[] {
-  const own = list.filter((c) => c.kind === "lan" || seen.includes(c.ip));
+  const keys = seen.map(sourceKey);
+  const own = list.filter((c) => c.kind === "lan" || keys.includes(sourceKey(c.ip)));
   if (list.some((c) => c.kind === "manual" && !own.includes(c))) throw new Invalid("address_not_yours", "candidates");
   return own;
 }

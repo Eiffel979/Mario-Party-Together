@@ -64,6 +64,9 @@ std::vector<Bytes> seeds() {
   step(life, Op::invite, "", 1);
   step(life, Op::list, "title=mp4&region=eu&app_version=1.0%2Babc", 2);
   step(life, Op::join, join, 1);
+  // Source 3 is 2001:db8::1: one address in its /64, one beside it.
+  step(life, Op::join, R"({"invite_code":"RMT0-0000","nat":"unknown","candidates":[{"kind":"manual","ip":"2001:db8::9:9","port":1},)"
+                       R"({"kind":"upnp","ip":"2001:db8:0:1::1","port":2}]})", 3);
   step(life, Op::events, "after=0", 0, 4);
   step(life, Op::patch, R"({"seats":{"total":4,"humans":2,"cpus":2,"free":0},"state":"running","nat":"unknown",)" + candidates + "}");
   for (std::uint8_t from : {std::uint8_t{4}, std::uint8_t{5}, std::uint8_t{6}}) step(life, Op::report, R"({"reason":"name"})", from);

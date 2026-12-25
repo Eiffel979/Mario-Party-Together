@@ -16,10 +16,12 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include <nlohmann/json.hpp>
 
 #include "fuzz_steps.h"
+#include "mpt/net/candidates.h"
 #include "mpt/server/json_in.h"
 #include "mpt/server/room_service.h"
 #include "seeded_random.h"
@@ -70,6 +72,7 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
   g_input = {data, size};
   RoomService service{test::SeededRandom(7)};
   std::int64_t now = 1'000'000;
+  std::vector<mpt::net::NetAddress> callers;
   Target room;  // the newest room, so that fuzzed bodies reach the host's requests
 
   const std::string_view all(reinterpret_cast<const char*>(data), size);
@@ -130,6 +133,7 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
     r.authorization = authorization;
     r.body = body;
     r.source = sourceAddress(from);
+    callers.push_back(r.source.source());
     r.recheck = (data[at - bytes.size() - 2] & 0x80) != 0;
     const ApiResponse out = service.handle(r, now);
 
@@ -149,11 +153,12 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
     // Addresses are given out by a join and to the host in events, nowhere else (§7.2).
     const bool may_name_addresses = v.contains("punch_token") || v.contains("events");
     check(may_name_addresses || (!v.contains("candidates") && !v.contains("host_key")));
-    // An address given out belongs to someone who asked: every source here is one of these (item 5).
-    const auto own = [](const nlohmann::json& list) {
+    // An address given out belongs to someone who has asked, for IPv6 by /64 (item 5).
+    const auto own = [&](const nlohmann::json& list) {
       for (const auto& c : list) {
-        const std::string ip = c.at("ip").get<std::string>();
-        check(c.at("kind") == "lan" || ip.starts_with("192.0.2.") || ip.starts_with("2001:db8:"));
+        const auto ip = mpt::net::parseIpLiteral(c.at("ip").get<std::string>());
+        check(ip.has_value());
+        check(c.at("kind") == "lan" || std::find(callers.begin(), callers.end(), ip->source()) != callers.end());
       }
     };
     if (v.contains("punch_token")) own(v.at("candidates"));
