@@ -2224,7 +2224,7 @@ These made no difference: the debug directory (empty) and PDB references (none),
 
 | Way | Reaches | Covered by |
 |---|---|---|
-| FIFO processing (`fifo::drain`, `GXCallDisplayListLE`): every draw | Dawn device and queue, pipelines, textures, bind groups, the pipeline cache's write queue | aurora patch 0021, `process()` |
+| FIFO processing: every draw, from `fifo::drain` or, for a little-endian list, from `GXCallDisplayListLE` itself | Dawn device and queue, pipelines, textures, bind groups, the pipeline cache's write queue | aurora patch 0021, `process()` |
 | `GXCopyTex` | Dawn textures and pipelines; the debug copy trap's `VirtualProtect` | patch 0021 |
 | `GXCreateFrameBuffer`, `GXRestoreFrameBuffer` | Dawn textures | patch 0021 |
 | `GXInitTlutObj`, `GXLoadTlut` | the renderer's maps, host heap | patch 0021 |
@@ -2236,14 +2236,17 @@ These made no difference: the debug directory (empty) and PDB references (none),
 Frame begin and end, buffer maps, presentation, opening the SQLite caches and the reset after a load already ran on the host stack. SDL is not in the module.
 
 - The renderer checks its side: frame packets, pipelines, textures and bind groups fault the runtime when reached on a game stack (`requireHostStack`).
-- Test `gx_frontend_renderer_calls` fails when a front-end object outside the four reviewed files refers to the renderer.
-- **Still on game stacks:** CRT functions the game's C code calls itself (string, formatting, `qsort`, `setjmp`), the host heap on rare SDK paths, and `dbghelp` and the unwinder in debug-only checks. Their stack use is small, and the checks below still apply.
+- FIFO processing checks it with every renderer, null included. So do the palette calls with Dawn.
+- Test `gx_frontend_renderer_calls` fails when a front-end object outside the four reviewed files refers to the renderer: aurora's `gfx` and `webgpu` parts, Dawn, SQLite, and any `aurora::gx` symbol the front end does not define itself.
+- **Still on game stacks:** CRT functions the game's C code calls itself (string, formatting, `qsort`, `setjmp`), aurora's log formatting (only the write to stderr is a host call), the host heap on rare SDK paths, and `dbghelp` and the unwinder in debug-only checks. Their stack use is small, and the checks below still apply.
 
-**The overflow checks.** All three give the deterministic fault "stack overflow in SDK thread slot N":
+**The overflow checks.** All three give a deterministic fault, "stack overflow" and where: "in SDK thread slot N", "on the interrupt stack" or "in a title coroutine" (libco):
 
-1. **Before the write** (Windows, not in ASan builds). The SDK supplies `__chkstk`, which the compiler calls before it allocates a frame of 4 KiB or more. If the frame does not fit on an arena stack, the runtime faults and nothing below the stack is written. This covers libco stacks too.
+1. **Before the write** (Windows, not in ASan builds). The SDK supplies `__chkstk`, which the compiler calls before it allocates a frame of 4 KiB or more. If the frame does not fit on an arena stack, the runtime faults and nothing below the stack is written. This covers libco stacks too. A stack pointer in the arena decides it, so a host thread that runs out of its own stack during a step gets its own stack overflow.
 2. **A painted band.** The 4 KiB above each SDK stack's canary hold the scrub's paint (0xA5) and are checked with it after every switch. A smaller frame cannot cross both without leaving a return address there. A saved state has the same bytes as before, because the scrub already painted this part.
 3. **Below the root stack.** After every step, the unused end of the card region (40 KiB with MP4's card) must be zero. This catches a DLL, whose stack probe is its own. The save report counts such bytes (`stray`), and the dump lane fails a save on them.
+
+**Recovery.** `Sdk::loadState` also clears what a step that faulted left on the host side: the interrupted thread's return slot (a fault in an interrupt handler at a call boundary crashed the first step after a load before), the host-call request, the host context and the probe's record. The renderer drops commands that were not drained, an open display list and an open `GXBegin` (`mpt::gx::abandon_recording`).
 
 **What they can still miss:**
 
