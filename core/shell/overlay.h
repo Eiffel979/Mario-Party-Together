@@ -22,7 +22,7 @@ class IOverlay {
 
   // True while a UI screen has input focus. Then every SDL event goes to the UI and the
   // shell does not step the session, so no frame exists that UI input could change
-  // (ADR 0010 §3.2).
+  // (ADR 0010 §3.2). An online game steps on, with this PC's pads at rest (online_game.h).
   virtual bool hasFocus() const = 0;
 
   // Offered every event while hasFocus(), and otherwise only the host pause action.

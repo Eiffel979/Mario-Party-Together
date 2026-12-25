@@ -8,10 +8,14 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <string>
+#include <variant>
 #include <vector>
 
 #include "mpt/asset_import/build.h"
 #include "mpt/core/dump.h"
+#include "mpt/core/result.h"
+#include "mpt/core/sha256.h"
 #include "mpt/core/title_id.h"
 #include "mpt/core/title_registry.h"
 
@@ -31,6 +35,12 @@ struct ShellTitle {
   // Builds the title from a verified dump (ADR 0009 §3). Null = this build cannot make
   // one, so --dump fails with a clear message.
   std::function<std::unique_ptr<asset_import::BuildRecipe>()> recipe{};
+  // Online play (ADR 0015, amendment for #189, item 3): loads the title's game module for this
+  // dump without creating a game, and returns the SHA-256 of the module file this process really
+  // loaded, or why it cannot. Called on the main thread before the app hosts or joins; calling it
+  // again returns the same hash. The module stays loaded until `shutdown`. Null = the title cannot
+  // be played online in this build.
+  std::function<std::variant<Sha256Digest, Result>(const VerifiedDump&)> load_module{};
   // Test registrations only (FakeRuntime): the dump used when --dump is not given.
   // Real titles leave it empty; their VerifiedDump comes from asset_import::make_verified.
   std::optional<VerifiedDump> synthetic_dump{};
@@ -46,6 +56,20 @@ using ShellTitles = std::vector<ShellTitle>;
 
 // Generated (registered_titles.cpp): registers every enabled runtime.
 void register_titles(ShellTitles& titles);
+
+// load_module of the title `dump` is for, or a failure that says why it cannot be played online.
+// An all-zero hash is refused here: on the wire it means "no module" (item 4).
+inline std::variant<Sha256Digest, Result> load_title_module(const ShellTitles& titles, const VerifiedDump& dump) {
+  for (const ShellTitle& t : titles) {
+    if (t.id != dump.title) continue;
+    if (!t.load_module) break;
+    std::variant<Sha256Digest, Result> loaded = t.load_module(dump);
+    if (const auto* hash = std::get_if<Sha256Digest>(&loaded); hash && *hash == Sha256Digest{})
+      return Result::failure("the game module of " + std::string(to_string(dump.title)) + " has no hash");
+    return loaded;
+  }
+  return Result::failure(std::string(to_string(dump.title)) + " cannot be played online in this build");
+}
 
 // Calls each title's shutdown, last registered first. Every executable that registers real
 // titles (the shell, the dump lane) calls it once before it exits, on every normal exit path

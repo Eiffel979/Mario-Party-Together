@@ -20,9 +20,8 @@
 #include <SDL3/SDL_timer.h>
 
 #include <cstring>
-#include <vector>
 
-#include "../support/delegating_runtime.h"
+#include "../support/audible_runtime.h"
 #include "overlay.h"
 #include "ui_host.h"
 
@@ -42,21 +41,8 @@ struct TestDriverFlags {
 
 constexpr std::uint32_t kStallMs = 200;
 
-// FakeRuntime has no audio. With --test-audio, each frame produces one frame's worth of
-// silent 48 kHz stereo samples, so the shell opens a device and E7's underrun counter has
-// something to watch. Audio is presentation only (ADR 0003 rule 4): no state changes.
-class AudibleRuntime final : public mpt::test::DelegatingRuntime {
- public:
-  mpt::AudioChunk audio() override {
-    const mpt::FrameRate rate = inner_.frameRate();
-    const std::size_t frames = rate.numerator ? 48000ull * rate.denominator / rate.numerator : 800;
-    samples_.assign(frames * 2, 0);
-    return mpt::AudioChunk{48000, 2, samples_};
-  }
-
- private:
-  std::vector<std::int16_t> samples_;
-};
+// --test-audio: the title makes sound, so E7's underrun counter has something to watch.
+using mpt::test::AudibleRuntime;
 
 // Counts the presented frames while a session runs unpaused, stalls the loop once and
 // pauses through IShellCommands as the overlay's pause menu would.

@@ -35,7 +35,8 @@ class AudioOut {
   // changes. If more than kMaxQueuedMs is already queued (the host fell behind or the
   // device is slow), the chunk is dropped to keep latency bounded and counted in drops().
   // A chunk that is queued arms underrun counting.
-  void push(const AudioChunk& chunk);
+  // `refill_when_dry`: an online game's chunks (audio_queue.h, keeps_depth).
+  void push(const AudioChunk& chunk, bool refill_when_dry = false);
 
   // Stops output and drops what is queued (pause, stop). Disarms underrun counting.
   void pause();
