@@ -4,6 +4,7 @@
 # bump or a new patch, is reviewed and wrapped too.
 #
 #   cmake -DNM=<llvm-nm|nm> -DLIBRARY=<mpt_gx_frontend archive> -P check_renderer_calls.cmake
+cmake_minimum_required(VERSION 3.25)
 if(NOT NM OR NOT LIBRARY)
   message(FATAL_ERROR "usage: -DNM=<nm> -DLIBRARY=<front-end archive>")
 endif()
