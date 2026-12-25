@@ -153,13 +153,19 @@ bool contains(const List& list, const T& v) {
   return std::find(std::begin(list), std::end(list), v) != std::end(list);
 }
 
-// Reflexive and UPnP candidates count only for an address the request can speak for; others are
-// dropped without an error, so nobody can point a peer at a third party (R15-13, R15-22).
+// Candidates count only for an address the request can speak for, so nobody can point a peer at a
+// third party (R15-13, R15-22, P2-36 amendment item 5). A foreign manual one is refused, because the
+// player typed it and should learn why; foreign reflexive and UPnP ones are dropped. LAN candidates
+// have their own rule. Throws before the caller has changed anything.
 std::vector<Candidate> vouchedOnly(const std::vector<Candidate>& list, const std::vector<NetAddress>& seen) {
   std::vector<Candidate> out;
-  std::copy_if(list.begin(), list.end(), std::back_inserter(out), [&](const Candidate& c) {
-    return c.kind == CandidateKind::manual || c.kind == CandidateKind::lan || contains(seen, withoutPort(c.address));
-  });
+  for (const Candidate& c : list) {
+    if (c.kind == CandidateKind::lan || contains(seen, withoutPort(c.address))) {
+      out.push_back(c);
+    } else if (c.kind == CandidateKind::manual) {
+      throw Invalid{"address_not_yours", "candidates"};
+    }
+  }
   return out;
 }
 
@@ -625,13 +631,14 @@ ApiResponse RoomService::patch(Room& room, const Json& b, const ApiRequest& r) {
   std::optional<std::vector<Candidate>> offered;
   if (b.contains("candidates")) offered = F::candidates(b.at("candidates"));
   const auto tokens = F::attestTokens(b);
+  if (offered) {
+    auto seen = vouched(r, tokens);
+    room.candidates = vouchedOnly(*offered, seen);
+    room.seen = std::move(seen);
+  }
   room.seats = seats;
   room.running = running;
   room.nat = nat;
-  if (offered) {
-    room.seen = vouched(r, tokens);
-    room.candidates = vouchedOnly(*offered, room.seen);
-  }
   return noContent();
 }
 

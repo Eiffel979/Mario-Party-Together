@@ -68,11 +68,15 @@ function randomIp(r) {
   return r.pick([`192.0.2.${1 + r.below(200)}`, `2001:db8:${r.below(9)}::${1 + r.below(9)}`, `198.51.100.${1 + r.below(200)}`]);
 }
 
-function randomCandidates(ip, r) {
-  return Array.from({ length: r.below(5) }, () => ({
-    kind: r.pick(["server_reflexive", "upnp", "manual", "lan"]), port: 1 + r.below(65535),
-    ip: r.pick([ip, ip, randomIp(r), "10.0.0.7", "fd00:0:0:1:0:0:0:1", "1:0:0:2:0:0:0:3", "2001:DB8::0:1"]),
-  }));
+// `ips`: the caller's address, then the one its token proves, if any.
+function randomCandidates(ips, r) {
+  return Array.from({ length: r.below(5) }, () => {
+    const kind = r.pick(["server_reflexive", "upnp", "manual", "lan"]);
+    // A foreign manual address refuses the whole request, so most are the caller's own.
+    const own = kind === "manual" && r.below(8) > 0;
+    return { kind, port: 1 + r.below(65535), ip: own ? r.pick(ips) :
+      r.pick([...ips, ips[0], randomIp(r), "10.0.0.7", "fd00:0:0:1:0:0:0:1", "1:0:0:2:0:0:0:3", "2001:DB8::0:1"]) };
+  });
 }
 
 // The body as text: sometimes damaged as JSON, not only as a value.
@@ -90,7 +94,7 @@ async function run(seed) {
   const r = generator(seed);
   const servers = await Promise.all([start(program, seed), start(null, seed)]);
   const rooms = [];
-  const tokens = [hex("5")];
+  const tokens = [{ token: hex("5"), ip: "192.0.2.250" }];
   const seen = new Map();
   try {
     for (let i = 0; i < steps; ++i) {
@@ -98,26 +102,28 @@ async function run(seed) {
       const known = rooms.length > 0 && r.below(10) > 0 ? r.pick(rooms) : { room_id: hex("0", 32), invite_code: "ZZZZ-ZZZZ", host_token: hex("0") };
       const twisted = (v) => (r.below(3) === 0 ? twist(v, r) : v);
       const name = Array.from({ length: 1 + r.below(12) }, () => r.pick(CHARS)).join("");
-      const more = r.below(4) === 0 ? { attest_tokens: [r.pick(tokens)] } : {};
+      const proof = r.below(3) === 0 ? r.pick(tokens) : null;
+      const more = proof ? { attest_tokens: [proof.token] } : {};
+      const ips = proof ? [from, proof.ip] : [from];
       const at = `/v1/rooms/${known.room_id}`;
       let request;
       switch (r.below(12)) {
         case 0: case 1: case 2:
           request = ["POST", "/v1/rooms", { body: encode(twisted(room(from, {
-            candidates: randomCandidates(from, r), region: r.pick(["eu", "na"]), nat: r.pick(["unknown", "endpoint_dependent"]),
+            candidates: randomCandidates(ips, r), region: r.pick(["eu", "na"]), nat: r.pick(["unknown", "endpoint_dependent"]),
             ...(r.below(2) === 0 ? { name } : {}), ...(r.below(3) === 0 ? { password: { salt: hex("1", 32), verifier: hex("2") } } : {}),
             ...(r.below(5) === 0 ? { visibility: "unlisted" } : {}), ...more })), r) }];
           break;
         case 3: case 4:
           request = ["POST", "/v1/join", { body: encode(twisted(joiner(from, {
             ...(r.below(2) === 0 ? { room_id: known.room_id } : { invite_code: known.invite_code }),
-            candidates: randomCandidates(from, r), nat: r.pick(["unknown", "endpoint_dependent"]),
+            candidates: randomCandidates(ips, r), nat: r.pick(["unknown", "endpoint_dependent"]),
             ...(r.below(2) === 0 ? { verifier: hex(r.pick(["2", "3"])) } : {}), ...more })), r) }];
           break;
         case 5:
           request = ["PATCH", at, { token: known.host_token, body: encode(twisted({
             seats: { total: 4, humans: 1 + r.below(3), cpus: 1, free: r.below(3) }, state: r.pick(["lobby", "running"]),
-            candidates: randomCandidates(from, r), ...more }), r) }];
+            candidates: randomCandidates(ips, r), ...more }), r) }];
           break;
         case 6: {
           // Only when an event after the cursor waits: an empty answer would hold the request.
@@ -148,10 +154,10 @@ async function run(seed) {
       }
       const [method, path, options] = request;
       const answer = await both(servers, method, path, { from, ...options }, `seed ${seed} step ${i}`);
-      const kind = `${method} ${path.replace(/[0-9a-f]{32}/, "ID").replace(/[?].*|invites.*/, "")} ${answer.status}`;
+      const kind = `${method} ${path.replace(/[0-9a-f]{32}/, "ID").replace(/[?].*|invites.*/, "")} ${answer.status}${answer.json?.error === "address_not_yours" ? " address_not_yours" : ""}`;
       seen.set(kind, (seen.get(kind) ?? 0) + 1);
       if (answer.status === 201) rooms.push(answer.json);
-      if (answer.json?.attest_token) tokens.push(answer.json.attest_token);
+      if (answer.json?.attest_token) tokens.push({ token: answer.json.attest_token, ip: from });
       if (path === "/v1/join" && answer.status === 200) {
         known.waiting = true;
         known.joins = (known.joins ?? 0) + 1;

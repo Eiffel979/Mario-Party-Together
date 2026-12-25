@@ -55,8 +55,9 @@ std::vector<Bytes> seeds() {
   const std::string h(64, 'b');
   const std::string candidates =
       R"("candidates":[{"kind":"server_reflexive","ip":"192.0.2.1","port":40000},{"kind":"lan","ip":"fe80::1","port":1},)"
-      R"({"kind":"manual","ip":"2001:db8::1:0:0:1","port":65535}])";
-  const std::string join = R"({"invite_code":"RMT0-0000","nat":"endpoint_dependent",)" + candidates + "}";
+      R"({"kind":"manual","ip":"192.0.2.1","port":65535}])";
+  const std::string join = R"({"invite_code":"RMT0-0000","nat":"endpoint_dependent","candidates":[)"
+                           R"({"kind":"manual","ip":"192.0.2.2","port":40000},{"kind":"upnp","ip":"2001:db8::1:0:0:1","port":9}]})";
   std::vector<Bytes> out;
   Bytes life;  // a whole room: publish, look up, list, join, events, patch, report, close
   step(life, Op::publish, publishBody("Friday party", "\"password\":null," + candidates));

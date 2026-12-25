@@ -149,6 +149,17 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
     // Addresses are given out by a join and to the host in events, nowhere else (§7.2).
     const bool may_name_addresses = v.contains("punch_token") || v.contains("events");
     check(may_name_addresses || (!v.contains("candidates") && !v.contains("host_key")));
+    // An address given out belongs to someone who asked: every source here is one of these (item 5).
+    const auto own = [](const nlohmann::json& list) {
+      for (const auto& c : list) {
+        const std::string ip = c.at("ip").get<std::string>();
+        check(c.at("kind") == "lan" || ip.starts_with("192.0.2.") || ip.starts_with("2001:db8:"));
+      }
+    };
+    if (v.contains("punch_token")) own(v.at("candidates"));
+    if (v.contains("events")) {
+      for (const auto& e : v.at("events")) own(e.at("candidates"));
+    }
     if (listing && out.status == 200) {
       check(v.at("rooms").size() <= kMaxListed);
       for (const auto& e : v.at("rooms")) check(!e.contains("candidates") && !e.contains("host_key"));

@@ -375,6 +375,7 @@ export class RoomService {
     const preset = cleanName(rawPreset, 48);
     if (preset === null || [preset, ...options].some(isBlocked)) throw new Invalid("name_rejected", "ruleset_summary");
     const seen = this.vouched(req, tokens);
+    const own = vouchedOnly(offered, seen);
     const source = sourceKey(req.ip);
     let open = 0;
     for (const r of this.rooms.values()) {
@@ -390,7 +391,7 @@ export class RoomService {
     const room: Room = {
       id, code, token, created: now, lastSeen: now, name, visibility, state: "lobby", title,
       summary: { preset, options }, seats: seatCounts, appVersion, protocolVersion: protocol, platform, dumpSha256,
-      buildId, moduleSha256, region, nat, hostKey, password, candidates: vouchedOnly(offered, seen), seen,
+      buildId, moduleSha256, region, nat, hostKey, password, candidates: own, seen,
       hidden: false, events: [], nextSeq: 1,
     };
     this.rooms.set(id, room);
@@ -427,13 +428,14 @@ export class RoomService {
     const nat = b.has("nat") ? text(b.get("nat"), "nat", NATS) : r.nat;
     const offered = b.has("candidates") ? candidates(b.get("candidates")) : null;
     const tokens = attestTokens(b.get("attest_tokens"));
+    if (offered) {
+      const seen = this.vouched(req, tokens);
+      r.candidates = vouchedOnly(offered, seen);
+      r.seen = seen;
+    }
     r.seats = seatCounts;
     r.state = state;
     r.nat = nat;
-    if (offered) {
-      r.seen = this.vouched(req, tokens);
-      r.candidates = vouchedOnly(offered, r.seen);
-    }
     this.changed.add(r.id);
     return NO_CONTENT;
   }
@@ -542,10 +544,14 @@ export class RoomService {
   }
 }
 
-// Reflexive and UPnP candidates count only for an address the request can speak for; others are
-// dropped without an error, so nobody can point a peer at a third party (R15-13, R15-22).
+// Candidates count only for an address the request can speak for, so nobody can point a peer at a
+// third party (R15-13, R15-22, P2-36 amendment item 5). A foreign manual one is refused, because the
+// player typed it and should learn why; foreign reflexive and UPnP ones are dropped. LAN candidates
+// have their own rule. Throws before the caller has changed anything.
 function vouchedOnly(list: Candidate[], seen: string[]): Candidate[] {
-  return list.filter((c) => c.kind === "manual" || c.kind === "lan" || seen.includes(c.ip));
+  const own = list.filter((c) => c.kind === "lan" || seen.includes(c.ip));
+  if (list.some((c) => c.kind === "manual" && !own.includes(c))) throw new Invalid("address_not_yours", "candidates");
+  return own;
 }
 
 // Section 4.3: a side whose NAT gives every peer another port, with nothing open by UPnP or by hand.
