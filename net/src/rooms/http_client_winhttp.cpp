@@ -137,7 +137,11 @@ Handle openSession() {
     protocols = WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2;  // Windows without TLS 1.3
     if (!WinHttpSetOption(s.h, WINHTTP_OPTION_SECURE_PROTOCOLS, &protocols, sizeof protocols)) return {};
   }
-  WinHttpSetStatusCallback(s.h, onStatus, WINHTTP_CALLBACK_FLAG_ALL_COMPLETIONS | WINHTTP_CALLBACK_FLAG_HANDLES, 0);
+  // Without callbacks a request would never end.
+  if (WinHttpSetStatusCallback(s.h, onStatus, WINHTTP_CALLBACK_FLAG_ALL_COMPLETIONS | WINHTTP_CALLBACK_FLAG_HANDLES, 0) ==
+      WINHTTP_INVALID_STATUS_CALLBACK) {
+    return {};
+  }
   return s;
 }
 
@@ -209,7 +213,8 @@ class WinHttpClient : public IHttpClient {
     if (!WinHttpSetOption(h, WINHTTP_OPTION_DISABLE_FEATURE, &off, sizeof off)) return false;
     if (r.connect_to) {
       // Windows 10 21H1 and later. Older ones look the name up themselves: the service may then see
-      // the other family and drop a candidate, which costs a route but breaks nothing.
+      // the other family and drop a candidate, which costs a route but breaks nothing. So a failure
+      // here is no reason to give up.
       std::wstring ip = wide(formatIp(*r.connect_to));
       WinHttpSetOption(h, WINHTTP_OPTION_RESOLUTION_HOSTNAME, ip.data(), static_cast<DWORD>(ip.size()));
     }
