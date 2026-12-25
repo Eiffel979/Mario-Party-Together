@@ -494,9 +494,9 @@ controlled("host requests need the host's token", async () => {
   for (const token of [undefined, "", hex("0"), host.host_token.slice(1), `${host.host_token}0`,
     ...[0, 34, 63].map((i) => changed(host.host_token, i))]) {
     const o = { from: host.ip, token };
-    refused(await call("GET", `${path}/events`, o), 403, "forbidden");
     refused(await call("PATCH", path, { ...o, json: { state: "running" } }), 403, "forbidden");
     refused(await call("DELETE", path, o), 403, "forbidden");
+    refused(await call("GET", `${path}/events`, o), 403, "forbidden");  // last: it would wait if let in
   }
   const other = await publish(source());
   refused(await call("DELETE", path, { token: other.host_token }), 403, "forbidden");
