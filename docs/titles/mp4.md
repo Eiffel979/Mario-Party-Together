@@ -2246,7 +2246,9 @@ Frame begin and end, buffer maps, presentation, opening the SQLite caches and th
 2. **A painted band.** The 4 KiB above each SDK stack's canary hold the scrub's paint (0xA5) and are checked with it after every switch. A smaller frame cannot cross both without leaving a return address there. A saved state has the same bytes as before, because the scrub already painted this part.
 3. **Below the root stack.** After every step, the unused end of the card region (40 KiB with MP4's card) must be zero. This catches a DLL, whose stack probe is its own. The save report counts such bytes (`stray`), and the dump lane fails a save on them.
 
-**Recovery.** `Sdk::loadState` also clears what a step that faulted left on the host side: the interrupted thread's return slot (a fault in an interrupt handler at a call boundary crashed the first step after a load before), the host-call request, the host context and the probe's record. The renderer drops commands that were not drained, an open display list and an open `GXBegin` (`mpt::gx::abandon_recording`).
+**Recovery.** `Sdk::loadState` also clears what a step that faulted left on the host side: the interrupted thread's return slot (a fault in an interrupt handler at a call boundary crashed the first step after a load before), the host-call request, the host context and the probe's record. The renderer drops an open display list (`mpt::gx::abandon_recording`). That function also drops undrained commands and an open `GXBegin`, but after a real step neither gets that far: `step()` in `mp4/src/abi.cpp` calls `end_frame()` after a faulted `stepFrame` too, which drains the FIFO, and a truncated draw aborts the process there, before any load.
+
+**Known open issue (#202):** a fault in the middle of a draw ends the process before a state can be loaded.
 
 **What they can still miss:**
 
