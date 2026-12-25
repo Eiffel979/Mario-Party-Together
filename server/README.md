@@ -12,7 +12,8 @@ There are two implementations of the same API v1:
 
 They share two data sets, so they accept the same names: `data/name_filter.json` (the word filter,
 kept only here, R15-5) and the Unicode 15.1 tables that `tools/gen_unicode.py` generates (`--check`
-says whether they are current; it needs Python 3.13).
+says whether they are current; it needs Python 3.13). The tables are under the Unicode license
+([UNICODE-LICENSE.txt](UNICODE-LICENSE.txt)).
 
 ## The C++ server
 
@@ -41,8 +42,8 @@ caller. `mpt_room_http` puts cpp-httplib in front of it. `mpt_room_server` is th
 | Test | What it covers |
 |---|---|
 | `room_service` | the C++ logic and HTTP front |
-| `room_service_conformance` | `tests/conformance/api.test.mjs` against the C++ server. `npm test` in `worker/` runs the same file against the Worker in workerd, Cloudflare's runtime |
-| `room_service_differential` | random requests to both servers, which must answer alike. Only registered when the Worker's packages are installed |
+| `room_service_conformance` | `tests/conformance/api.test.mjs` against the C++ server. `npm test` in `worker/` runs the same file against the Worker in workerd, Cloudflare's runtime, and `worker/tests/service.test.mjs` |
+| `room_service_differential` | random requests to both servers, which must answer alike. Only registered when the Worker's packages are installed; CI runs it on Linux |
 | `room_service_fuzz_replay` | `fuzz/fuzz_requests.cpp` over seeded mutations. `-DMPT_SERVER_LIBFUZZER=ON` with clang makes the libFuzzer build |
 
 The two test servers have a virtual clock and let a test choose the source address. Both are set only

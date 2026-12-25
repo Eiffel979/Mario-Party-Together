@@ -7,6 +7,8 @@ normalizes by itself). Both come from one Unicode version. Code points that vers
 are refused, so a newer Unicode in the Workers runtime cannot make the two implementations differ:
 Unicode never changes the normalization of an assigned character.
 
+The data is under the Unicode license (server/UNICODE-LICENSE.txt).
+
     python server/tools/gen_unicode.py          write the files
     python server/tools/gen_unicode.py --check  fail if they differ from what would be written
 """
