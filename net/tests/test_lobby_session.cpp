@@ -52,6 +52,15 @@ struct Proc {
   ls::RuntimeStepper stepper{runtime};
 };
 
+// Boots `proc` for the lobby's attempt before it answers, `ticks` ticks after it can (#183).
+template <typename Lobby>
+void bootWhenAsked(Lobby& lobby, Proc& proc, int& ticks) {
+  const auto p = lobby.pendingStart();
+  if (!p || ticks-- > 0) return;
+  proc.boot(p->seed);
+  REQUIRE(lobby.booted(p->start_id));
+}
+
 lb::Hello helloFor(const lb::HostIdentity& h, std::uint8_t tag) {
   lb::Hello x;
   x.app_version = h.app_version;
@@ -101,11 +110,16 @@ TEST_CASE("net_sim_fake_lobby: a lobby's start runs lockstep in step on every pe
     pls.push_back(std::make_unique<lb::PeerLobby>(peers[i]->endpoint, c, helloFor(config.identity, static_cast<std::uint8_t>(i + 1)),
                                                   lb::PeerLimits{}));
   }
+  int boot_ticks[3] = {20, 0, 45};
   auto tickLobbies = [&](int n) {
     for (int t = 0; t < n; ++t) {
       net.advanceBy(kFrameUs);
       hl.tick(net.now());
-      for (auto& p : pls) p->tick(net.now());
+      bootWhenAsked(hl, host, boot_ticks[0]);
+      for (std::size_t i = 0; i < pls.size(); ++i) {
+        pls[i]->tick(net.now());
+        bootWhenAsked(*pls[i], *peers[i], boot_ticks[i + 1]);
+      }
     }
   };
   tickLobbies(120);
@@ -119,16 +133,14 @@ TEST_CASE("net_sim_fake_lobby: a lobby's start runs lockstep in step on every pe
   REQUIRE(hl.started());
   for (auto& p : pls) REQUIRE(p->started());
 
-  // Hand over: every runtime boots with the host's seed, every driver gets the lobby's values.
+  // Hand over: every runtime is booted with the host's seed, every driver gets the lobby's values.
   const auto& hs = *hl.started();
-  host.boot(hs.seed);
   ls::HostDriver hd(host.endpoint, hs.seats, hs.peers, hs.input_delay, host.stepper, padsAt);
   for (const auto& e : hl.takeLeftover()) hd.deliver(e);
   std::vector<std::unique_ptr<ls::PeerDriver>> pds;
   for (std::size_t i = 0; i < peers.size(); ++i) {
     const auto& s = *pls[i]->started();
     CHECK(s.seed == 0xFEED);
-    peers[i]->boot(s.seed);
     pds.push_back(std::make_unique<ls::PeerDriver>(peers[i]->endpoint, s.peers.at(ls::kHostPeer), s.seats,
                                                    static_cast<ls::PeerId>(*pls[i]->self()), s.input_delay,
                                                    peers[i]->stepper, padsAt));
@@ -202,15 +214,17 @@ HandoverResult handoverRoom(std::uint64_t seed, const char* profile) {
     return out;
   };
   bool asked_start = false;
+  // Boots of up to 1.6 s, so any PC can be the last one.
+  int boot_ticks[3] = {static_cast<int>(seed * 7 % 97), static_cast<int>(seed * 31 % 97), static_cast<int>(seed * 53 % 97)};
   for (int t = 0; t < 3000; ++t) {
     net.advanceBy(kFrameUs);
     if (hd) {
       hd->tick(net.now());
     } else {
       hl.tick(net.now());
+      bootWhenAsked(hl, host, boot_ticks[0]);
       if (hl.started()) {
         const auto& hs = *hl.started();
-        host.boot(hs.seed);
         hd = std::make_unique<ls::HostDriver>(host.endpoint, hs.seats, hs.peers, hs.input_delay, host.stepper, padsAt);
         for (const auto& e : hl.takeLeftover()) hd->deliver(e);
       }
@@ -222,6 +236,7 @@ HandoverResult handoverRoom(std::uint64_t seed, const char* profile) {
       }
       lb::PeerLobby& p = *pls[i];
       p.tick(net.now());
+      bootWhenAsked(p, *peers[i], boot_ticks[i + 1]);
       if (p.phase() == lb::LobbyPhase::closed) {
         // A peer lobby that never got in (the link failed on a bad profile) is not this check's.
         if (p.closeReason() == CloseReason::malformed || p.refusedHost() || p.kicked()) {
@@ -237,7 +252,6 @@ HandoverResult handoverRoom(std::uint64_t seed, const char* profile) {
       }
       if (p.started()) {
         const auto& s = *p.started();
-        peers[i]->boot(s.seed);
         pds[i] = std::make_unique<ls::PeerDriver>(peers[i]->endpoint, s.peers.at(ls::kHostPeer), s.seats,
                                                   static_cast<ls::PeerId>(*p.self()), s.input_delay, peers[i]->stepper, padsAt);
         for (const auto& e : p.takeLeftover()) pds[i]->deliver(e);

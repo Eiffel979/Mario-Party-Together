@@ -160,7 +160,17 @@ struct GateRoom {
     for (int t = 0; t < n; ++t) {
       net.advanceBy(kFrameUs);
       lobby->tick(net.now());
-      for (auto& p : pls) p->tick(net.now());
+      if (const auto s = lobby->pendingStart()) {
+        host.boot(s->seed);
+        REQUIRE(lobby->booted(s->start_id));
+      }
+      for (std::size_t i = 0; i < pls.size(); ++i) {
+        pls[i]->tick(net.now());
+        if (const auto s = pls[i]->pendingStart()) {
+          peers[i]->boot(s->seed);
+          REQUIRE(pls[i]->booted(s->start_id));
+        }
+      }
       for (auto& r : raws) {
         if (r->polled) r->poll(net.now());
       }
@@ -180,7 +190,6 @@ struct GateRoom {
   void handOver() {
     const auto& hs = *lobby->started();
     seats = hs.seats;
-    host.boot(hs.seed);
     hd = std::make_unique<ls::HostDriver>(host.endpoint, hs.seats, hs.peers, hs.input_delay, host.stepper, padsAt);
     identity.build_id.fill(3);
     identity.state_format_version = host.runtime.saveState().format_version;
@@ -197,7 +206,6 @@ struct GateRoom {
     for (const auto& e : lobby->takeLeftover()) hd->deliver(e);
     for (std::size_t i = 0; i < peers.size(); ++i) {
       const auto& s = *pls[i]->started();
-      peers[i]->boot(s.seed);
       pds.push_back(std::make_unique<ls::PeerDriver>(peers[i]->endpoint, s.peers.at(ls::kHostPeer), s.seats,
                                                      static_cast<ls::PeerId>(*pls[i]->self()), s.input_delay,
                                                      peers[i]->stepper, padsAt));
