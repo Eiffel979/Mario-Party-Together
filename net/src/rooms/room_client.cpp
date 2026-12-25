@@ -17,6 +17,7 @@ using nlohmann::json;
 constexpr std::uint64_t kEventsTimeoutUs = 35 * kSecondUs;  // the service holds a poll for 25 s
 constexpr std::uint64_t kEventsSpacingUs = kSecondUs;       // however fast the service answers
 constexpr std::uint64_t kPublishSpacingUs = 5 * kSecondUs;  // when the service keeps losing the room
+constexpr std::uint64_t kLeaveUs = 3 * kSecondUs;           // for each step of removing a room
 constexpr std::uint64_t kMaxRetryUs = 15 * kSecondUs;       // well inside the room's 45 s
 
 struct BadAnswer {};
@@ -216,7 +217,12 @@ struct RoomHost::Impl {
   bool reachable = true;
   std::optional<Published> published;
   Changes changed, sent;
-  std::unique_ptr<ApiCall> publishing, listening, patching, deleting;
+  std::unique_ptr<ApiCall> publishing, listening, patching;
+  // The room before this one, on its way out: its publish request if that was not answered yet, then
+  // the room. No other room is published until it is gone.
+  std::unique_ptr<ApiCall> old_publishing, deleting;
+  std::optional<std::uint64_t> old_publishing_until_us;
+  std::optional<Published> old;
   Retry publish_retry, events_retry, patch_retry;
   std::uint64_t events_started_us = 0, publish_started_us = 0;
   std::vector<RoomHostEvent> out;
@@ -232,6 +238,10 @@ struct RoomHost::Impl {
     patching.reset();
     events_retry.ok();
     patch_retry.ok();
+  }
+
+  static Published readPublished(const json& body) {
+    return {hexText(member(body, "room_id"), 32), hexText(member(body, "host_token"), 64), 0};
   }
 
   void publish(std::uint64_t now) {
@@ -260,7 +270,7 @@ struct RoomHost::Impl {
     std::optional<RoomError> error = std::move(answer->error);
     if (!error) {
       try {
-        Published p{hexText(member(answer->body, "room_id"), 32), hexText(member(answer->body, "host_token"), 64), 0};
+        Published p = readPublished(answer->body);
         const std::string code = text(member(answer->body, "invite_code"), 16);
         out.push_back(EvPublished{p.id, code});
         published = std::move(p);
@@ -379,23 +389,45 @@ struct RoomHost::Impl {
     patch_retry.failed(now, e);
   }
 
-  void remove(std::uint64_t now) {
-    if (!deleting) {
-      if (!published) {
-        phase = Phase::closed;
-        return;
+  // Lets go of the current room. Its token may still be on its way, and without it nobody can remove
+  // the room, which would count against this player's 3 open rooms until it expires.
+  void leave() {
+    if (publishing && publishing->sent()) {
+      old_publishing = std::move(publishing);
+      old_publishing_until_us.reset();
+    }
+    publishing.reset();
+    if (published) old = std::move(published);
+    lost();
+  }
+
+  // Removes the old room from the service, best effort. True once nothing of it is left to do.
+  bool removeOld(std::uint64_t now) {
+    if (old_publishing) {
+      if (!old_publishing_until_us) old_publishing_until_us = now + kLeaveUs;
+      const auto answer = old_publishing->poll(now);
+      if (!answer && now < *old_publishing_until_us) return false;
+      old_publishing.reset();
+      if (answer && !answer->error) {
+        try {
+          old = readPublished(answer->body);
+        } catch (const BadAnswer&) {
+        }
       }
+    }
+    if (!old) return true;
+    if (!deleting) {
       ApiCall::Request r;
       r.method = "DELETE";
-      r.target = "/v1/rooms/" + published->id;
-      r.bearer = published->token;
-      r.timeout_us = 3 * kSecondUs;  // else it expires by itself
+      r.target = "/v1/rooms/" + old->id;
+      r.bearer = old->token;
+      r.timeout_us = kLeaveUs;  // else it expires by itself
       deleting = std::make_unique<ApiCall>(context, std::move(r));
     }
-    if (!deleting->poll(now)) return;
+    if (!deleting->poll(now)) return false;
     deleting.reset();
-    published.reset();
-    phase = Phase::closed;
+    old.reset();
+    return true;
   }
 };
 
@@ -404,9 +436,7 @@ RoomHost::~RoomHost() = default;
 
 void RoomHost::open(RoomDescription room, RoomSeats seats, Reachability reachability) {
   Impl& i = *impl_;
-  i.lost();
-  i.publishing.reset();
-  i.deleting.reset();
+  i.leave();
   i.publish_retry.ok();
   i.was_published = false;
   i.running = false;
@@ -443,9 +473,7 @@ void RoomHost::setReachability(Reachability reachability) {
 }
 
 void RoomHost::close() {
-  impl_->publishing.reset();
-  impl_->listening.reset();
-  impl_->patching.reset();
+  impl_->leave();
   impl_->phase = Impl::Phase::closing;
 }
 
@@ -454,8 +482,9 @@ bool RoomHost::closed() const { return impl_->phase == Impl::Phase::closed; }
 std::vector<RoomHostEvent> RoomHost::poll(std::uint64_t now_us) {
   Impl& i = *impl_;
   i.context.poll(now_us);
-  if (i.phase == Impl::Phase::closing) i.remove(now_us);
-  if (i.phase == Impl::Phase::open) {
+  const bool alone = i.removeOld(now_us);
+  if (alone && i.phase == Impl::Phase::closing) i.phase = Impl::Phase::closed;
+  if (alone && i.phase == Impl::Phase::open) {
     if (!i.published) i.publish(now_us);
     if (i.published) i.listen(now_us);
     if (i.published) i.patch(now_us);

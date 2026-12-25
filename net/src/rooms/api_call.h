@@ -64,6 +64,8 @@ class ApiCall {
   ApiCall& operator=(const ApiCall&) = delete;
 
   std::optional<Answer> poll(std::uint64_t now_us);  // the answer, once
+  // Whether the request itself is on its way, so that the service may already have acted on it.
+  bool sent() const { return step_ == Step::answer; }
 
  private:
   enum class Step : std::uint8_t { fresh, addresses, attest, answer, done };

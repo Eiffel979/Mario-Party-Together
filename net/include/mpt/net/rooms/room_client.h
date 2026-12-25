@@ -139,12 +139,15 @@ class RoomHost {
   RoomHost(const RoomHost&) = delete;
   RoomHost& operator=(const RoomHost&) = delete;
 
+  // Replaces the room that is open, if any: the old one is removed from the service first, which can
+  // take as long as close().
   void open(RoomDescription room, RoomSeats seats, Reachability reachability);
   // Sent to the service with the next poll(), several changes in one request.
   void setSeats(const RoomSeats& seats);
   void setRunning(bool running);
   void setReachability(Reachability reachability);
-  // Removes the room from the service, best effort. Keep polling until closed().
+  // Removes the room from the service, best effort. Keep polling until closed(): at most 3 s for the
+  // answer to a publish request that is on its way, and 3 s for the removal.
   void close();
   bool closed() const;
 

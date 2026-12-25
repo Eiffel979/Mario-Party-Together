@@ -379,6 +379,92 @@ TEST_CASE("room host: close removes the room and does not wait for long") {
   CHECK(h.http.open.empty());
 }
 
+TEST_CASE("room host: closing while a publish request is on its way still removes the room") {
+  Host h;
+  h.host.open(description(), {4, 1, 2, 1}, kHere);
+  SUBCASE("before it was sent") {
+    h.host.close();
+    h.host.poll(h.now);
+    CHECK(h.host.closed());
+    CHECK(h.http.next == 1);
+  }
+  SUBCASE("answered") {
+    h.host.poll(h.now);
+    h.host.close();
+    h.now += 2 * kSecond;
+    h.host.poll(h.now);
+    CHECK_FALSE(h.host.closed());
+    h.http.answer("POST /v1/rooms", 201, published());
+    CHECK(h.host.poll(h.now).empty());  // not announced
+    CHECK_FALSE(h.host.closed());
+    CHECK(h.http.find("DELETE /v1/rooms/" + kRoomId)->request.bearer == kToken);
+    CHECK(h.http.open.size() == 1);
+    h.http.answer("DELETE", 204);
+    h.host.poll(h.now);
+    CHECK(h.host.closed());
+  }
+  SUBCASE("refused") {
+    h.host.poll(h.now);
+    h.host.close();
+    h.http.answer("POST /v1/rooms", 429, {{"error", "rate_limited"}}, 60);
+    CHECK(h.host.poll(h.now).empty());
+    CHECK(h.host.closed());
+  }
+  SUBCASE("no answer") {
+    h.host.poll(h.now);
+    h.host.close();
+    h.host.poll(h.now);
+    h.now += 3 * kSecond - 1;
+    h.host.poll(h.now);
+    CHECK_FALSE(h.host.closed());
+    h.now += 1;
+    h.host.poll(h.now);
+    CHECK(h.host.closed());
+    CHECK(h.http.open.empty());
+  }
+}
+
+TEST_CASE("room host: opening another room first removes the one before") {
+  RoomDescription other = description();
+  other.name = "Saturday";
+  for (const std::string before : {"published", "being published", "being closed"}) {
+    for (const bool answered : {true, false}) {
+      CAPTURE(before);
+      CAPTURE(answered);
+      Host h;
+      if (before == "being published") {
+        h.host.open(description(), {4, 1, 2, 1}, kHere);
+        h.host.poll(h.now);
+      } else {
+        h.opened();
+        h.host.setRunning(true);
+      }
+      if (before == "being closed") {
+        h.host.close();
+        h.host.poll(h.now);
+      }
+      h.host.open(other, {4, 1, 0, 3}, kHere);
+      CHECK(h.host.poll(h.now).empty());
+      REQUIRE(h.http.open.size() == 1);
+      if (before == "being published") {
+        h.http.answer("POST /v1/rooms", 201, published());
+        CHECK(h.host.poll(h.now).empty());
+        REQUIRE(h.http.open.size() == 1);
+      }
+      CHECK(h.http.find("DELETE /v1/rooms/" + kRoomId)->request.bearer == kToken);
+      if (answered) h.http.answer("DELETE", 204);
+      else h.now += 3 * kSecond;
+      h.host.poll(h.now);
+      REQUIRE(h.http.open.size() == 1);
+      CHECK(h.http.body("POST /v1/rooms")["name"] == "Saturday");
+      h.http.answer("POST /v1/rooms", 201, published());
+      CHECK(h.poll<EvPublished>().size() == 1);
+      CHECK(h.http.find("PATCH") == nullptr);  // the new room is in the lobby, whatever the old one was
+      CHECK_FALSE(h.host.closed());
+    }
+  }
+}
+
 TEST_CASE("room host: the password is sent as a salt and a verifier only") {
   Host h;
   RoomDescription d = description();

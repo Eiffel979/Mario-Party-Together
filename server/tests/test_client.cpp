@@ -159,6 +159,30 @@ TEST_CASE("client: a whole party over the system's HTTP client") {
   CHECK(result<RoomError>(browser).code == "no_such_room");
 }
 
+TEST_CASE("client: opening and closing quickly leaves no room behind") {
+  mpt::server::RoomService rooms(mpt::server::test::SeededRandom(3));
+  Server server(rooms, "127.0.0.1", 0);
+  REQUIRE(server.port);
+  const auto address = parseServiceUrl("http://127.0.0.1:" + std::to_string(*server.port), true);
+  const auto http = makeSystemHttpClient(*address);
+  if (!http) return;
+  RoomHost host(RoomService{http.get(), *address});
+  const auto open = [&] { host.open(description(), {4, 1, 2, 1}, {NatMapping::unknown, {}}); };
+  for (int i = 0; i < 4; ++i) {  // 3 rooms are allowed at once
+    open();
+    host.poll(nowUs());
+    if (i % 2 == 0) continue;  // replaced by the next open()
+    host.close();
+    wait([&]() -> std::optional<bool> {
+      host.poll(nowUs());
+      return host.closed() ? std::optional(true) : std::nullopt;
+    });
+  }
+  open();
+  next<EvPublished>(host);
+  CHECK(rooms.roomCount() == 1);
+}
+
 TEST_CASE("client: both address families are vouched for through one name") {
   mpt::server::RoomService rooms(mpt::server::test::SeededRandom(2));
   Server four(rooms, "127.0.0.1", 0);
