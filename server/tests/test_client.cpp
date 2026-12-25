@@ -3,9 +3,12 @@
 
 #include <doctest/doctest.h>
 
+#include <array>
+#include <atomic>
 #include <chrono>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <variant>
 #include <vector>
@@ -213,8 +216,7 @@ TEST_CASE("client: both address families are vouched for through one name") {
     return result<JoinGrant>(browser).candidates;
   };
   CHECK(offered() == mine);
-  // ::2 is in the /64 of ::1, the address the service sees. A change is attested again, over
-  // connections that are open by now: each keeps to its family.
+  // ::2 is in the /64 of ::1, the address the service sees. A change is attested again.
   const std::vector moved{manual("127.0.0.1", 4002), manual("::2", 4003)};
   host.setReachability({NatMapping::unknown, moved});
   wait([&]() -> std::optional<bool> {
@@ -224,6 +226,76 @@ TEST_CASE("client: both address families are vouched for through one name") {
     }
     return offered() == moved ? std::optional(true) : std::nullopt;
   });
+}
+
+TEST_CASE("client: an open connection is not used for the other address family") {
+  const auto who = [](const httplib::Request& q, httplib::Response& r) { r.set_content(q.remote_addr, "text/plain"); };
+  httplib::Server four, six;
+  four.Get("/", who);
+  six.Get("/", who);
+  const int port = four.bind_to_any_port("127.0.0.1");
+  REQUIRE(port > 0);
+  if (!six.bind_to_port("::1", port)) return;  // no IPv6 loopback here
+  std::thread one([&] { four.listen_after_bind(); });
+  std::thread two([&] { six.listen_after_bind(); });
+  four.wait_until_ready();
+  six.wait_until_ready();
+  if (const auto http = makeSystemHttpClient({false, "rooms.invalid", static_cast<std::uint16_t>(port)})) {
+    for (const char* ip : {"127.0.0.1", "::1", "127.0.0.1", "::1"}) {
+      HttpRequest r;
+      r.method = "GET";
+      r.target = "/";
+      r.max_body = 100;
+      r.connect_to = parseIpLiteral(ip);
+      const auto id = http->start(r);
+      CHECK(wait([&] { return http->poll(id); }).body == ip);
+    }
+  }
+  four.stop();
+  six.stop();
+  one.join();
+  two.join();
+}
+
+TEST_CASE("client: a request that did not get there is told from one that was not answered") {
+  // Reads what comes first on each connection and hangs up; a TLS greeting gets a plain answer.
+  struct Rude : httplib::Server {
+    std::atomic<int> requests{0};
+    bool process_and_close_socket(socket_t s) override {
+      std::array<char, 4096> in{};
+      const auto n = ::recv(s, in.data(), static_cast<int>(in.size()), 0);
+      constexpr std::string_view kPlain = "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n";
+      if (n > 0 && in[0] == 0x16) ::send(s, kPlain.data(), static_cast<int>(kPlain.size()), 0);
+      else ++requests;
+      httplib::detail::close_socket(s);
+      return true;
+    }
+  } server;
+  const int port = server.bind_to_any_port("127.0.0.1");
+  REQUIRE(port > 0);
+  std::thread thread([&] { server.listen_after_bind(); });
+  server.wait_until_ready();
+  const auto post = [&](bool tls) -> std::optional<HttpResponse> {
+    const auto http = makeSystemHttpClient({tls, "127.0.0.1", static_cast<std::uint16_t>(port)});
+    if (!http) return std::nullopt;
+    HttpRequest r;
+    r.method = "POST";
+    r.target = "/v1/rooms";
+    r.body = "{}";
+    r.bearer = std::string(64, 'a');
+    r.max_body = 100;
+    const auto id = http->start(r);
+    return wait([&] { return http->poll(id); });
+  };
+  if (const auto secure = post(true)) {
+    CHECK(secure->failure == HttpResponse::Failure::unreachable);
+    CHECK(secure->status == 0);
+    CHECK(server.requests == 0);  // nothing was sent in the clear, the host token least of all
+    CHECK(post(false)->failure == HttpResponse::Failure::cut_off);
+    CHECK(server.requests > 0);
+  }
+  server.stop();
+  thread.join();
 }
 
 TEST_CASE("client: the system's HTTP client stops at the size limit, on refusal and on cancel") {

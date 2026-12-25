@@ -231,10 +231,18 @@ TEST_CASE("room host: an empty answer that comes at once does not make it hurry"
     h.http.answer("GET", 200, {{"events", json::array()}});
     h.host.poll(h.now);
     CHECK(h.http.open.empty());
-    h.now += kSecond;
+    h.now += kSecond - 1;
+    h.host.poll(h.now);
+    CHECK(h.http.open.empty());
+    h.now += 1;
     h.host.poll(h.now);
     CHECK(h.http.open.size() == 1);
   }
+  h.now += 25 * kSecond;  // held as long as usual: the next one follows at once
+  h.http.answer("GET", 200, {{"events", json::array()}});
+  h.host.poll(h.now);
+  h.host.poll(h.now);
+  CHECK(h.http.open.size() == 1);
 }
 
 TEST_CASE("room host: a room the service lost is published again as it is now") {
@@ -336,6 +344,61 @@ TEST_CASE("room host: a refused address is reported and holds nothing else back"
   }
 }
 
+TEST_CASE("room host: a candidate change that did not get through is sent again") {
+  Host h;
+  h.opened();
+  Reachability moved = kHere;
+  moved.candidates[0].address = ip("192.0.2.1", 4001);
+  h.host.setReachability(moved);
+  h.host.poll(h.now);
+  std::uint64_t wait = kSecond;
+  SUBCASE("no answer") { h.http.fail("PATCH"); }
+  SUBCASE("rate limited") {
+    h.http.answer("PATCH", 429, {{"error", "rate_limited"}}, 30);
+    wait = 30 * kSecond;
+  }
+  h.host.poll(h.now);
+  h.now += wait - 1;
+  h.host.poll(h.now);
+  CHECK(h.http.find("PATCH") == nullptr);
+  h.now += 1;
+  h.host.poll(h.now);
+  CHECK(h.http.body("PATCH")["candidates"][0]["port"] == 4001);
+  h.http.answer("PATCH", 204);
+  h.host.poll(h.now);
+  // From here on these are the ones that worked: a refused change goes back to them.
+  h.host.setReachability({NatMapping::unknown, {{CandidateKind::manual, ip("198.51.100.9", 1)}}});
+  h.host.poll(h.now);
+  h.http.answer("PATCH", 422, {{"error", "address_not_yours"}, {"field", "candidates"}});
+  CHECK(h.poll<EvAddressRefused>().size() == 1);
+  h.now += 4 * kSecond;
+  h.http.answer("GET", 404, {{"error", "no_such_room"}});
+  h.host.poll(h.now);
+  h.host.poll(h.now);
+  CHECK(h.http.body("POST /v1/rooms")["candidates"][0]["port"] == 4001);
+}
+
+TEST_CASE("room host: a token the service no longer accepts is a lost room") {
+  Host h;
+  h.opened();
+  h.now += 10 * kSecond;
+  h.http.answer("GET", 403, {{"error", "forbidden"}});
+  h.host.poll(h.now);
+  h.host.poll(h.now);
+  REQUIRE(h.http.find("POST /v1/rooms") != nullptr);
+  SUBCASE("published again") {
+    h.http.answer("POST", 201, published());
+    CHECK(h.poll<EvPublished>().size() == 1);
+  }
+  SUBCASE("a refusal that will not pass ends it") {
+    h.http.answer("POST", 422, {{"error", "name_rejected"}, {"field", "name"}});
+    CHECK(h.poll<EvPublishFailed>().size() == 1);
+    h.now += 100 * kSecond;
+    h.host.poll(h.now);
+    CHECK(h.http.open.empty());
+  }
+}
+
 TEST_CASE("room host: a refusal stops it, an unreachable service does not") {
   Host h;
   h.host.open(description(), {4, 1, 2, 1}, kHere);
@@ -375,9 +438,15 @@ TEST_CASE("room host: rate limited while publishing again waits as long as the s
   h.http.answer("GET", 404, {{"error", "no_such_room"}});
   h.host.poll(h.now);
   h.host.poll(h.now);
-  h.http.answer("POST", 429, {{"error", "rate_limited"}}, 40);
+  std::uint32_t asked = 40, waited = 40;
+  SUBCASE("as asked") {}
+  SUBCASE("but never more than an hour") {
+    asked = 1'000'000;
+    waited = 3600;
+  }
+  h.http.answer("POST", 429, {{"error", "rate_limited"}}, asked);
   CHECK(h.poll<EvPublishFailed>().empty());
-  h.now += 39 * kSecond;
+  h.now += (waited - 1) * kSecond;
   h.host.poll(h.now);
   CHECK(h.http.open.empty());
   h.now += kSecond;
