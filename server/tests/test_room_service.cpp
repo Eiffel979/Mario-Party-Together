@@ -3,7 +3,11 @@
 // tested there, against both implementations.
 #include <doctest/doctest.h>
 
+#include <algorithm>
+#include <cstdint>
+#include <span>
 #include <string>
+#include <vector>
 
 #include <nlohmann/json.hpp>
 
@@ -61,10 +65,28 @@ struct Api {
 TEST_CASE("service: full at 1000 rooms, and free again when they expire") {
   Api api;
   for (std::uint32_t i = 0; i < kMaxRooms; ++i) REQUIRE(api.publish(i)["status"] == 201);
-  CHECK(api.publish(5000)["error"] == "service_full");
+  CHECK(api.publish(5000) == json{{"api_version", 1}, {"error", "service_full"}, {"status", 503}});
   api.now += kTtlMs;
   CHECK(api.publish(5000)["status"] == 201);
   CHECK(api.service.roomCount() == 1);
+}
+
+TEST_CASE("service: the room id, the code and the host token are separate random draws") {
+  std::vector<std::size_t> draws;
+  Api api;
+  api.service = RoomService([&draws](std::span<std::uint8_t> out) {
+    draws.push_back(out.size());
+    std::fill(out.begin(), out.end(), static_cast<std::uint8_t>(draws.size()));
+  });
+  const json room = api.publish(1);
+  CHECK(draws == std::vector<std::size_t>{32, 16, 5, 32});  // the counters' key, then the room's
+  const auto repeated = [](const char* digits, int n) {
+    std::string s;
+    while (n-- > 0) s += digits;
+    return s;
+  };
+  CHECK(room["room_id"] == repeated("02", 16));
+  CHECK(room["host_token"] == repeated("04", 32));
 }
 
 TEST_CASE("service: attest tokens and counters are bounded and run out") {
