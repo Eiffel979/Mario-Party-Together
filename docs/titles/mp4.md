@@ -2268,4 +2268,5 @@ Frame begin and end, buffer maps, presentation, opening the SQLite caches and th
 - Game behaviour did not change: every checkpoint equals the trail recorded before the change, and the null and Dawn hashes agree at the saved frames.
 - In the saved files, the 40 KiB below the stacks are zero. The Dawn and null states differ only in words that hold module addresses (fixed base, another build) and in words made from the build's stack guard constant. None is a host address.
 - GX scenes on Dawn: results identical to the ones recorded before the change.
-- Not run: Linux, a full ASan build of the module, and Dawn on Vulkan.
+- Linux CI builds the module (compile only) and passes the SDK and null-backend GX tests. The SDK tests pass under ASan (128 cases; the probe tests are left out there).
+- Not run: the game on Linux, a full ASan build of the module, and Dawn on Vulkan.
