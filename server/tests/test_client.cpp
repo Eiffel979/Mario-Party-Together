@@ -134,12 +134,18 @@ TEST_CASE("client: a whole party over the system's HTTP client") {
   const auto grant = result<JoinGrant>(browser);
   CHECK(grant.host_key == description().host_key);
   CHECK(grant.candidates == std::vector{reflexive("127.0.0.1", 4000)});
+  Candidate foreign = reflexive("192.0.2.1", 5000);
+  foreign.kind = CandidateKind::manual;
+  browser.join(found.room_id, {NatMapping::unknown, {foreign}}, passwordVerifier(*found.password_salt, "sesame"));
+  CHECK(result<RoomError>(browser).kind == RoomError::Kind::address_not_yours);
   const auto joiner = next<EvJoiner>(host);
   CHECK(joiner.join_id == grant.join_id);
   CHECK(joiner.punch_token == grant.punch_token);
   CHECK(joiner.candidates == guest.candidates);
 
+  host.setReachability({NatMapping::unknown, {foreign}});
   host.setRunning(true);
+  next<EvAddressRefused>(host);
   wait([&]() -> std::optional<bool> {
     host.poll(nowUs());
     browser.lookUp(published.invite_code);
@@ -169,7 +175,10 @@ TEST_CASE("client: both address families are vouched for through one name") {
     CHECK(host == "rooms.invalid");
     return std::vector{*parseIpLiteral("::1"), *parseIpLiteral("127.0.0.1")};
   }};
-  const std::vector mine{reflexive("127.0.0.1", 4000), reflexive("::1", 4001)};
+  const auto manual = [](const char* ip, std::uint16_t port) {
+    return Candidate{CandidateKind::manual, reflexive(ip, port).address};
+  };
+  const std::vector mine{reflexive("127.0.0.1", 4000), manual("::1", 4001)};
   RoomHost host(service);
   RoomDescription d = description();
   d.password.clear();
@@ -182,7 +191,7 @@ TEST_CASE("client: both address families are vouched for through one name") {
   };
   CHECK(offered() == mine);
   // A change is attested again, over connections that are open by now: each keeps to its family.
-  const std::vector moved{reflexive("127.0.0.1", 4002), reflexive("::1", 4003)};
+  const std::vector moved{manual("127.0.0.1", 4002), manual("::1", 4003)};
   host.setReachability({NatMapping::unknown, moved});
   wait([&]() -> std::optional<bool> {
     for (int i = 0; i < 100; ++i) {  // time for the change: joins are limited to 20 a minute

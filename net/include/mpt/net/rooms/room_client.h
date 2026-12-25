@@ -71,6 +71,10 @@ struct RoomError {
     unreachable,  // no answer: no network, no service, or it took too long
     bad_answer,   // an answer that is not the API's
     refused,      // `code` says why (P2-36 amendment, item 3)
+    // A manual candidate is not an address the service saw this player at (item 5). A typing error,
+    // another connection than the one in use, or an IPv6 address other than the one Windows sends
+    // from. Nothing was published, changed or joined.
+    address_not_yours,
   };
   Kind kind = Kind::unreachable;
   std::string code;                 // refused only, e.g. "name_rejected"
@@ -78,8 +82,8 @@ struct RoomError {
   std::uint32_t retry_after_s = 0;  // refused with rate_limited
 };
 
-// What the caller's NAT and candidates are now. Reflexive and UPnP candidates of both families are
-// attested automatically (R15-22).
+// What the caller's NAT and candidates are now. All but LAN candidates must be on the player's own
+// public addresses; those of both families are attested automatically (R15-22).
 struct Reachability {
   NatMapping nat = NatMapping::unknown;
   std::vector<Candidate> candidates;
@@ -119,11 +123,14 @@ struct EvJoiner {
 struct EvPublishFailed {
   RoomError error;
 };
+// setReachability() named a manual candidate that is not this player's address (address_not_yours).
+// The room stays open with the candidates it had; other changes made at the same time are sent.
+struct EvAddressRefused {};
 // The service has not been reachable, or is again. RoomHost keeps trying by itself.
 struct EvServiceReachable {
   bool reachable = false;
 };
-using RoomHostEvent = std::variant<EvPublished, EvJoiner, EvPublishFailed, EvServiceReachable>;
+using RoomHostEvent = std::variant<EvPublished, EvJoiner, EvPublishFailed, EvAddressRefused, EvServiceReachable>;
 
 class RoomHost {
  public:

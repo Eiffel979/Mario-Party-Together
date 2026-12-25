@@ -249,6 +249,56 @@ TEST_CASE("room host: changes are sent together, one request at a time, and agai
   CHECK(h.http.find("PATCH") == nullptr);
 }
 
+TEST_CASE("room host: a refused address is reported and holds nothing else back") {
+  Host h;
+  h.opened();
+  Reachability foreign = kHere;
+  foreign.candidates[0].address = ip("198.51.100.9", 4000);
+  h.host.setReachability(foreign);
+  h.host.setSeats({4, 2, 2, 0});
+  h.host.setRunning(true);
+  h.host.poll(h.now);
+  CHECK(h.http.body("PATCH")["candidates"][0]["ip"] == "198.51.100.9");
+  h.http.answer("PATCH", 422, {{"error", "address_not_yours"}, {"field", "candidates"}});
+  CHECK(h.poll<EvAddressRefused>().size() == 1);
+  h.host.poll(h.now);
+  CHECK(h.http.body("PATCH") == json::parse(R"({"seats":{"total":4,"humans":2,"cpus":2,"free":0},"state":"running"})"));
+  h.http.answer("PATCH", 204);
+  CHECK(h.poll<EvAddressRefused>().empty());
+  h.host.poll(h.now);
+  CHECK(h.http.find("PATCH") == nullptr);
+
+  SUBCASE("a lost room comes back with the address that worked") {
+    h.now += 10 * kSecond;
+    h.http.answer("GET", 404, {{"error", "no_such_room"}});
+    h.host.poll(h.now);
+    h.host.poll(h.now);
+    CHECK(h.http.body("POST /v1/rooms")["candidates"][0]["ip"] == "192.0.2.1");
+  }
+  SUBCASE("the same address can be tried again") {
+    h.host.setReachability(foreign);
+    h.host.poll(h.now);
+    CHECK(h.http.body("PATCH")["candidates"][0]["ip"] == "198.51.100.9");
+    h.host.setReachability(kHere);  // corrected before the answer: that one is sent
+    h.http.answer("PATCH", 422, {{"error", "address_not_yours"}, {"field", "candidates"}});
+    h.host.poll(h.now);
+    h.host.poll(h.now);
+    CHECK(h.http.body("PATCH")["candidates"][0]["ip"] == "192.0.2.1");
+  }
+  SUBCASE("a first room is not published") {
+    Host other;
+    other.host.open(description(), {4, 1, 2, 1}, foreign);
+    other.host.poll(other.now);
+    other.http.answer("POST", 422, {{"error", "address_not_yours"}, {"field", "candidates"}});
+    const auto e = other.poll<EvPublishFailed>();
+    REQUIRE(e.size() == 1);
+    CHECK(e[0].error.kind == RoomError::Kind::address_not_yours);
+    other.now += 100 * kSecond;
+    other.host.poll(other.now);
+    CHECK(other.http.open.empty());
+  }
+}
+
 TEST_CASE("room host: a refusal stops it, an unreachable service does not") {
   Host h;
   h.host.open(description(), {4, 1, 2, 1}, kHere);
@@ -530,6 +580,40 @@ TEST_CASE("room client: picks the address family its candidates need, and attest
     }
     CHECK(http.open[0].request.target == "/v1/join");
     CHECK(http.open[0].request.connect_to == four);
+  }
+  SUBCASE("a manual candidate of the other family") {
+    RoomBrowser b(RoomService{&http, {true, "rooms.example", 443}, lookup({six, four})});
+    const Candidate typed6{CandidateKind::manual, ip("2001:db8:1::1", 7)};
+    b.join(kRoomId, {NatMapping::unknown, {mine4, typed6}});
+    CHECK(sent(b, kSecond).connect_to == six);
+    SUBCASE("attested") {
+      http.answer("POST /v1/attest", 200, {{"attest_token", std::string(64, 'f')}, {"ttl_s", 60}});
+      const HttpRequest join = sent(b, kSecond);
+      CHECK(join.connect_to == four);
+      CHECK(json::parse(join.body)["attest_tokens"] == json::array({std::string(64, 'f')}));
+    }
+    SUBCASE("no way out over IPv6: the service says whose address it is not") {
+      http.fail("POST /v1/attest");
+      CHECK_FALSE(json::parse(sent(b, kSecond).body).contains("attest_tokens"));
+      http.answer("POST /v1/join", 422, {{"error", "address_not_yours"}, {"field", "candidates"}});
+      const auto r = b.poll(kSecond);
+      REQUIRE(r.size() == 1);
+      CHECK(std::get<RoomError>(r[0].value).kind == RoomError::Kind::address_not_yours);
+    }
+    SUBCASE("too many requests is not a wrong address") {
+      http.answer("POST /v1/attest", 429, {{"error", "rate_limited"}}, 60);
+      const auto r = b.poll(kSecond);
+      REQUIRE(r.size() == 1);
+      CHECK(std::get<RoomError>(r[0].value).code == "rate_limited");
+      CHECK(std::get<RoomError>(r[0].value).retry_after_s == 60);
+      CHECK(http.open.empty());
+    }
+  }
+  SUBCASE("one manual candidate goes out over its own family") {
+    RoomBrowser b(RoomService{&http, {true, "rooms.example", 443}, lookup({four, six})});
+    b.join(kRoomId, {NatMapping::unknown, {{CandidateKind::manual, ip("2001:db8:1::1", 7)}}});
+    CHECK(sent(b, kSecond).target == "/v1/join");
+    CHECK(http.open[0].request.connect_to == six);
   }
   SUBCASE("one family") {
     RoomBrowser b(RoomService{&http, {true, "rooms.example", 443}, lookup({four, six})});

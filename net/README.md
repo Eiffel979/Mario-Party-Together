@@ -90,9 +90,13 @@ The service itself is in `server/`.
   part of the build keeps this player out of a room.
 - Neither blocks nor reads a clock: call `poll(now)` with a monotonic time, on any thread but always the
   same one. Nothing here belongs in game logic.
-- Reflexive and UPnP candidates of both address families are attested automatically (R15-22): the client
-  looks the service's name up itself and connects to an address of the family it needs. That uses a
-  WinHTTP option of Windows 10 21H1; on older versions one family's candidate may be dropped.
+- Reflexive, UPnP and manual candidates of both address families are attested automatically (R15-22): the
+  client looks the service's name up itself and connects to an address of the family it needs. That uses
+  a WinHTTP option of Windows 10 21H1; on older versions one family's candidate may be dropped, or refused
+  if it is a manual one.
+- A manual candidate must be on the player's own public address. If not, the service refuses the request
+  and the client says so with `RoomError::Kind::address_not_yours`, or `EvAddressRefused` for a room that is
+  already open. That room keeps its old candidates, and other changes still go through.
 - Answers are capped at 4 KiB (64 KiB and 50 rooms for the list) and range-checked.
 - `makeSystemHttpClient` returns `nullptr` on Linux until the Linux track adds libcurl (R15-3).
 

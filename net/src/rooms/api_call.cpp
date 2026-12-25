@@ -19,10 +19,10 @@ const char* kindName(CandidateKind kind) {
   return "manual";
 }
 
-// The service drops these candidates unless it saw or attested their address.
+// The service drops these candidates (or refuses the request, for a manual one) unless it saw or
+// attested their address.
 bool needsVouching(const Candidate& c, NetAddress::Family family) {
-  return c.address.family == family &&
-         (c.kind == CandidateKind::server_reflexive || c.kind == CandidateKind::upnp);
+  return c.address.family == family && c.kind != CandidateKind::lan;
 }
 
 bool isCode(const std::string& s) {
@@ -47,6 +47,7 @@ ApiCall::Answer read(const HttpResponse& r) {
   // 5xx is the service being down, in its own words or in its host's. A full service is an answer.
   if (r.status >= 500 && code != "service_full") return failed(RoomError::Kind::unreachable);
   if (!isCode(code)) return failed(RoomError::Kind::bad_answer);
+  if (code == "address_not_yours") return failed(RoomError::Kind::address_not_yours);
   RoomError e{RoomError::Kind::refused, std::move(code), {}, r.retry_after_s};
   if (body.contains("field") && body["field"].is_string() && isCode(body["field"].get<std::string>())) {
     e.field = body["field"].get<std::string>();
@@ -165,10 +166,19 @@ std::optional<ApiCall::Answer> ApiCall::poll(std::uint64_t now_us) {
     if (!r && now_us < attest_deadline_us_) return std::nullopt;
     if (!r) context_.http().cancel(running_);
     running_ = 0;
-    // Without a token the IPv6 candidate is dropped by the service and the IPv4 one still works.
+    // Without a token a reflexive IPv6 candidate is dropped by the service, and the IPv4 one still
+    // works. A manual one is refused, which is right if this player has no way out over IPv6, but
+    // not if the service was only too busy to look: then that is the answer.
     std::vector<std::string> tokens;
     if (r) {
-      const Answer a = read(*r);
+      Answer a = read(*r);
+      const bool manual = std::any_of(request_.candidates.begin(), request_.candidates.end(), [](const Candidate& c) {
+        return c.kind == CandidateKind::manual && c.address.family == NetAddress::Family::ipv6;
+      });
+      if (manual && a.error && a.error->kind == RoomError::Kind::refused) {
+        step_ = Step::done;
+        return a;
+      }
       if (!a.error && a.body.is_object() && a.body.contains("attest_token") && a.body["attest_token"].is_string()) {
         tokens.push_back(a.body["attest_token"].get<std::string>());
       }

@@ -210,6 +210,7 @@ struct RoomHost::Impl {
   json password;  // null, or the salt and verifier
   RoomSeats seats;
   Reachability reachability;
+  Reachability offered, accepted;  // in the request on its way; what the service has
   bool running = false;
   bool was_published = false;
   bool reachable = true;
@@ -248,6 +249,7 @@ struct RoomHost::Impl {
                 {"region", room.region}, {"nat", natName(reachability.nat)}, {"host_key", hex(room.host_key)},
                 {"password", password}, {"candidates", candidatesToJson(reachability.candidates)}};
       r.candidates = reachability.candidates;
+      offered = reachability;
       changed = {false, running, false};  // a new room starts in the lobby
       publishing = std::make_unique<ApiCall>(context, std::move(r));
       publish_started_us = now;
@@ -262,6 +264,7 @@ struct RoomHost::Impl {
         const std::string code = text(member(answer->body, "invite_code"), 16);
         out.push_back(EvPublished{p.id, code});
         published = std::move(p);
+        accepted = offered;
         was_published = true;
         publish_retry.ok();
         setReachable(true);
@@ -270,7 +273,7 @@ struct RoomHost::Impl {
         error = badAnswer();
       }
     }
-    if (error->kind == RoomError::Kind::refused) {
+    if (error->kind == RoomError::Kind::refused || error->kind == RoomError::Kind::address_not_yours) {
       setReachable(true);
       // Publishing again during play: these pass with time. The first time the player should know.
       const bool passes = error->code == "rate_limited" || error->code == "too_many_rooms" || error->code == "service_full";
@@ -345,6 +348,7 @@ struct RoomHost::Impl {
         r.body["nat"] = natName(reachability.nat);
         r.body["candidates"] = candidatesToJson(reachability.candidates);
         r.candidates = reachability.candidates;
+        offered = reachability;
       }
       sent = std::exchange(changed, {});
       patching = std::make_unique<ApiCall>(context, std::move(r));
@@ -354,9 +358,19 @@ struct RoomHost::Impl {
     patching.reset();
     if (!answer->error) {
       patch_retry.ok();
+      if (sent.reachability) accepted = offered;
       return;
     }
     const RoomError& e = *answer->error;
+    if (e.kind == RoomError::Kind::address_not_yours) {
+      // The service changed nothing at all. The rest is sent again without the candidates, and a
+      // room published again later has the ones that worked.
+      out.push_back(EvAddressRefused{});
+      changed.seats |= sent.seats;
+      changed.running |= sent.running;
+      if (!changed.reachability) reachability = accepted;
+      return;
+    }
     // Any other refusal would only repeat. The events request notices a lost room.
     if (e.kind == RoomError::Kind::refused && e.code != "rate_limited") return;
     changed.seats |= sent.seats;
