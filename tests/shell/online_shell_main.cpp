@@ -1,0 +1,267 @@
+// mpt_shell_online <scenario> [shell options]: online games in the real shell loop.
+//
+// The overlay stands in for the launcher after the lobby's Go: it gives the shell one side of a
+// simulated room (support/online_room.h) and plays the other side in update(). The simulator follows
+// the shell's clock. The other PC must always hear at once how the game ended; its 10 s timeout
+// would mean the shell went away without a word.
+//
+//   menu          an open menu does not stop the game; requestStop ends it for the other PC
+//   peer          the shell is the joining PC; requestStop leaves, and the host notices
+//   fail          the title does not boot
+//   replace       an offline session replaces the game: the goodbye is out before that title boots,
+//                 and the new session has sound (checked by CTest on --stats)
+//   twice         a second start replaces one that is still queued
+//   quit          the application quits during the game
+//   quit_pending  the application quits while the start is still queued
+
+#define SDL_MAIN_HANDLED
+#include <SDL3/SDL_main.h>
+#include <SDL3/SDL_timer.h>
+
+#include <cstdint>
+#include <cstdio>
+#include <functional>
+#include <memory>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "../support/audible_runtime.h"
+#include "../support/online_room.h"
+#include "app.h"
+#include "fake_title.h"
+#include "overlay.h"
+#include "ui_host.h"
+
+namespace {
+
+namespace ls = mpt::net::lockstep;
+using mpt::test::OnlineRoom;
+
+constexpr std::uint64_t kSecondUs = 1'000'000;
+constexpr std::uint64_t kStepUs = 5'000;
+constexpr std::uint64_t kSoonUs = 3 * kSecondUs;     // far below the 10 s of a lost connection
+constexpr std::uint64_t kGiveUpUs = 40 * kSecondUs;  // the whole run
+
+std::uint64_t shell_now_us() { return SDL_GetTicksNS() / 1000; }
+
+ls::Pads no_input(std::uint64_t) { return {}; }
+
+// The other PC: its driver, and the simulated time.
+struct OtherPc {
+  explicit OtherPc(bool shell_is_peer) : room("lan", shell_now_us(), 1'000) {
+    if (!room.ready()) return;
+    if (shell_is_peer) {
+      host = room.host_driver(no_input);
+    } else {
+      peer = room.peer_driver(no_input);
+    }
+  }
+  void advance_to(std::uint64_t t) {
+    while (room.sim.now() < t) {
+      room.sim.advanceBy(std::min(kStepUs, t - room.sim.now()));
+      if (host) host->tick(room.sim.now());
+      if (peer) peer->tick(room.sim.now());
+    }
+  }
+  std::size_t frames() const { return room.other.frames.size(); }
+  // The shell's PC is gone, as far as this one knows.
+  bool alone() const {
+    return host ? host->state() != ls::SessionState::running : peer->state() == ls::SessionState::ended;
+  }
+
+  OnlineRoom room;
+  std::unique_ptr<ls::HostDriver> host;
+  std::unique_ptr<ls::PeerDriver> peer;
+};
+
+// Everything outlives the shell, so that the end can be checked after it has quit.
+struct Script {
+  std::string scenario;
+  std::unique_ptr<OtherPc> other;
+  std::unique_ptr<OtherPc> second;  // twice
+  std::uint64_t goodbye_at = 0;     // when the shell was told to stop, in simulated time
+  bool told_before_boot = false;    // replace
+  int boots = 0;
+  bool failed = false;
+
+  void fail(const std::string& why) {
+    std::fprintf(stderr, "online shell: %s FAILED: %s\n", scenario.c_str(), why.c_str());
+    failed = true;
+  }
+
+  // The other PC hears of the end within kSoonUs, and for the right reason.
+  void expect_told(OtherPc& pc, ls::EndReason reason) {
+    pc.advance_to(goodbye_at + kSoonUs);
+    if (!pc.alone()) return fail("the other PC was not told");
+    if (pc.peer && pc.peer->endReason() != reason) fail("the other PC was told a wrong reason");
+  }
+};
+
+std::unique_ptr<mpt::shell::OnlineStart> online_start(OtherPc& pc) {
+  auto start = std::make_unique<mpt::shell::OnlineStart>();
+  start->config.dump = mpt::test::fake_shell_dump();
+  start->config.runtime.seed = mpt::test::kRoomSeed;
+  start->parts = pc.host ? pc.room.peer_parts() : pc.room.host_parts();
+  return start;
+}
+
+class OnlineLauncher final : public mpt::shell::IOverlay {
+ public:
+  OnlineLauncher(mpt::shell::UiHost host, std::shared_ptr<Script> script)
+      : host_(std::move(host)), script_(std::move(script)) {}
+
+  bool hasFocus() const override { return focus_; }
+  bool handleEvent(const SDL_Event&) override { return false; }
+  void render(SDL_Renderer*, int, int) override {}
+
+  void update(std::uint64_t) override {
+    const std::uint64_t now = shell_now_us();
+    if (began_ == 0) began_ = now;
+    if (script_->failed || now - began_ > kGiveUpUs) {
+      if (!script_->failed) script_->fail("timed out in step " + std::to_string(step_));
+      host_.commands->requestQuit();
+      return;
+    }
+    // The handshake ran ahead of the clock by some milliseconds.
+    for (OtherPc* pc : {script_->other.get(), script_->second.get()}) {
+      if (pc == nullptr) continue;
+      if (pc->room.sim.now() > now) return;
+      pc->advance_to(now);
+    }
+    run(now);
+  }
+
+ private:
+  void next() { ++step_; }
+  void quit() {
+    host_.commands->requestQuit();
+    step_ = 100;
+  }
+
+  void run(std::uint64_t now) {
+    Script& s = *script_;
+    OtherPc& other = *s.other;
+    const mpt::shell::SessionStatus status = host_.status();
+    switch (step_) {
+      case 0:
+        s.goodbye_at = now;  // for the scenarios that never play
+        host_.start_online(start());
+        if (s.scenario == "twice") host_.start_online(online_start(*s.second));
+        if (s.scenario == "quit_pending") return quit();
+        return next();
+      case 1:
+        if (s.scenario == "fail") {
+          if (status.start_failures == 0) return;
+          if (status.running || status.last_error.empty()) s.fail("the failed start was not reported");
+          return quit();
+        }
+        if (status.start_failures != 0) return s.fail("start failed: " + status.last_error);
+        if (s.scenario == "twice") {
+          if (s.second->frames() < 30) return;
+          s.expect_told(other, ls::EndReason::host_lost);
+          return quit();
+        }
+        if (other.frames() < 60) return;
+        if (!host_.online_game()) return s.fail("no online game");
+        focus_ = s.scenario == "menu";
+        frames_ = other.frames();
+        return next();
+      case 2:
+        // One more second of play, in "menu" with the menu open. An offline game would stand still.
+        if (other.frames() < frames_ + 60) return;
+        focus_ = false;
+        s.goodbye_at = now;
+        if (s.scenario == "quit") return quit();
+        if (s.scenario == "replace") {
+          mpt::shell::StartRequest request;
+          request.dump = mpt::test::fake_shell_dump();
+          request.seed = 11;
+          host_.commands->requestStart(request);
+        } else {
+          host_.commands->requestStop();
+        }
+        return next();
+      case 3:
+        if (s.scenario == "replace") {
+          if (!status.running || host_.online_game()) return;
+          if (now < s.goodbye_at + 3 * kSecondUs) return;  // the new session plays, with sound
+          return quit();
+        }
+        if (status.running) return;
+        if (!other.alone()) return;  // the shell ticks the game until the other PC knows
+        return quit();
+      default:
+        return;
+    }
+  }
+
+  std::unique_ptr<mpt::shell::OnlineStart> start() {
+    auto out = online_start(*script_->other);
+    // FakeRuntime refuses to boot with save media of an unknown format.
+    if (script_->scenario == "fail") out->config.runtime.save_media = mpt::SaveMedia{99, {}};
+    return out;
+  }
+
+  mpt::shell::UiHost host_;
+  std::shared_ptr<Script> script_;
+  int step_ = 0;
+  bool focus_ = false;
+  std::size_t frames_ = 0;
+  std::uint64_t began_ = 0;
+};
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  SDL_SetMainReady();
+  if (argc < 2) return 2;
+  auto script = std::make_shared<Script>();
+  script->scenario = argv[1];
+  argv[1] = argv[0];
+
+  std::string message;
+  int exit_code = 0;
+  const auto options = mpt::shell::parse_args(argc - 1, argv + 1, message, exit_code);
+  if (!options) {
+    std::fputs(message.c_str(), stderr);
+    return 2;
+  }
+
+  mpt::shell::ShellTitle title = mpt::test::fake_shell_title();
+  title.runtime = [script]() -> std::unique_ptr<mpt::ITitleRuntime> {
+    if (++script->boots == 2 && script->scenario == "replace") {
+      // A real title can boot for longer than the others wait: what they get, they got before this.
+      script->other->advance_to(script->other->room.sim.now() + kSecondUs);
+      script->told_before_boot = script->other->alone();
+    }
+    return std::make_unique<mpt::test::AudibleRuntime>();
+  };
+  title.adapter = [](mpt::ITitleRuntime& runtime) -> std::unique_ptr<mpt::ITitleAdapter> {
+    const auto* audible = dynamic_cast<const mpt::test::AudibleRuntime*>(&runtime);
+    if (!audible) return nullptr;
+    return std::make_unique<mpt::test::FakeAdapter>(audible->inner());
+  };
+
+  const int code = mpt::shell::run(
+      *options, mpt::shell::ShellTitles{title}, [script](const mpt::shell::UiHost& host) {
+        script->other = std::make_unique<OtherPc>(script->scenario == "peer");
+        if (script->scenario == "twice") script->second = std::make_unique<OtherPc>(false);
+        if (!script->other->room.ready()) script->fail("the simulated room did not connect");
+        return std::unique_ptr<mpt::shell::IOverlay>(std::make_unique<OnlineLauncher>(host, script));
+      });
+
+  if (!script->failed) {
+    const bool never_played =
+        script->scenario == "fail" || script->scenario == "twice" || script->scenario == "quit_pending";
+    script->expect_told(*script->other, never_played ? ls::EndReason::host_lost : ls::EndReason::host_ended);
+    if (script->scenario == "replace" && !script->told_before_boot) script->fail("the goodbye waited for the boot");
+  }
+  if (script->failed) return 1;
+  if (code != 0 && script->scenario != "fail") {
+    std::fprintf(stderr, "online shell: the shell exited with %d\n", code);
+    return 1;
+  }
+  std::printf("online shell: %s OK\n", script->scenario.c_str());
+  return 0;
+}

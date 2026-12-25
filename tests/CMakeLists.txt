@@ -390,6 +390,23 @@ add_test(NAME shell_fake_test_unlock_all
     "-DSHELL_UNLOCK=$<TARGET_FILE:mpt_shell_fake_unlock>"
     "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/shell_unlock_all"
     -P "${CMAKE_CURRENT_SOURCE_DIR}/shell/unlock_all.cmake")
+# Online games in the real shell loop (core/shell/app.cpp): a scripted launcher hands the shell one
+# side of a simulated two-PC room and plays the other side itself. A windowed run on the SDL dummy
+# drivers. online_shell_main.cpp says what each scenario checks.
+add_executable(mpt_shell_online shell/online_shell_main.cpp)
+target_link_libraries(mpt_shell_online PRIVATE mpt::shell_app mpt::net_lobby)
+mpt_set_warnings(mpt_shell_online)
+foreach(scenario menu peer fail replace twice quit quit_pending)
+  add_test(NAME shell_online_${scenario}
+    COMMAND mpt_shell_online ${scenario} --stats --user-dir "${CMAKE_CURRENT_BINARY_DIR}/shell_online/${scenario}")
+  set_tests_properties(shell_online_${scenario} PROPERTIES
+    ENVIRONMENT "SDL_VIDEO_DRIVER=dummy;SDL_AUDIO_DRIVER=dummy;SDL_RENDER_DRIVER=software"
+    TIMEOUT 120)
+endforeach()
+# The second session must be heard: with the device left paused, nearly all of its chunks are dropped.
+set_tests_properties(shell_online_replace PROPERTIES
+  PASS_REGULAR_EXPRESSION "audio-drops [0-9][0-9]?[^0-9].*online shell: replace OK")
+
 # Refused with --record (usage error, exit 2). --user-dir and --frames keep a regression
 # that accepted it from writing to the real user dir or running without end.
 add_test(NAME shell_fake_test_unlock_all_with_record
