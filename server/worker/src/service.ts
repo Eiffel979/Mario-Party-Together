@@ -71,6 +71,7 @@ export interface Room {
   password: { salt: string; verifier: string } | null;
   candidates: Candidate[];
   seen: string[];  // the host's public addresses: its request's and attested ones
+  publisher: string;  // source of the publish request: counts for the open rooms whatever a PATCH says
   hidden: boolean;
   events: JoinEvent[];
   nextSeq: number;
@@ -243,7 +244,7 @@ export class RoomService {
     if (early) return early;
     const r = route(req.method, req.path) as Route;
     const scope: Partial<Record<Route["name"], Scope>> = {
-      publish: "publish", list: "list", invite: "join", attest: "join", join: "join", report: "report",
+      publish: "publish", list: "list", invite: "join", attest: "join", join: "join", patch: "patch", report: "report",
     };
     const limited = scope[r.name];
     if (limited) {
@@ -379,7 +380,7 @@ export class RoomService {
     const source = sourceKey(req.ip);
     let open = 0;
     for (const r of this.rooms.values()) {
-      if (r.seen.some((ip) => sourceKey(ip) === source)) ++open;
+      if (r.publisher === source || r.seen.some((ip) => sourceKey(ip) === source)) ++open;
     }
     if (open >= MAX_ROOMS_PER_SOURCE) return error(429, "too_many_rooms");
     if (this.rooms.size >= MAX_ROOMS) return error(503, "service_full");
@@ -392,7 +393,7 @@ export class RoomService {
       id, code, token, created: now, lastSeen: now, name, visibility, state: "lobby", title,
       summary: { preset, options }, seats: seatCounts, appVersion, protocolVersion: protocol, platform, dumpSha256,
       buildId, moduleSha256, region, nat, hostKey, password, candidates: own, seen,
-      hidden: false, events: [], nextSeq: 1,
+      publisher: source, hidden: false, events: [], nextSeq: 1,
     };
     this.rooms.set(id, room);
     this.codes.set(code, id);

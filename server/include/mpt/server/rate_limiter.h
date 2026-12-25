@@ -20,6 +20,7 @@ enum class Scope : std::uint8_t {
   publish,  // 5 a minute
   join,     // join, invite lookup and attest together: 20 a minute
   list,     // 60 a minute
+  patch,    // 30 a minute
   report,   // 10 an hour
 };
 

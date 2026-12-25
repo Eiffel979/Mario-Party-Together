@@ -4,12 +4,13 @@
 import { createHmac } from "node:crypto";
 import { sourceKey } from "./address.ts";
 
-export type Scope = "publish" | "join" | "list" | "report";
+export type Scope = "publish" | "join" | "list" | "patch" | "report";
 
 export const LIMITS: Record<Scope, { count: number; windowMs: number }> = {
   publish: { count: 5, windowMs: 60_000 },
   join: { count: 20, windowMs: 60_000 },  // join, invite lookup and attest together
   list: { count: 60, windowMs: 60_000 },
+  patch: { count: 30, windowMs: 60_000 },
   report: { count: 10, windowMs: 3_600_000 },
 };
 

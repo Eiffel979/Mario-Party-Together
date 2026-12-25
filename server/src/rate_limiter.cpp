@@ -19,6 +19,7 @@ Limit limitOf(Scope s) {
     case Scope::publish: return {5, 60'000};
     case Scope::join: return {20, 60'000};
     case Scope::list: return {60, 60'000};
+    case Scope::patch: return {30, 60'000};
     case Scope::report: break;
   }
   return {10, 3'600'000};

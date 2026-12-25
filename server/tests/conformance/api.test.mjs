@@ -602,6 +602,38 @@ controlled("limits per address: publish 5 a minute and 3 open rooms", async () =
   assert.equal((await post()).status, 201);
 });
 
+controlled("open rooms count for the publisher and every address seen, whatever a PATCH changes", async () => {
+  const [v4, v6] = [source(), "2001:db8:40::1"];
+  const post = (from) => call("POST", "/v1/rooms", { from, json: room(null) });
+  const patch = (host, from, json) => call("PATCH", `/v1/rooms/${host.room_id}`, { from, token: host.host_token, json });
+  for (let i = 0; i < 3; ++i) {
+    const host = (await post(v4)).json;
+    for (const json of [{ candidates: [] }, { candidates: [], attest_tokens: [hex("9")] }]) assert.equal((await patch(host, v6, json)).status, 204);
+  }
+  refused(await post(v4), 429, "too_many_rooms");
+  refused(await post("2001:db8:40::2"), 429, "too_many_rooms");  // the address the PATCH came from
+
+  const [a, b] = [source(), source()];
+  for (let i = 0; i < 3; ++i) {
+    const token = (await call("POST", "/v1/attest", { from: b })).json.attest_token;
+    assert.equal((await call("POST", "/v1/rooms", { from: a, json: room(null, { attest_tokens: [token] }) })).status, 201);
+  }
+  refused(await post(b), 429, "too_many_rooms");  // attested when the rooms were published
+});
+
+controlled("limits per address: PATCH 30 a minute", async () => {
+  const host = await publish(source());
+  const patch = (from, token = host.host_token) => call("PATCH", `/v1/rooms/${host.room_id}`, { from, token, json: { state: "lobby" } });
+  for (let i = 0; i < 30; ++i) assert.equal((await patch(host.ip)).status, 204);
+  const r = await patch(host.ip);
+  refused(r, 429, "rate_limited");
+  assert.equal(r.headers["retry-after"], "60");
+  const g = source();
+  for (let i = 0; i < 30; ++i) refused(await patch(g, hex("0")), 403, "forbidden");
+  refused(await patch(g, hex("0")), 429, "rate_limited");  // guesses count too
+  assert.equal((await patch(source())).status, 204);
+});
+
 controlled("limits per address: join, invite and attest share 20 a minute", async () => {
   const host = await publish(source());
   const g = source();
@@ -662,7 +694,7 @@ controlled("the object stores rooms only: no counter, reporter or attest token",
   assert.ok(alarm > 0);
   assert.deepEqual(Object.keys(rows[`room:${host.room_id}`]).sort(), ["appVersion", "buildId", "candidates", "code", "created",
     "dumpSha256", "events", "hidden", "hostKey", "id", "lastSeen", "moduleSha256", "name", "nat", "nextSeq", "password", "platform",
-    "protocolVersion", "region", "seats", "seen", "state", "summary", "title", "token", "visibility"]);
+    "protocolVersion", "publisher", "region", "seats", "seen", "state", "summary", "title", "token", "visibility"]);
   assert.ok(!JSON.stringify(rows).includes(b), "a reporter's address was stored");
   await call("DELETE", `/v1/rooms/${host.room_id}`, { token: host.host_token });
   assert.deepEqual((await storage()).rows, {});

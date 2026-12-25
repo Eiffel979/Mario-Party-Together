@@ -115,6 +115,7 @@ class RoomService {
     std::optional<Password> password;
     std::vector<net::Candidate> candidates;
     std::vector<net::NetAddress> seen;  // the host's public addresses: its request's and attested ones
+    net::NetAddress publisher;          // source of the publish request: counts for the open rooms whatever a PATCH says
     std::set<std::string> reporters;    // keyed hashes
     std::vector<JoinEvent> events;
     std::int64_t next_seq = 1;
