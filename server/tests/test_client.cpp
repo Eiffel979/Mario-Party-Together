@@ -1,0 +1,249 @@
+// The app's room client over the system's HTTP client (WinHTTP) against the real server, on
+// loopback. Where there is no system client yet (Linux, R15-3) this has nothing to run.
+
+#include <doctest/doctest.h>
+
+#include <chrono>
+#include <optional>
+#include <string>
+#include <thread>
+#include <variant>
+#include <vector>
+
+#include <httplib.h>
+
+#include "mpt/net/rooms/room_client.h"
+#include "mpt/server/http_front.h"
+#include "seeded_random.h"
+
+using namespace mpt::net;
+using namespace mpt::net::rooms;
+
+namespace {
+
+std::uint64_t nowUs() {
+  return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
+      std::chrono::steady_clock::now().time_since_epoch()).count());
+}
+
+// Real time, but a long poll looks again every 50 ms instead of every 5 s.
+struct FastClock : mpt::server::Clock {
+  std::int64_t nowMs() override { return static_cast<std::int64_t>(nowUs() / 1000); }
+  void sleepMs(std::int64_t ms) override { std::this_thread::sleep_for(std::chrono::milliseconds(ms / 100)); }
+};
+
+struct Server {
+  FastClock clock;
+  mpt::server::RoomService& service;
+  mpt::server::HttpFront front;
+  std::optional<int> port;
+  std::thread thread;
+  Server(mpt::server::RoomService& s, const std::string& address, int wanted)
+      : service(s), front(s, clock, {}), port(front.bind(address, wanted)) {
+    if (port) thread = std::thread([this] { front.run(); });
+  }
+  ~Server() {
+    front.stop();
+    if (thread.joinable()) thread.join();
+  }
+};
+
+template <class F>
+auto wait(F f) {
+  const auto end = nowUs() + 10'000'000;
+  auto r = f();
+  while (!r && nowUs() < end) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    r = f();
+  }
+  REQUIRE(r);
+  return *r;
+}
+
+template <class T>
+T next(RoomHost& host) {
+  return wait([&]() -> std::optional<T> {
+    for (auto& e : host.poll(nowUs())) {
+      if (auto* t = std::get_if<T>(&e)) return *t;
+    }
+    return std::nullopt;
+  });
+}
+
+template <class T>
+T result(RoomBrowser& b) {
+  const auto value = wait([&]() -> std::optional<decltype(RoomBrowser::Result::value)> {
+    auto r = b.poll(nowUs());
+    if (r.empty()) return std::nullopt;
+    return r[0].value;
+  });
+  if (const auto* e = std::get_if<RoomError>(&value)) CAPTURE(e->code);
+  REQUIRE(std::holds_alternative<T>(value));
+  return std::get<T>(value);
+}
+
+RoomDescription description() {
+  RoomDescription d;
+  d.name = "Friday \xF0\x9F\x8E\xB2";
+  d.listed = true;
+  d.preset = "Star Market";
+  d.identity = {"mp4", "1.0+abc", "1.0", "windows-x64", std::string(64, '1'), "mp4-0123456789abcdef", std::string(64, '2')};
+  d.region = "eu";
+  d.host_key.fill(7);
+  d.password = "sesame";
+  return d;
+}
+
+Candidate reflexive(const char* ip, std::uint16_t port) {
+  NetAddress a = *parseIpLiteral(ip);
+  a.port = port;
+  return {CandidateKind::server_reflexive, a};
+}
+
+}  // namespace
+
+TEST_CASE("client: a whole party over the system's HTTP client") {
+  mpt::server::RoomService rooms(mpt::server::test::SeededRandom(1));
+  Server server(rooms, "127.0.0.1", 0);
+  REQUIRE(server.port);
+  const auto address = parseServiceUrl("http://127.0.0.1:" + std::to_string(*server.port), true);
+  REQUIRE(address);
+  const auto http = makeSystemHttpClient(*address);
+  if (!http) return;  // no system client on this platform yet
+  const RoomService service{http.get(), *address};
+
+  RoomHost host(service);
+  host.open(description(), {4, 1, 2, 1}, {NatMapping::endpoint_independent, {reflexive("127.0.0.1", 4000)}});
+  const auto published = next<EvPublished>(host);
+
+  RoomBrowser browser(service);
+  browser.list({"mp4", "eu", "1.0+abc"});
+  const auto list = result<RoomList>(browser);
+  REQUIRE(list.rooms.size() == 1);
+  CHECK(list.rooms[0].name == description().name);
+  CHECK(list.rooms[0].identity == description().identity);
+  browser.lookUp(published.invite_code);
+  const auto found = result<RoomInfo>(browser);
+  CHECK(found.room_id == published.room_id);
+  REQUIRE(found.password_salt);
+
+  const Reachability guest{NatMapping::unknown, {reflexive("127.0.0.1", 5000)}};
+  browser.join(found.room_id, guest, passwordVerifier(*found.password_salt, "wrong"));
+  CHECK(result<RoomError>(browser).code == "wrong_password");
+  browser.join(found.room_id, guest, passwordVerifier(*found.password_salt, "sesame"));
+  const auto grant = result<JoinGrant>(browser);
+  CHECK(grant.host_key == description().host_key);
+  CHECK(grant.candidates == std::vector{reflexive("127.0.0.1", 4000)});
+  const auto joiner = next<EvJoiner>(host);
+  CHECK(joiner.join_id == grant.join_id);
+  CHECK(joiner.punch_token == grant.punch_token);
+  CHECK(joiner.candidates == guest.candidates);
+
+  host.setRunning(true);
+  wait([&]() -> std::optional<bool> {
+    host.poll(nowUs());
+    browser.lookUp(published.invite_code);
+    return result<RoomInfo>(browser).running ? std::optional(true) : std::nullopt;
+  });
+  host.close();
+  wait([&]() -> std::optional<bool> {
+    host.poll(nowUs());
+    return host.closed() ? std::optional(true) : std::nullopt;
+  });
+  browser.lookUp(published.invite_code);
+  CHECK(result<RoomError>(browser).code == "no_such_room");
+}
+
+TEST_CASE("client: both address families are vouched for through one name") {
+  mpt::server::RoomService rooms(mpt::server::test::SeededRandom(2));
+  Server four(rooms, "127.0.0.1", 0);
+  REQUIRE(four.port);
+  Server six(rooms, "::1", *four.port);
+  if (!six.port) return;  // no IPv6 loopback here
+  // A name nobody can look up: the requests only arrive if the client uses the addresses given to it.
+  const auto address = parseServiceUrl("http://rooms.invalid:" + std::to_string(*four.port), true);
+  REQUIRE(address);
+  const auto http = makeSystemHttpClient(*address);
+  if (!http) return;
+  const RoomService service{http.get(), *address, [](const std::string& host, std::uint16_t) {
+    CHECK(host == "rooms.invalid");
+    return std::vector{*parseIpLiteral("::1"), *parseIpLiteral("127.0.0.1")};
+  }};
+  const std::vector mine{reflexive("127.0.0.1", 4000), reflexive("::1", 4001)};
+  RoomHost host(service);
+  RoomDescription d = description();
+  d.password.clear();
+  host.open(d, {4, 1, 2, 1}, {NatMapping::unknown, mine});
+  const auto published = next<EvPublished>(host);
+  RoomBrowser browser(service);
+  const auto offered = [&] {
+    browser.join(published.room_id, {NatMapping::unknown, mine});
+    return result<JoinGrant>(browser).candidates;
+  };
+  CHECK(offered() == mine);
+  // A change is attested again, over connections that are open by now: each keeps to its family.
+  const std::vector moved{reflexive("127.0.0.1", 4002), reflexive("::1", 4003)};
+  host.setReachability({NatMapping::unknown, moved});
+  wait([&]() -> std::optional<bool> {
+    for (int i = 0; i < 100; ++i) {  // time for the change: joins are limited to 20 a minute
+      host.poll(nowUs());
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    return offered() == moved ? std::optional(true) : std::nullopt;
+  });
+}
+
+TEST_CASE("client: the system's HTTP client stops at the size limit, on refusal and on cancel") {
+  httplib::Server server;
+  server.Get("/big", [](const httplib::Request&, httplib::Response& r) { r.set_content(std::string(70'000, 'x'), "text/plain"); });
+  server.Get("/endless", [](const httplib::Request&, httplib::Response& r) {
+    r.set_chunked_content_provider("text/plain", [](std::size_t, httplib::DataSink& sink) {
+      const std::string block(4096, 'x');
+      return sink.write(block.data(), block.size());
+    });
+  });
+  server.Get("/moved", [](const httplib::Request&, httplib::Response& r) { r.set_redirect("/big"); });
+  server.Get("/busy", [](const httplib::Request&, httplib::Response& r) {
+    r.status = 429;
+    r.set_header("Retry-After", "60");
+  });
+  server.Get("/slow", [](const httplib::Request&, httplib::Response&) { std::this_thread::sleep_for(std::chrono::milliseconds(300)); });
+  const int port = server.bind_to_any_port("127.0.0.1");
+  REQUIRE(port > 0);
+  std::thread thread([&] { server.listen_after_bind(); });
+  server.wait_until_ready();
+  const ServiceAddress address{false, "127.0.0.1", static_cast<std::uint16_t>(port)};
+  if (auto http = makeSystemHttpClient(address)) {
+    const auto get = [&](const char* target, std::size_t max) {
+      HttpRequest r;
+      r.method = "GET";
+      r.target = target;
+      r.max_body = max;
+      const auto id = http->start(r);
+      return wait([&] { return http->poll(id); });
+    };
+    CHECK(get("/big", 70'000).body.size() == 70'000);
+    for (const char* target : {"/big", "/endless"}) {
+      const auto r = get(target, 65'536);
+      CHECK(r.failure == HttpResponse::Failure::too_large);
+      CHECK(r.body.empty());
+    }
+    CHECK(get("/moved", 100'000).status == 302);  // not followed
+    CHECK(get("/busy", 100).retry_after_s == 60);
+    HttpRequest slow;
+    slow.method = "GET";
+    slow.target = "/slow";
+    const auto id = http->start(slow);
+    http->cancel(id);
+    CHECK_FALSE(http->poll(id));
+    http->start(slow);  // still running when the client goes away
+    http.reset();
+    server.stop();
+    thread.join();
+    http = makeSystemHttpClient(address);
+    CHECK(get("/big", 100).failure == HttpResponse::Failure::unreachable);
+    return;
+  }
+  server.stop();
+  thread.join();
+}

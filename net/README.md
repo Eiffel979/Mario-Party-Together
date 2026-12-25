@@ -9,6 +9,7 @@ lockstep over `Session`. The design is ADR 0015 (`docs/adr/0015-netplay-protocol
 | `mpt::net_wire` | Datagram framing, message stream, reassembly, replay window (§2) | none |
 | `mpt::net_crypto` | Noise NK handshake and AEAD on libsodium (§1.2) | libsodium (ISC, ADR 0012) |
 | `mpt::net_transport` | Handshake on the wire, secure channel, reliable layer, sockets, endpoint (§1, §3.6, §4.4) | the three above; ws2_32 on Windows |
+| `mpt::net_rooms` | Client of the room-listing service (§5) | `mpt::net_transport`; nlohmann-json, libsodium; WinHTTP on Windows |
 
 ## Network simulator (`mpt/net/sim/network_sim.h`)
 Every netplay test runs on it, in public CI and on the dump lane (O2, O3, O6).
@@ -78,3 +79,22 @@ Fuzzing: `fuzz/fuzz_wire.cpp` feeds datagram parsing, the message stream, reasse
 replay window and the reliable layer. `net_fuzz_wire_replay` runs it over 200,000 seeded
 mutations (plus any corpus paths given) on every compiler. Configure with
 `-DMPT_NET_LIBFUZZER=ON` and clang for the libFuzzer build (CI: qa, P2-73).
+
+## Room-listing client (`mpt/net/rooms/`, P2-36)
+The service itself is in `server/`.
+
+- **`RoomHost`** publishes a room and keeps one events request open, which is also its heartbeat. It hands
+  over joiners, sends seat, state and candidate changes with `PATCH`, and publishes again with a new code
+  if the service lost the room. While the service is unreachable it retries after 1, 2, 4, 8, then 15 s.
+- **`RoomBrowser`** lists rooms, looks invite codes up, joins and reports. `firstDifference` says which
+  part of the build keeps this player out of a room.
+- Neither blocks nor reads a clock: call `poll(now)` with a monotonic time, on any thread but always the
+  same one. Nothing here belongs in game logic.
+- Reflexive and UPnP candidates of both address families are attested automatically (R15-22): the client
+  looks the service's name up itself and connects to an address of the family it needs. That uses a
+  WinHTTP option of Windows 10 21H1; on older versions one family's candidate may be dropped.
+- Answers are capped at 4 KiB (64 KiB and 50 rooms for the list) and range-checked.
+- `makeSystemHttpClient` returns `nullptr` on Linux until the Linux track adds libcurl (R15-3).
+
+Tests: `net_rooms` (over a fake HTTP client) and `room_service_client` in `server/` (WinHTTP against the
+real server on loopback).
