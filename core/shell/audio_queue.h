@@ -62,8 +62,13 @@ constexpr Plan plan_push(std::uint64_t queued_bytes, std::uint32_t rate, std::ui
 // for frames without disarming, so that a drain counts as the underrun it is. `refill_when_dry` then
 // brings the pre-buffer back once the queue has run empty: play resumes at one chunk a frame, and
 // without it every late frame after the wait would be another gap.
-constexpr bool keeps_depth(std::uint64_t queued_bytes, bool armed, bool refill_when_dry) {
-  return armed && !(refill_when_dry && queued_bytes == 0);
+//
+// Dry is less than kDryMs, not 0: while SDL resamples (the device runs at another rate, or next_speed is
+// not normal) it holds back the last 7 sample frames until more follow, so the count never reaches 0.
+inline constexpr std::uint32_t kDryMs = 1;
+constexpr bool keeps_depth(std::uint64_t queued_bytes, std::uint32_t rate, std::uint8_t channels, bool armed,
+                           bool refill_when_dry) {
+  return armed && !(refill_when_dry && queued_bytes < bytes_for_ms(kDryMs, rate, channels));
 }
 
 // Online games only (#201): a frame the game waited for is not caught up later (ADR 0015, amendment
@@ -75,8 +80,9 @@ constexpr bool keeps_depth(std::uint64_t queued_bytes, bool armed, bool refill_w
 inline constexpr std::uint32_t kNormalSpeed = 1000;
 inline constexpr std::uint32_t kSlowSpeed = 995;
 inline constexpr std::uint32_t kSlowerSpeed = 990;
-// Just less than one wait below the pre-buffer: a single wait is made up, while the device's own pulls
-// (about 10 ms at a time) neither cross it in even play nor flip the speed back and forth.
+// Just less than one wait below the pre-buffer, so that a single wait is made up. A device that pulls
+// about 10 ms at a time does not cross it in even play. One that pulls 21 ms or more does: the speed
+// then changes back and forth between normal and slow, which is not heard.
 inline constexpr std::uint32_t kSlowBelowMs = 145;
 inline constexpr std::uint32_t kSlowerBelowMs = 110;
 

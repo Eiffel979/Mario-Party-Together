@@ -32,7 +32,7 @@ void AudioOut::push(const AudioChunk& chunk, bool refill_when_dry) {
   const std::uint64_t queued_bytes = queued > 0 ? static_cast<std::uint64_t>(queued) : 0;
   const audio_queue::Plan plan = audio_queue::plan_push(
       queued_bytes, rate_, channels_,
-      audio_queue::keeps_depth(queued_bytes, armed_.load(std::memory_order_relaxed), refill_when_dry));
+      audio_queue::keeps_depth(queued_bytes, rate_, channels_, armed_.load(std::memory_order_relaxed), refill_when_dry));
   if (refill_when_dry) {
     set_speed(audio_queue::next_speed(queued_bytes + plan.silence_bytes, rate_, channels_, speed_));
   }

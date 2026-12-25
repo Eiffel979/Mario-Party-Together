@@ -63,11 +63,17 @@ TEST_CASE("audio_queue: the steady state does not drop") {
 namespace {
 
 TEST_CASE("audio queue: only an online game refills a queue that ran dry while armed") {
-  CHECK(aq::keeps_depth(0, true, false));
-  CHECK_FALSE(aq::keeps_depth(0, true, true));
-  CHECK(aq::keeps_depth(4, true, true));  // still playing: no silence in the middle
-  CHECK_FALSE(aq::keeps_depth(4, false, true));
-  CHECK_FALSE(aq::keeps_depth(4, false, false));
+  const auto keeps = [](std::uint64_t queued, bool armed, bool refill_when_dry) {
+    return aq::keeps_depth(queued, kRate, kStereo, armed, refill_when_dry);
+  };
+  const std::uint64_t held_back = 7 * 4;  // what SDL keeps queued while it resamples
+  CHECK(keeps(0, true, false));
+  CHECK(keeps(held_back, true, false));
+  CHECK_FALSE(keeps(0, true, true));
+  CHECK_FALSE(keeps(held_back, true, true));
+  CHECK(keeps(drained(aq::kDryMs), true, true));  // still playing: no silence in the middle
+  CHECK_FALSE(keeps(drained(aq::kDryMs), false, true));
+  CHECK_FALSE(keeps(drained(aq::kDryMs), false, false));
 }
 
 // A millisecond model of the shell and the device, driven by plan_push(): the host puts

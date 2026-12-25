@@ -16,6 +16,8 @@ struct SoundQueue {
   static constexpr std::uint8_t kChannels = 2;
   static constexpr std::uint64_t kFrameBytes = 4;
   static constexpr std::uint64_t kPullUs = 10'000;
+  // SDL holds the last 7 frames back while it resamples, as it does here: no device runs at 32 kHz.
+  static constexpr std::uint64_t kHeldBack = 7 * kFrameBytes;
 
   bool slows_down = true;   // false: as before #201
   std::int64_t device_ppm = 0;  // positive: the device's clock is fast, so it takes more
@@ -38,10 +40,11 @@ struct SoundQueue {
       carry_ += kRate * kPullUs / 1'000'000 * speed * static_cast<std::uint64_t>(1'000'000 + device_ppm);
       const std::uint64_t want = carry_ / kUnit * kFrameBytes;
       carry_ %= kUnit;
-      const bool deficit = queued < want;
+      const std::uint64_t available = queued - std::min(queued, kHeldBack);
+      const bool deficit = available < want;
       if (deficit && !in_deficit_) ++underruns;
       in_deficit_ = deficit;
-      queued -= std::min(queued, want);
+      queued -= std::min(available, want);
     }
   }
 
@@ -49,7 +52,7 @@ struct SoundQueue {
   void push(std::uint64_t frame_us = 16'667) {
     namespace aq = shell::audio_queue;
     if (armed_) lowest = std::min(lowest, queued);
-    const aq::Plan plan = aq::plan_push(queued, kRate, kChannels, aq::keeps_depth(queued, armed_, true));
+    const aq::Plan plan = aq::plan_push(queued, kRate, kChannels, aq::keeps_depth(queued, kRate, kChannels, armed_, true));
     if (slows_down) {
       const std::uint32_t next = aq::next_speed(queued + plan.silence_bytes, kRate, kChannels, speed);
       speed_changes += next != speed ? 1 : 0;
