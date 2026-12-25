@@ -76,3 +76,11 @@ TEST_CASE("http front: refusals httplib makes itself use the API's error format"
   CHECK(r->status == 414);
   CHECK(r->body.find("uri_too_long") != std::string::npos);
 }
+
+TEST_CASE("http front: stop works at any moment around run") {
+  for (int i = 0; i < 200; ++i) {
+    Running s("");
+    REQUIRE(s.port > 0);
+    if (i % 2 == 0) std::this_thread::yield();
+  }  // stops at once: its thread may not have started
+}
