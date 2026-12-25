@@ -74,8 +74,10 @@ function randomCandidates(ips, r) {
     const kind = r.pick(["server_reflexive", "upnp", "manual", "lan"]);
     // A foreign manual address refuses the whole request, so most are the caller's own.
     const own = kind === "manual" && r.below(8) > 0;
-    return { kind, port: 1 + r.below(65535), ip: own ? r.pick(ips) :
-      r.pick([...ips, ips[0], randomIp(r), "10.0.0.7", "fd00:0:0:1:0:0:0:1", "1:0:0:2:0:0:0:3", "2001:DB8::0:1"]) };
+    // For IPv6 any address in the same /64 is the caller's own.
+    const mine = r.pick(ips).replace(/^(2001:db8:[0-9a-f]+)::.*/, (all, net) => r.pick([all, `${net}::${1 + r.below(9999)}`, `${net}:0:1::1`]));
+    return { kind, port: 1 + r.below(65535), ip: own ? mine :
+      r.pick([mine, mine, ips[0], randomIp(r), "10.0.0.7", "fd00:0:0:1:0:0:0:1", "1:0:0:2:0:0:0:3", "2001:DB8::0:1"]) };
   });
 }
 

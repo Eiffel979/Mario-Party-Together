@@ -360,8 +360,8 @@ controlled("a manual candidate must be the caller's own address, or the whole re
   const seats = { total: 4, humans: 2, cpus: 2, free: 0 };
   // IPv4 and IPv6 callers, each with an address of the other family to attest.
   for (const [ip, other, foreign] of [
-    ["192.0.2.201", "2001:db8:20::1", ["192.0.2.202", "2001:db8:20::1", "192.168.0.1", "127.0.0.1"]],
-    ["2001:db8:21::1", "192.0.2.203", ["2001:db8:21::2", "2001:db8:22::1", "192.0.2.203", "fd00::1"]],
+    ["192.0.2.201", "2001:db8:20::1", ["192.0.2.202", "2001:db8:20::2", "192.168.0.1", "127.0.0.1"]],
+    ["2001:db8:21::1", "192.0.2.203", ["2001:db8:21:1::1", "2001:db8:20:ffff::1", "192.0.2.203", "fd00::1"]],
   ]) {
     const attested = [(await call("POST", "/v1/attest", { from: other })).json.attest_token];
     const strangers = [(await call("POST", "/v1/attest", { from: "192.0.2.204" })).json.attest_token];
@@ -397,6 +397,36 @@ controlled("a manual candidate must be the caller's own address, or the whole re
     for (const h of [own, host, third]) await call("DELETE", `/v1/rooms/${h.room_id}`, { token: h.host_token });
     await advance(60_000);
   }
+});
+
+controlled("IPv6 candidates of every kind may be any address in the caller's or an attested /64", async () => {
+  const kinds = ["server_reflexive", "upnp", "manual"];
+  const each = (ip) => kinds.map((kind, i) => ({ kind, ip, port: 100 + i }));
+  const v6 = "2001:db8:30:7::1";
+  const sameNet = ["2001:db8:30:7::2", "2001:db8:30:7:ffff:ffff:ffff:ffff", "2001:db8:30:7::"];
+  const neighbours = ["2001:db8:30:6:ffff:ffff:ffff:ffff", "2001:db8:30:8::", "2001:db8:31:7::1"];
+  const v4 = "192.0.2.205";
+  const token = (await call("POST", "/v1/attest", { from: v6 })).json.attest_token;
+  // The caller's own /64, then the same one attested by an IPv4 caller.
+  for (const [ip, proof] of [[v6, {}], [v4, { attest_tokens: [token] }]]) {
+    const host = await publish(ip, { candidates: [], visibility: "unlisted" });
+    const patch = (candidates) => call("PATCH", `/v1/rooms/${host.room_id}`, { from: ip, token: host.host_token, json: { candidates, ...proof } });
+    const given = async () => (await join("198.51.100.203", { room_id: host.room_id, candidates: [] })).json.candidates;
+    for (const near of sameNet) {
+      assert.equal((await patch(each(near))).status, 204);
+      assert.deepEqual(await given(), each(near));
+    }
+    for (const far of neighbours) {
+      const [reflexive, upnp, manual] = each(far);
+      assert.equal((await patch([reflexive, upnp])).status, 204);
+      assert.deepEqual(await given(), []);
+      refused(await patch([manual]), 422, "address_not_yours", "candidates");
+    }
+    await call("DELETE", `/v1/rooms/${host.room_id}`, { token: host.host_token });
+  }
+  // IPv4 stays exact.
+  const host = await publish(v4, { candidates: each("192.0.2.206").slice(0, 2) });
+  assert.deepEqual((await join("198.51.100.204", { room_id: host.room_id, candidates: [] })).json.candidates, []);
 });
 
 controlled("an attest token vouches for the other address family for 60 s", async () => {

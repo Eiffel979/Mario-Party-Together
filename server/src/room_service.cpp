@@ -156,11 +156,15 @@ bool contains(const List& list, const T& v) {
 // Candidates count only for an address the request can speak for, so nobody can point a peer at a
 // third party (R15-13, R15-22, P2-36 amendment item 5). A foreign manual one is refused, because the
 // player typed it and should learn why; foreign reflexive and UPnP ones are dropped. LAN candidates
-// have their own rule. Throws before the caller has changed anything.
+// have their own rule. IPv6 is compared by /64: a device sends from changing temporary addresses.
+// Throws before the caller has changed anything.
 std::vector<Candidate> vouchedOnly(const std::vector<Candidate>& list, const std::vector<NetAddress>& seen) {
+  const auto own = [&](const NetAddress& a) {
+    return std::any_of(seen.begin(), seen.end(), [&](const NetAddress& s) { return sourceOf(s) == sourceOf(a); });
+  };
   std::vector<Candidate> out;
   for (const Candidate& c : list) {
-    if (c.kind == CandidateKind::lan || contains(seen, withoutPort(c.address))) {
+    if (c.kind == CandidateKind::lan || own(c.address)) {
       out.push_back(c);
     } else if (c.kind == CandidateKind::manual) {
       throw Invalid{"address_not_yours", "candidates"};
