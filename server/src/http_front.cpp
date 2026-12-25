@@ -39,6 +39,10 @@ Target split(std::string_view target) {
   return {target.substr(0, mark), target.substr(mark + 1)};
 }
 
+// Whether the request this thread is reading reached the API. If not, it was malformed, too large or
+// late, and httplib would go on reading its rest as a next request, with a new deadline.
+thread_local bool t_handled = false;
+
 // httplib with two limits it lacks. A request has to arrive within a deadline; httplib only limits
 // the pause between two bytes. And one client holds a bounded number of connections, each a thread.
 class LimitedServer : public httplib::Server {
@@ -60,7 +64,10 @@ class LimitedServer : public httplib::Server {
             httplib::detail::SocketStream stream(sock, read_timeout_sec_, read_timeout_usec_, write_timeout_sec_,
                                                  write_timeout_usec_, static_cast<time_t>(options_.read_deadline_ms),
                                                  std::chrono::steady_clock::now());
-            return process_request(stream, remote, remote_port, local, local_port, last, closed, nullptr);
+            t_handled = false;
+            const bool answered = process_request(stream, remote, remote_port, local, local_port, last, closed, nullptr);
+            if (!t_handled) closed = true;
+            return answered;
           });
     }
     limit_.leave(remote);
@@ -98,6 +105,7 @@ struct HttpFront::Impl {
   Options options;
   std::mutex mutex;  // around service and naps
   std::map<std::string, std::shared_ptr<Nap>, std::less<>> naps;  // the waiting long poll of each room, by path
+  bool stopping = false;  // no poll waits any more
   LimitedServer server{options};
 
   Impl(RoomService& s, Clock& c, Options o) : service(s), clock(c), options(std::move(o)) {}
@@ -112,7 +120,7 @@ struct HttpFront::Impl {
       clock.end(*older->second);
       naps.erase(older);
     }
-    if (out.wait != ApiResponse::Wait::none) {
+    if (out.wait != ApiResponse::Wait::none && !stopping) {
       nap = std::make_shared<Nap>();
       naps.emplace(r.path, nap);
     }
@@ -179,6 +187,7 @@ HttpFront::HttpFront(RoomService& service, Clock& clock, Options options)
   // Above kMaxBody, so that our own check answers a body that is only somewhat too large.
   s.set_payload_max_length(64 * 1024);
   const auto handler = [this](const httplib::Request& req, httplib::Response& res) {
+    t_handled = true;
     const auto& notify = impl_->options.on_request;
     if (notify) notify(true);
     write(impl_->answer(req), res);
@@ -223,6 +232,12 @@ void HttpFront::run() {
 
 void HttpFront::stop() {
   impl_->stopped = true;
+  {
+    // httplib waits for its threads, and a long poll sleeps for up to 25 s in one.
+    const std::lock_guard lock(impl_->mutex);
+    impl_->stopping = true;
+    for (const auto& [path, nap] : impl_->naps) impl_->clock.end(*nap);
+  }
   // httplib ignores a stop() before it listens, so a run() on its way there would never return.
   while (impl_->entered && !impl_->left && !impl_->server.is_running()) {
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
