@@ -222,6 +222,7 @@ class HostDriver {
   SeatTable seats_;
   std::map<PeerId, ConnectionId> peers_;
   HostCore core_;
+  std::uint64_t due_ = 0;  // the target: step the frames before it (see PeerDriver on pacing)
   IStepper& stepper_;
   PadSource local_pads_;
   std::map<PeerId, InputSender> senders_;
@@ -256,18 +257,20 @@ class HostDriver {
   std::optional<std::uint64_t> last_resume_;
 };
 
-// A peer paces itself behind the host's stream (R15-14 catch-up, O9 waits). Its target is one
-// frame per tick since frame 0 arrived, minus a playout lag. A tick that waits for a missing frame
-// moves the target back one frame (up to kMaxPlayoutLag), so a peer whose start happened to land
-// at the leading edge of arrivals builds a small jitter buffer instead of waiting again and again.
-// The lag decays (#156 A7): after kLagDecayTicks running ticks in a row that each ended with the
-// next frame already confirmed and never waited, the peer plays out one frame earlier.
-// Catch-up (2 frames per tick) only makes up for ticks the peer itself fell behind, as after a
-// stall. Pacing changes when frames are stepped, never their inputs.
+// Pacing, on both drivers (#195, ADR 0015): a side owes one frame per tick, except for ticks on
+// which the next frame was missing. Such a wait moves its target back for good, so after a stall, a
+// late start or clock drift, whoever waited plays that much later instead of chasing the frames it
+// could not have had. Chasing them would step every frame the moment it arrives, with no jitter
+// buffer, for the rest of the session. The later side never has to give way: it holds nobody back
+// once the others have moved.
+//
+// A peer also moves forward again (#156 A7): after kHeadroomTicks running ticks in a row that each
+// ended with the next frame already confirmed, it plays out one frame earlier (two frames in one
+// tick). So a buffer the link no longer needs shrinks, which leaves the host more time for this
+// peer's inputs. Pacing changes when frames are stepped, never their inputs.
 class PeerDriver {
  public:
-  static constexpr std::uint64_t kMaxPlayoutLag = 8;
-  static constexpr std::uint64_t kLagDecayTicks = 600;  // 10 s at 60 ticks per second
+  static constexpr std::uint64_t kHeadroomTicks = 600;  // 10 s at 60 ticks per second
 
   PeerDriver(Endpoint& endpoint, ConnectionId host, const SeatTable& seats, PeerId self, std::uint8_t input_delay,
              IStepper& stepper, PadSource local_pads);
@@ -304,7 +307,6 @@ class PeerDriver {
   // D + 64 + 120 after it (#156 A4).
   const std::map<std::uint64_t, std::uint64_t>& hostCheckpoints() const { return host_checkpoints_; }
   const PeerCore& core() const { return core_; }
-  std::uint64_t playoutLag() const { return lag_; }
 
  private:
   void handle(const EndpointEvent& e);
@@ -328,7 +330,7 @@ class PeerDriver {
 
   Endpoint& endpoint_;
   ConnectionId host_;
-  std::uint64_t lag_ = 0;
+  std::uint64_t due_ = 0;  // the playout target: step the frames before it
   std::uint64_t headroom_ticks_ = 0;  // running ticks in a row with the next frame already here
   PeerCore core_;
   IStepper& stepper_;
