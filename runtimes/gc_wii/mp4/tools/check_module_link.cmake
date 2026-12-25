@@ -12,8 +12,9 @@
 # them in a directive) are checked like the files read, and must be real paths, not a name lld-link
 # finds through /LIBPATH. A member of an archive that neither list names fails the link; so does
 # /WHOLEARCHIVE without a path, which hides every archive.
-# Files lld-link reads for an option are not listed either: /DEF, /ORDER, /MANIFESTINPUT and /NATVIS
-# files must be below an "allow" folder. A .res file is an input and is listed.
+# Files lld-link reads for an option are not listed either: /DEF, /ORDER, /MANIFESTINPUT, /NATVIS, /STUB
+# and /call-graph-ordering-file files must be below an "allow" folder. A .res file is an input and is
+# listed. The LINK and _LINK_ variables, which add options, are cleared for the link.
 #   cmake -DRECORD=<file> -DLOG=<file> -P check_module_link.cmake -- <lld-link> <args...>
 # The whole /verbose output goes to LOG; warnings and errors are passed on.
 cmake_minimum_required(VERSION 3.25)
@@ -36,6 +37,8 @@ if(NOT _cmd)
   message(FATAL_ERROR "check_module_link: no linker command after --")
 endif()
 
+unset(ENV{LINK})
+unset(ENV{_LINK_})
 execute_process(COMMAND ${_cmd} /verbose RESULT_VARIABLE _rc OUTPUT_VARIABLE _out ERROR_VARIABLE _err)
 file(WRITE "${LOG}" "${_out}${_err}")
 string(REPLACE "\r" "" _all "${_out}${_err}")
@@ -64,26 +67,42 @@ if(NOT _reads)
   message(FATAL_ERROR "check_module_link: lld-link /verbose listed no input; see ${LOG}")
 endif()
 
-# The options that name a file lld-link reads without listing it.
-set(_options "")
+# The options that name a file lld-link reads without listing it. A response file is split as lld-link
+# splits it: at white space outside quotes, which can stand anywhere in an option. What this cannot follow
+# is refused: a byte order mark or another encoding, a response file in a response file, escaped quotes.
+set(_opts "")
 foreach(_a IN LISTS _cmd)
   if(_a MATCHES "^@(.+)$")
-    file(READ "${CMAKE_MATCH_1}" _rsp)
-    string(APPEND _options " ${_rsp}")
+    set(_file "${CMAKE_MATCH_1}")
+    file(READ "${_file}" _hex HEX)
+    string(REGEX REPLACE "(..)" "\\1 " _hex "${_hex}")
+    if(_hex MATCHES "^(ef bb bf|ff fe|fe ff)" OR _hex MATCHES "00 ")
+      message(FATAL_ERROR "check_module_link: the response file ${_file} is not plain text without a byte order mark")
+    endif()
+    file(READ "${_file}" _rsp)
+    string(REGEX REPLACE "[\r\n\t]" " " _rsp "${_rsp}")
+    string(REGEX REPLACE "[][;]" "?" _rsp "${_rsp}")  # such a path is then not found, and refused
+    if(_rsp MATCHES "\\\\\"|\"\"")
+      message(FATAL_ERROR "check_module_link: the response file ${_file} has an escaped or empty quote")
+    endif()
+    string(REGEX MATCHALL "(\"[^\"]*\"?|[^ \"])+" _tokens "${_rsp}")
+    foreach(_t IN LISTS _tokens)
+      string(REPLACE "\"" "" _t "${_t}")
+      if(_t MATCHES "^@")
+        message(FATAL_ERROR "check_module_link: the response file ${_file} names another one: ${_t}")
+      endif()
+      list(APPEND _opts "${_t}")
+    endforeach()
   else()
-    string(APPEND _options " \"${_a}\"")
+    string(REPLACE ";" "?" _a "${_a}")
+    string(REPLACE "\"" "" _a "${_a}")
+    list(APPEND _opts "${_a}")
   endif()
 endforeach()
-string(REGEX REPLACE "[\r\n\t]" " " _options "${_options}")
-string(REPLACE ";" "?" _options "${_options}")  # such a path is then not found, and refused
 set(_whole "")
 set(_local "")
-# A value is quoted as a whole ("/opt:a b"), after the colon (/opt:"a b"), or has no space.
-string(REGEX MATCHALL " (\"[/-][^\"]*\"|[/-][A-Za-z]+(:(\"[^\"]*\"|[^ \"]*))?)" _opts "${_options}")
 foreach(_o IN LISTS _opts)
-  string(REPLACE "\"" "" _o "${_o}")
-  string(STRIP "${_o}" _o)
-  if(NOT _o MATCHES "^[/-]([A-Za-z]+)(:(.*))?$")
+  if(NOT _o MATCHES "^[/-]([A-Za-z][A-Za-z0-9-]*)(:(.*))?$")
     continue()
   endif()
   set(_value "${CMAKE_MATCH_3}")
@@ -93,7 +112,7 @@ foreach(_o IN LISTS _opts)
       message(FATAL_ERROR "check_module_link: /WHOLEARCHIVE without a library hides which archives were read")
     endif()
     list(APPEND _whole "${_value}")
-  elseif(_name MATCHES "^(def|manifestinput|natvis)$" AND NOT _value STREQUAL "")
+  elseif(_name MATCHES "^(def|manifestinput|natvis|stub|call-graph-ordering-file)$" AND NOT _value STREQUAL "")
     list(APPEND _local "${_value}")
   elseif(_name STREQUAL "order")
     string(REGEX REPLACE "^@" "" _value "${_value}")
