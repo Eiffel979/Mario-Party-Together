@@ -37,6 +37,14 @@ bool addCandidate(std::vector<Candidate>& list, const Candidate& c);
 // An IP literal: "203.0.113.5" or "2001:db8::1" (no brackets, no zone). The port is left 0.
 std::optional<NetAddress> parseIpLiteral(std::string_view text);
 
+// The address of a candidate from the room-listing service or on its way there (P2-36 amendment item
+// 5): parseIpLiteral() without the addresses no peer can have (unspecified, multicast, broadcast) and
+// without IPv4 written as IPv6, so that one address has one spelling.
+std::optional<NetAddress> parseCandidateIp(std::string_view text);
+
+// Private, link-local or loopback: the only addresses a LAN candidate may name.
+bool isLocalAddress(const NetAddress& a);
+
 // What the user typed for a manual candidate or a direct join: "203.0.113.5:40000",
 // "[2001:db8::1]:40000" or "host.example:40000". The port is required (1-65535).
 struct HostPort {

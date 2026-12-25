@@ -43,6 +43,7 @@ add_library(mpt_net_transport
   src/rate_limit.cpp
   src/stun_client.cpp
   src/candidates.cpp
+  src/text.cpp
   src/resolver.cpp
   src/upnp.cpp
   src/upnp_miniupnpc.cpp
@@ -86,6 +87,23 @@ add_library(mpt::net_lobby ALIAS mpt_net_lobby)
 target_include_directories(mpt_net_lobby PUBLIC include)
 target_link_libraries(mpt_net_lobby PUBLIC mpt::net_lockstep mpt::core)
 mpt_set_warnings(mpt_net_lobby)
+
+# mpt_net_rooms  the app's client of the room-listing service (ADR 0015 §5, P2-36). HTTPS through
+#                WinHTTP on Windows (R15-3); none elsewhere until the Linux track adds libcurl.
+add_library(mpt_net_rooms
+  src/rooms/api_call.cpp
+  src/rooms/http_client.cpp
+  src/rooms/room_client.cpp
+)
+add_library(mpt::net_rooms ALIAS mpt_net_rooms)
+target_include_directories(mpt_net_rooms PUBLIC include PRIVATE src/rooms)
+target_link_libraries(mpt_net_rooms PUBLIC mpt::net_transport
+                      PRIVATE nlohmann_json::nlohmann_json unofficial-sodium::sodium)
+if(WIN32)
+  target_sources(mpt_net_rooms PRIVATE src/rooms/http_client_winhttp.cpp)
+  target_link_libraries(mpt_net_rooms PRIVATE winhttp)
+endif()
+mpt_set_warnings(mpt_net_rooms)
 
 if(MPT_BUILD_TESTS)
   find_package(doctest CONFIG REQUIRED)
@@ -179,6 +197,14 @@ if(MPT_BUILD_TESTS)
   foreach(who member host)
     add_test(NAME net_sim_fake_lobby_b2_${who} COMMAND mpt_net_lobby_tests "--test-case=net_sim_fake_lobby_b2 ${who}:*")
   endforeach()
+
+  add_executable(mpt_net_rooms_tests
+    tests/main.cpp
+    tests/test_room_client.cpp
+  )
+  target_link_libraries(mpt_net_rooms_tests PRIVATE mpt::net_rooms doctest::doctest nlohmann_json::nlohmann_json)
+  mpt_set_warnings(mpt_net_rooms_tests)
+  add_test(NAME net_rooms COMMAND mpt_net_rooms_tests)
 
   # The wire fuzz target replayed over seeded mutations: runs everywhere as a plain test. qa
   # runs the libFuzzer build in CI (P2-73).

@@ -54,6 +54,12 @@ if(MPT_BUILD_TESTS)
   mpt_set_warnings(mpt_room_service_tests)
   add_test(NAME room_service COMMAND mpt_room_service_tests)
 
+  # The app's client in net/ against this server.
+  add_executable(mpt_room_client_tests tests/main.cpp tests/test_client.cpp)
+  target_link_libraries(mpt_room_client_tests PRIVATE mpt_room_http mpt::net_rooms doctest::doctest httplib::httplib)
+  mpt_set_warnings(mpt_room_client_tests)
+  add_test(NAME room_service_client COMMAND mpt_room_client_tests)
+
   # The server the HTTP conformance suite runs against.
   add_executable(mpt_room_test_server tests/test_server.cpp)
   target_link_libraries(mpt_room_test_server PRIVATE mpt_room_http)

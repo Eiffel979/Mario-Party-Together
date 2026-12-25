@@ -182,6 +182,31 @@ std::optional<HostPort> parseHostPort(std::string_view text) {
   return hp;
 }
 
+std::optional<NetAddress> parseCandidateIp(std::string_view text) {
+  if (text.find(':') != std::string_view::npos && text.find('.') != std::string_view::npos) return std::nullopt;
+  const auto a = parseIpLiteral(text);
+  if (!a) return std::nullopt;
+  const auto& b = a->ip;
+  const auto zero = [&](std::size_t n) { return std::all_of(b.begin(), b.begin() + n, [](std::uint8_t x) { return x == 0; }); };
+  if (a->family == NetAddress::Family::ipv6) {
+    const bool mapped = zero(10) && b[10] == 0xFF && b[11] == 0xFF;
+    return mapped || zero(16) || b[0] == 0xFF ? std::nullopt : a;
+  }
+  const bool multicast = b[0] >= 224 && b[0] <= 239;
+  const bool broadcast = b[0] == 255 && b[1] == 255 && b[2] == 255 && b[3] == 255;
+  return b[0] == 0 || multicast || broadcast ? std::nullopt : a;
+}
+
+bool isLocalAddress(const NetAddress& a) {
+  const auto& b = a.ip;
+  if (a.family == NetAddress::Family::ipv6) {
+    const bool loopback = b[15] == 1 && std::all_of(b.begin(), b.begin() + 15, [](std::uint8_t x) { return x == 0; });
+    return (b[0] & 0xFE) == 0xFC || (b[0] == 0xFE && (b[1] & 0xC0) == 0x80) || loopback;
+  }
+  return b[0] == 10 || b[0] == 127 || (b[0] == 172 && b[1] >= 16 && b[1] <= 31) || (b[0] == 192 && b[1] == 168) ||
+         (b[0] == 169 && b[1] == 254);
+}
+
 std::string formatAddress(const NetAddress& a) {
   std::string out;
   if (a.family == NetAddress::Family::ipv4) {

@@ -30,6 +30,25 @@ TEST_CASE("IPv4 literals parse strictly") {
   }
 }
 
+TEST_CASE("candidates: addresses no peer can have are refused, and local ones are known") {
+  for (const char* bad : {"0.0.0.0", "0.1.2.3", "224.0.0.1", "239.255.255.250", "255.255.255.255", "::", "ff02::1",
+                          "::ffff:c000:201", "::ffff:192.0.2.1", "2001:db8::192.0.2.1", "", "rooms.example"}) {
+    CHECK_MESSAGE(!parseCandidateIp(bad), bad);
+  }
+  for (const char* local : {"10.0.0.1", "127.0.0.1", "172.16.0.1", "172.31.255.255", "192.168.1.1", "169.254.1.1", "::1",
+                            "fc00::1", "fdff::1", "fe80::1", "febf::1"}) {
+    CAPTURE(local);
+    REQUIRE(parseCandidateIp(local));
+    CHECK(isLocalAddress(*parseCandidateIp(local)));
+  }
+  for (const char* wide : {"192.0.2.1", "172.15.0.1", "172.32.0.1", "192.169.0.1", "169.253.0.1", "2001:db8::1", "::2",
+                           "fec0::1", "fb00::1", "::fffe:c000:201"}) {
+    CAPTURE(wide);
+    REQUIRE(parseCandidateIp(wide));
+    CHECK_FALSE(isLocalAddress(*parseCandidateIp(wide)));
+  }
+}
+
 TEST_CASE("IPv6 literals parse with :: and a dotted tail, and format in RFC 5952 short form") {
   CHECK(fmt("2001:db8::1") == "[2001:db8::1]:1");
   CHECK(fmt("2001:0db8:0000:0000:0000:0000:0000:0001") == "[2001:db8::1]:1");

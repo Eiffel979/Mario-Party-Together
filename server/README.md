@@ -44,6 +44,7 @@ caller. `mpt_room_http` puts cpp-httplib in front of it. `mpt_room_server` is th
 | `room_service` | the C++ logic and HTTP front |
 | `room_service_conformance` | `tests/conformance/api.test.mjs` against the C++ server. `npm test` in `worker/` runs the same file against the Worker in workerd, Cloudflare's runtime, and `worker/tests/service.test.mjs` |
 | `room_service_differential` | random requests to both servers, which must answer alike. Only registered when the Worker's packages are installed; CI runs it on Linux |
+| `room_service_client` | the app's client in `net/` over WinHTTP against the C++ server, on loopback. Empty on Linux |
 | `room_service_fuzz_replay` | `fuzz/fuzz_requests.cpp` over seeded mutations. `-DMPT_SERVER_LIBFUZZER=ON` with clang makes the libFuzzer build |
 
 The two test servers have a virtual clock and let a test choose the source address. Both are set only
