@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace mpt::server {
@@ -51,7 +52,8 @@ std::optional<nlohmann::json> parseObject(std::string_view body) {
   if (!nlohmann::json::sax_parse(body, &checker)) return std::nullopt;
   nlohmann::json v = nlohmann::json::parse(body, nullptr, false);
   if (!v.is_object()) return std::nullopt;
-  return v;
+  // In place: a json converts to nearly anything, and GCC warns about a plain `return v`.
+  return std::optional<nlohmann::json>(std::in_place, std::move(v));
 }
 
 }  // namespace mpt::server
