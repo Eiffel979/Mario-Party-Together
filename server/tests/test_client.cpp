@@ -190,7 +190,8 @@ TEST_CASE("client: both address families are vouched for through one name") {
     return result<JoinGrant>(browser).candidates;
   };
   CHECK(offered() == mine);
-  // ::2 is in the /64 of ::1, the address the service sees. A change is attested again, over connections that are open by now: each keeps to its family.
+  // ::2 is in the /64 of ::1, the address the service sees. A change is attested again, over
+  // connections that are open by now: each keeps to its family.
   const std::vector moved{manual("127.0.0.1", 4002), manual("::2", 4003)};
   host.setReachability({NatMapping::unknown, moved});
   wait([&]() -> std::optional<bool> {
