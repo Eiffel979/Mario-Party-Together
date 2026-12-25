@@ -47,8 +47,8 @@ class HttpFront {
  public:
   struct Options {
     // The header in which a reverse proxy on this machine names the client, e.g. X-Forwarded-For
-    // (its last entry counts, and a request with the header twice is refused). Empty: the TCP peer is the client. Trusted from loopback peers
-    // only, so a client that reaches the port directly cannot choose its address.
+    // (its last entry counts, and a request with the header twice is refused). Empty: the TCP peer
+    // is the client. Believed from loopback peers only (clients.h).
     std::string source_header;
     // Connections one client may hold; more are closed unread. IPv6 counts by /64. With
     // `source_header` those from loopback are the proxy's and do not count: it has to limit its clients.

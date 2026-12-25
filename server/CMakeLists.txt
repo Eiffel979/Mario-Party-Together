@@ -14,6 +14,7 @@ file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/gen/name_filter_json.h"
 
 find_package(unofficial-sodium CONFIG REQUIRED)
 add_library(mpt_room_service
+  src/clients.cpp
   src/json_in.cpp
   src/names.cpp
   src/random.cpp
@@ -43,6 +44,7 @@ if(MPT_BUILD_TESTS)
 
   add_executable(mpt_room_service_tests
     tests/main.cpp
+    tests/test_clients.cpp
     tests/test_http_front.cpp
     tests/test_names.cpp
     tests/test_requests.cpp
