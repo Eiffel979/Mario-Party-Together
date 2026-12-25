@@ -13,6 +13,8 @@
 //   twice         a second start replaces one that is still queued
 //   quit          the application quits during the game
 //   quit_pending  the application quits while the start is still queued
+//   freeze        by hand, with --stats: the other PC stands still for 500 ms. One underrun event is
+//                 right; many mean that the sound queue was not refilled
 
 #define SDL_MAIN_HANDLED
 #include <SDL3/SDL_main.h>
@@ -127,6 +129,7 @@ class OnlineLauncher final : public mpt::shell::IOverlay {
     for (OtherPc* pc : {script_->other.get(), script_->second.get()}) {
       if (pc == nullptr) continue;
       if (pc->room.sim.now() > now) return;
+      if (now < frozen_until_) break;
       pc->advance_to(now);
     }
     run(now);
@@ -165,11 +168,12 @@ class OnlineLauncher final : public mpt::shell::IOverlay {
         if (other.frames() < 60) return;
         if (!host_.online_game()) return s.fail("no online game");
         focus_ = s.scenario == "menu";
+        if (s.scenario == "freeze") frozen_until_ = now + kSecondUs / 2;
         frames_ = other.frames();
         return next();
       case 2:
         // One more second of play, in "menu" with the menu open. An offline game would stand still.
-        if (other.frames() < frames_ + 60) return;
+        if (other.frames() < frames_ + (s.scenario == "freeze" ? 300 : 60)) return;
         focus_ = false;
         s.goodbye_at = now;
         if (s.scenario == "quit") return quit();
@@ -209,6 +213,7 @@ class OnlineLauncher final : public mpt::shell::IOverlay {
   bool focus_ = false;
   std::size_t frames_ = 0;
   std::uint64_t began_ = 0;
+  std::uint64_t frozen_until_ = 0;  // freeze
 };
 
 }  // namespace

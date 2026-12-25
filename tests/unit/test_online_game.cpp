@@ -356,6 +356,35 @@ TEST_CASE("online game: a title that halts ends the game and says why") {
   CHECK(peer->endReason() == ls::EndReason::halted);
 }
 
+TEST_CASE("online game: close_now reaches a PC that missed the goodbye") {
+  Room room;
+  std::unique_ptr<Session> session = start_session();
+  auto game = OnlineGame::create(room.host_parts(), *session, held, {});
+  REQUIRE(game);
+  auto peer = room.peer_driver(at_rest);
+  const auto run = [&](int frames) {
+    for (int i = 0; i < frames; ++i) {
+      room.sim.advanceBy(kFrameUs);
+      (void)game->tick(room.sim.now(), false);
+      peer->tick(room.sim.now());
+    }
+  };
+  run(60);
+  const auto down = room.sim.now();
+  room.sim.addLinkOutage(room.host_id, room.peer_id, down, down + 1'000'000);
+  game->detach();
+  run(55);
+  REQUIRE(peer->state() != ls::SessionState::ended);
+  room.sim.advanceTo(down + 1'000'000);
+  // The application is over: nothing ticks the game after this.
+  game->close_now(room.sim.now());
+  for (int i = 0; i < 60 && peer->state() != ls::SessionState::ended; ++i) {
+    room.sim.advanceBy(kFrameUs);
+    peer->tick(room.sim.now());
+  }
+  CHECK(peer->state() == ls::SessionState::ended);
+}
+
 TEST_CASE("online game: a start that fails tells the other PC at once") {
   Room room;
   OnlineParts parts = room.host_parts();
@@ -366,6 +395,29 @@ TEST_CASE("online game: a start that fails tells the other PC at once") {
     peer.tick(room.sim.now());
   }
   CHECK(peer.endReason() == ls::EndReason::host_lost);
+
+  // So do connections that were still at the lobby's door.
+  for (const bool refused : {false, true}) {
+    CAPTURE(refused);
+    Room lobby;
+    OnlineParts with_door = lobby.host_parts();
+    with_door.peers.clear();
+    with_door.door.emplace();
+    if (refused) {
+      with_door.door->handoff.closing.emplace(lobby.at_host, 0);
+    } else {
+      with_door.door->handoff.awaiting.emplace_back(lobby.at_host, 0);
+    }
+    OnlineGame::abandon(with_door, lobby.sim.now());
+    bool closed = false;
+    for (int i = 0; i < 30 && !closed; ++i) {
+      lobby.sim.advanceBy(kFrameUs);
+      for (const auto& e : lobby.peer->poll(lobby.sim.now())) {
+        closed = closed || std::holds_alternative<net::EvClosed>(e);
+      }
+    }
+    CHECK(closed);
+  }
 
   // Parts that are no game are refused.
   std::unique_ptr<Session> session = start_session();

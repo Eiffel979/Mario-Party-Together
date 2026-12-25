@@ -41,8 +41,10 @@ struct OnlineRoom {
     if (!net::crypto::initialize()) return;
     sim.advanceBy(start_us);
     sim.setDefaultProfile(*net::sim::profileByName(profile));
-    host_socket = std::make_shared<net::SimSocket>(sim, sim.addEndpoint());
-    peer_socket = std::make_shared<net::SimSocket>(sim, sim.addEndpoint());
+    host_id = sim.addEndpoint();
+    peer_id = sim.addEndpoint();
+    host_socket = std::make_shared<net::SimSocket>(sim, host_id);
+    peer_socket = std::make_shared<net::SimSocket>(sim, peer_id);
     host = std::make_unique<net::Endpoint>(*host_socket);
     peer = std::make_unique<net::Endpoint>(*peer_socket);
     keys = net::crypto::generateKeyPair();
@@ -102,6 +104,8 @@ struct OnlineRoom {
   }
 
   net::sim::NetworkSim sim;
+  net::sim::EndpointId host_id{};  // for outages
+  net::sim::EndpointId peer_id{};
   net::crypto::KeyPair keys{};
   std::shared_ptr<net::SimSocket> host_socket;
   std::shared_ptr<net::SimSocket> peer_socket;
