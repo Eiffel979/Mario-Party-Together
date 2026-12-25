@@ -234,6 +234,9 @@ std::vector<Scenario> scenarios() {
       {"peer stall", {{}, {0, 0, {{10, miss60}}}}, 16, 36},
       {"late peer", {{}, {miss60}}, 6, 26},
       {"late host", {{miss60}, {}}, 6, 26},
+      // A slow boot after Go: MP4 takes about 3 s on an idle PC and 8 s or more on a busy one.
+      {"slow boots", {{}, {3.0}, {8.0}}, 13, 33},
+      {"slow host boot", {{8.0}, {}}, 13, 33},
       {"two late peers", {{}, {0.5}, {2.0}}, 7, 27},
       {"one of three stalls", {{}, {}, {0, 0, {{10, miss60}}}, {}}, 16, 36},
       {"repeated stalls", {{}, {0, 0, often}}, 28, 48},
@@ -289,6 +292,15 @@ void printTable(const Net& n) {
   }
 }
 }  // namespace
+
+// How a boot past the link's 10 s timeout ends, for the report: pacing cannot help there.
+TEST_CASE("pacing table 13 s boot" * doctest::skip()) {
+  Lan room(1, "o2", 11, {{}, {13.0}});
+  room.runTo(40);
+  std::printf("host state %d cause %d, peer state %d end %d, host stepped %zu\n", static_cast<int>(room.host->state()),
+              static_cast<int>(room.host->pauseCause()), static_cast<int>(room.drivers[0]->state()),
+              static_cast<int>(room.drivers[0]->endReason()), room.pcs[0]->stepped.size());
+}
 
 // A delay too small for its link: every PC waits, and the game is slow. How fast it still runs.
 TEST_CASE("pacing table speed" * doctest::skip()) {
