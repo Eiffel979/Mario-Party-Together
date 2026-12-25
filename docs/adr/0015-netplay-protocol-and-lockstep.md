@@ -559,3 +559,76 @@ Replaces item 6 of the P2-33 amendment (playout pacing). No message and no input
 4. **Moving forward again.** A peer that ends 600 running ticks in a row with the next frame already confirmed steps one extra frame. This no longer needs an earlier wait of its own, so a peer that started or came back late also gives the host its time back, and a peer with a slightly slow clock catches up by itself. The host never moves forward on its own.
 5. **Consequences.** After a wait, a side no longer catches up with a 2-frame tick, so the game stays that much behind real time. The host's waits also shorten the shell's sound queue for good; the shell has to top it up (#201). Input delay is unaffected: it is counted in frames on each PC's own clock. On a link too slow for its delay both sides keep giving way, and the game runs evenly but slower. In the simulator it lost up to 8 percentage points of speed against the old rule and waited on far fewer ticks. The remedy there is a larger delay (§3.4). Accepted: an even, slower game is easier to play than one that jerks at nearly full speed.
 6. **Determinism.** The rule decides when a frame is stepped, from tick counts and which frames are here. It never decides what goes into a frame (§3.8).
+
+## Amendment for #183: a PC boots its game before it sends Ready (proposed by netplay, 2026-12-25)
+Follows architect's ruling of 2026-12-25 on #183. Changes §3.2 steps 5 and 7, and items 1, 13 and 14 of the P2-34 amendment. Nothing has shipped, so `protocol_version` stays 1.0.
+
+**Why.** MP4 with graphics boots in about 3 s on an idle PC and 8 to 13 s on a loaded one. That happens after `Go`, on the main thread, while nobody polls the network, and a link counts as lost after 10 s of silence. In the simulator a 13 s boot after `Go` ended the game: the host paused with `peer_lost`, the peer ended with `host_lost`.
+
+1. **Order.**
+
+   | Moment | Host | Peer |
+   |---|---|---|
+   | Before the lobby | loads the module (#189 item 3) | the same |
+   | `StartSession` | sends it, starts the media transfers, then boots | takes and checks the media first, with its UI live, then boots |
+   | Boot returns | marks itself booted | sends `Ready` |
+   | Every `Ready` is in **and** the host has booted | sends `RejoinKey` and `Go` | on `Go`: builds its driver around the booted `Session` |
+
+   - Everything the `Session` needs is final at `StartSession`: dump, seed, ruleset bytes and save media. Seats, connections and input delay belong to the driver, not to the boot.
+   - `Ready` now means "hashes checked and game booted". Its body does not change. All PCs boot at the same time, so a start takes as long as the slowest PC, not the sum.
+   - `Go` boots nothing. Any previous session is ended before the boot (ADR 0002 rule 10), and a `Go` without a booted `Session` for its `start_id` is an error, never a late boot.
+   - The booted `Session` is not stepped, and no input is sampled, before `Go`. How long it waits reaches no game state (§3.8).
+2. **The network during the boot.** A helper thread ticks the room while the main thread is inside `Session::start`.
+   - **What moves.** Everything that uses the endpoint, as one unit: the lobby, the endpoint and its socket, and for a host also `RoomHost` and the STUN keepalive. `RoomHost` belongs to it because a room expires 45 s after its last events request started, and one request can take 25 s: a main thread blocked for more than 20 s could lose the listing. Its events are kept for the main thread. The lobby drops `EvStun` today (`HostLobby::handle`), so a keepalive over the game socket gets no answers while a lobby runs; the lobby must pass those events on.
+   - **No locks.** The main thread touches none of it between starting the thread and joining it. Starting and joining order all memory between the two. The boot gets its own copy of the `SessionConfig`, made before the thread starts.
+   - **What the helper may do.** Tick every 16 ms with `SDL_GetTicksNS() / 1000`, the clock the endpoint already uses; SDL documents it as safe from any thread. No game code, no UI, no other SDL call.
+   - **Checked in the code.** The lobby and the endpoint call nothing back into the app, print nothing and read no clock. They use the ordinary heap, Winsock, libsodium after its start-up and core's ruleset decoder, none of which belongs to a thread. `Resolver`, `UpnpPortMapper` and the HTTP client have their own workers and hand results over in `poll`. `ICompressor` is used only by the thread that ticks.
+   - **The helper always ends.** It is joined on every way out of the boot, also on an exception. An exception inside the helper is kept, and after the join it closes the room.
+   - **`Go` cannot happen on the helper.** The host sends none before its own boot, and a peer gets none before its `Ready`. So `started()`, the rejoin key and the leftover events stay on the main thread.
+3. **After the boot,** the main thread joins the helper, handles the window's events, and only then looks at the room, in this order:
+   1. The player closed the window meanwhile: leave the room (a host closes it). No `Ready`.
+   2. The room is closed: drop the `Session` and show the reason.
+   3. The attempt is over, or its `start_id` is not the one this boot was for: drop the `Session`. If a newer attempt is waiting, boot again for it. A peer can get one during a boot through the crossed `SetReady` of item 14.
+   4. Otherwise the peer sends `Ready`, and the host marks itself booted, which can send `Go`.
+4. **Handover after `Go`.** Lobby and driver use the same endpoint and the same main thread, so nothing moves between threads. In the loop iteration in which `started()` appears, the shell takes `takeLeftover()` and, on the host, `handOff()`, moves the endpoint into `OnlineParts`, destroys the lobby without ticking it again, creates the `OnlineGame` and ticks it. The gap is less than a frame, where it used to be a boot. Item 13's rules for leftover and early `ConfirmedInputs` stay.
+5. **Failure and cancel.** `Session::start` cannot be interrupted, so everything below takes effect when it returns.
+
+   | Case | What happens |
+   |---|---|
+   | A peer's boot fails | It sends `StartFailed` and stays in the room, not ready. The host cancels the attempt. |
+   | The host's boot fails | It cancels the attempt and shows the reason locally. |
+   | `StartCancelled` or a lost link during a boot | The helper's lobby takes it at once; the `Session` is dropped after the join (item 3). |
+   | A window closed during a boot | Handled right after the boot. The others wait until then. If the player ends the process instead, the link is lost after 10 s and the attempt is cancelled, as for any lost member. |
+   | One PC takes too long | 60 s after `StartSession`, or after the last media chunk was queued for that peer, the host cancels the attempt. The host's own boot has the same limit. Nobody is removed: the slow PC is back in the lobby, not ready, once its boot returns. |
+
+   - **New message** `StartFailed` (0x010E, peer → host, reliable and critical): `start_id u16`, `reason u8` (`boot_failed = 1`). It carries no text, because an error text can hold a path with the player's user name. An id never issued, a second one for the attempt, or one after `Ready` is malformed. One for an earlier attempt is ignored.
+   - This replaces item 14's "`starting` has no time limit of its own". Cancelling or kicking by hand still works. `notLoaded()` names the PCs still missing, and also the host itself (peer 0) until it has booted.
+   - The module stays loaded for the process, and a runtime gives back its hold when it is destroyed. So a new start in the same room boots again without loading anything. A failed or cancelled `Session` is never reused.
+6. **What the player sees.** The main thread is blocked, so the shell draws one frame with "Loading the game" before the boot. After 5 s Windows may mark the window "Not Responding", as with a slow offline start today. After its own boot a PC is live again: the host shows "Waiting for ..." with the names from `notLoaded()`, a peer shows "Waiting for the other players" until the "who is late" message exists (#183).
+7. **Interfaces.** `core/include` does not change: `ITitleRuntime`, `ITitleAdapter`, `Session` and `kCoreContractVersion` stay. Changes in `core/shell`:
+   - `UiHost::boot_online(OnlineBoot)`, new. `OnlineBoot` holds the `SessionConfig`, the `start_id`, the function the helper calls with the time, and one that gets the result on the main thread after the join.
+   - `UiHost::drop_online_boot()`, new: drops a booted `Session` whose attempt is over.
+   - `UiHost::start_online` takes the `start_id` and `OnlineParts` without a `SessionConfig`, and uses the booted `Session`. `OnlineStart` goes away. A missing or different boot fails and calls `OnlineGame::abandon`.
+   - `SessionStatus` says "booting or waiting for the others" apart from `running`.
+
+   In `net/`: both lobbies expose the pending start (id, seed, ruleset, media); `PeerLobby` sends `Ready` when told that the boot is done instead of by itself; `HostLobby` waits for its own boot; and `StartedSession` keeps each seat's `local_pad` (#183).
+8. **Booting on a worker thread instead: not now.** It would be the better end state, because the window would stay live and the network could stay on the main thread. But MP4's ABI requires that all calls to the module come from one thread (`game_abi.h`), and stepping stays on the main thread. Our own code shows no hard obstacle: aurora and the SDK layer have no thread-local state, and each step takes the stack of the thread that calls it. Dawn and the GPU drivers were not checked. It needs a ruling by runtime-gc-wii and a full reference party booted on one thread and stepped on another. Nothing here stands in its way: `boot_online` would keep its shape.
+9. **#196 (holding the title bar): not solved by this.** The helper works because the main thread enters the boot at a known point and does not touch the network until it comes back. A held title bar blocks inside `SDL_PollEvent` at any moment, and during a game the network tick steps the `Session`, which must not run on a helper. Keeping only the links alive would not help either: the held PC would send no inputs, so everyone would still wait. #196 needs its own fix, probably running the shell's loop from inside Windows' move loop on the main thread. A held title bar in the lobby has the same cause. All this is from reading; nobody has tried #196 by hand yet.
+
+**Tests.**
+- `net/`, simulator: no `Go` before the host has booted, in either order; `Ready` only after the boot; each case of item 5; the 60 s limit with and without media; a second attempt during the first one's boot; `StartFailed` in the wrong state, truncated and fuzzed; `local_pad` after a seat change.
+- `core/shell`, simulated clock: a fake title whose boot returns only after the helper has advanced the room by 3 s or 15 s. At 15 s, past the link timeout, both links live and the game starts with its first frames on time. Also cancel, lost link, failed boot and a window closed during a boot, each followed by a second start that works.
+- Two real processes over loopback, with real boots of 3 s and 15 s. This is the only test of the real thread and clock. Without the helper the 15 s case must fail.
+- **The two-PC run must show:** one cold (empty pipeline cache) and one warm start; each PC's boot time and the time from `Go` to its first frame; no `peer_lost` during the start; one start cancelled by the host during a boot, then a good start in the same room. A cold boot has not been measured; if it comes near 60 s, the limit changes.
+
+**Work split.**
+
+| Step | Owner | Content | After |
+|---|---|---|---|
+| 1 | netplay | `net/`: items 1, 3 and 5, `StartFailed`, `local_pad`, passing on `EvStun`, tests | this amendment |
+| 2 | core/shell (lent to netplay by architect) | item 7, the helper, the slow fake title, the two-process test | step 1 and #203 merged |
+| 3 | frontend-ui, P2-60 | one object that owns lobby, endpoint and `RoomHost` and has one tick; the texts of item 6 | step 2, #204 |
+| 4 | netplay, runtime-gc-wii | the two-PC run | step 3, P2-15, P2-39 |
+
+- **#183:** steps 1 and 2 close its points 1 to 3. The "who is late" message and the transfer progress stay open there.
+- **#168:** not touched. A player whose app is still running has its `Session` already. One that has to boot again should boot before it connects. The 600 frames per tick of re-simulation block the network in the same way, but the helper cannot cover them, because the driver itself is stepping the game.
