@@ -12,6 +12,16 @@
 #include "mpt_gc/os.h"
 #include "mpt_gc/vi.h"
 
+// An ASan build keeps its own checks, and Linux has no probe hook yet: there only the band is checked.
+#if defined(_WIN32)
+#define MPT_TEST_STACK_PROBE 1
+#if defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#undef MPT_TEST_STACK_PROBE
+#endif
+#endif
+#endif
+
 using namespace mpt;
 using namespace mpt::gc;
 using namespace mpt::gc::test;
@@ -79,11 +89,13 @@ __attribute__((noinline)) int smallFrames(int depth, volatile std::byte* above) 
   return below + static_cast<int>(frame[0]) + static_cast<int>(above[0]);
 }
 
+#if defined(MPT_TEST_STACK_PROBE)
 OSThread g_thread;
 void* threadBody(void*) {
   bigFrame();
   return nullptr;
 }
+#endif
 
 }  // namespace
 
@@ -130,13 +142,7 @@ TEST_CASE("a host report sink with a large frame does not run on the game's stac
   CHECK(cleanBelowSlot0(*sdk));
 }
 
-// An ASan build keeps its own checks, and Linux has no probe hook yet: there only the band is checked.
-#if defined(__has_feature)
-#if __has_feature(address_sanitizer)
-#define MPT_TEST_ASAN 1
-#endif
-#endif
-#if defined(_WIN32) && !defined(MPT_TEST_ASAN)
+#if defined(MPT_TEST_STACK_PROBE)
 TEST_CASE("a game frame that steps over the canary faults before it writes a byte (#188)") {
   Game g{[&] {
     VIWaitForRetrace();
