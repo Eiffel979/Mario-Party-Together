@@ -45,6 +45,9 @@ extern "C" void mpt_gc_switch_context(void** save_sp, void* load_sp);
 extern "C" void* mpt_gc_host_sp;
 extern "C" std::uint64_t mpt_gc_overflow_frame;
 extern "C" std::uint64_t mpt_gc_overflow_sp;
+// The live SDK's arena, null without one: how __chkstk tells a game stack from any other.
+extern "C" const void* mpt_gc_arena_lo;
+extern "C" const void* mpt_gc_arena_hi;
 
 // The saved frame's size from the saved stack pointer up to and including the return address
 // (272 bytes on Win64, 64 on SysV), and the size of the home area the caller of the switch reserved

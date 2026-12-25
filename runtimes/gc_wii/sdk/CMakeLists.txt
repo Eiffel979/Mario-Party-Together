@@ -83,6 +83,7 @@ if(MPT_BUILD_TESTS)
     tests/test_scheduler.cpp
     tests/test_save_scrub.cpp
     tests/test_stack_overflow.cpp
+    tests/test_stack_probe.cpp
     tests/test_state.cpp
     tests/test_thp.cpp
     tests/thp_encoder.h

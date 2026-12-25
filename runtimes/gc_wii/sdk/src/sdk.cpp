@@ -57,6 +57,12 @@ Sdk::Impl* g_impl = nullptr;
 std::int64_t g_earliest = std::numeric_limits<std::int64_t>::max();  // cache of the earliest event deadline
 std::uint64_t g_resumes = 0;
 
+void setLive(Sdk::Impl* I) {
+  g_impl = I;
+  mpt_gc_arena_lo = I != nullptr ? I->arena : nullptr;
+  mpt_gc_arena_hi = I != nullptr ? I->arena + I->arena_size : nullptr;
+}
+
 std::size_t alignUp(std::size_t v, std::size_t a) { return (v + a - 1) & ~(a - 1); }
 
 // Stack canary: the lowest bytes of every coroutine stack hold a fixed pattern, and the band above them
@@ -719,8 +725,8 @@ Sdk::Sdk(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
 
 Sdk::~Sdk() {
   if (impl_) {
+    if (g_impl == impl_.get()) setLive(nullptr);
     freeArena(impl_->arena, impl_->arena_size);
-    if (g_impl == impl_.get()) g_impl = nullptr;
   }
 }
 
@@ -771,7 +777,7 @@ Result Sdk::create(const SdkConfig& config, MainFn main, void* arg, std::unique_
   std::memset(I->arena, 0, I->arena_size);  // fresh pages are zero; be explicit
   I->st = new (I->arena) SdkState{};
 
-  g_impl = I.get();
+  setLive(I.get());
   g_earliest = std::numeric_limits<std::int64_t>::max();
   auto& s = *I->st;
   s.magic = kStateMagic;
@@ -827,7 +833,7 @@ Result Sdk::create(const SdkConfig& config, MainFn main, void* arg, std::unique_
 
   dvdBuildIndex(*I);
   if (Result r = cardBoot(*I); !r) {
-    g_impl = nullptr;
+    setLive(nullptr);
     freeArena(I->arena, I->arena_size);
     return r;
   }

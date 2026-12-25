@@ -35,6 +35,8 @@ extern "C" {
 void* mpt_gc_host_sp = nullptr;
 std::uint64_t mpt_gc_overflow_frame = 0;
 std::uint64_t mpt_gc_overflow_sp = 0;
+const void* mpt_gc_arena_lo = nullptr;
+const void* mpt_gc_arena_hi = nullptr;
 }
 
 // The stack probe below replaces the CRT's. Not in ASan builds: they have their own stack checks, and
@@ -139,10 +141,12 @@ extern "C" __attribute__((naked)) void MPT_GC_SWITCH_NAKED(void** /*save_sp*/, v
 // frame of 4 KiB or more, with the size in rax, and it must keep every register but the flags. The CRT's
 // version only touches the pages below the TIB's StackLimit, so that a thread's stack can grow. On one
 // of our contexts there is nothing to grow into: below StackLimit lies other game memory, and a large
-// frame steps over the canary unseen. Here StackLimit equals DeallocationStack, which never happens on
-// a thread's own stack, and that tells the two apart:
-// - a thread's stack: touch the pages one by one, as the CRT does;
-// - one of our contexts: the frame does not fit. Nothing has been written yet. Record the frame and leave
+// frame steps over the canary unseen. A stack pointer in the live SDK's arena tells the two apart. The TIB
+// does not: StackLimit equals DeallocationStack on every context here, but also on a host thread whose
+// whole stack is committed (CreateThread with a size and no STACK_SIZE_PARAM_IS_A_RESERVATION), and such
+// a thread must never leave for the stepping thread's host context.
+// - any stack outside the arena: touch the pages one by one, as the CRT does;
+// - one in the arena: the frame does not fit. Nothing has been written yet. Record the frame and leave
 //   for the host context without saving this one; resumeSlot turns it into a fault, and the thread never
 //   runs again.
 // It has unwind data, because on a thread's stack the touch can raise a stack overflow exception.
@@ -167,8 +171,11 @@ extern "C" __attribute__((naked, noinline, used)) void __chkstk() {
     "addq $16, %rsp\n\t"
     "retq\n"
     "2:\n\t"
-    "cmpq %gs:0x1478, %r11\n\t"  // DeallocationStack
-    "je 4f\n\t"
+    "cmpq mpt_gc_arena_lo(%rip), %rsp\n\t"
+    "jb 6f\n\t"
+    "cmpq mpt_gc_arena_hi(%rip), %rsp\n\t"
+    "jb 4f\n"
+    "6:\n\t"
     "andq $-4096, %r10\n"
     "3:\n\t"
     "subq $4096, %r11\n\t"
@@ -185,7 +192,7 @@ extern "C" __attribute__((naked, noinline, used)) void __chkstk() {
     "movq %r10, mpt_gc_overflow_sp(%rip)\n\t"
     "jmp mpt_gc_load_context\n"
     "5:\n\t"
-    "ud2\n\t"  // a context outside a frame step (tests only)
+    "ud2\n\t"  // an arena stack outside a frame step: no context to leave for
     ".seh_endproc\n\t");
 }
 #endif
