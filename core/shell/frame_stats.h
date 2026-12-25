@@ -80,7 +80,8 @@ class FrameStats {
 // The line after "stats:" (P1-24 c). Audio counts are nullopt when there is no audio
 // output (headless, or no device), printed "n/a".
 inline std::string format_stats_e7(const FrameStats& stats, std::optional<std::uint64_t> underrun_events,
-                                   std::optional<std::uint64_t> audio_drops) {
+                                   std::optional<std::uint64_t> audio_drops,
+                                   std::optional<std::uint64_t> audio_refills) {
   const auto num = [](std::optional<std::uint64_t> v) {
     return v ? std::to_string(*v) : std::string("n/a");
   };
@@ -89,7 +90,7 @@ inline std::string format_stats_e7(const FrameStats& stats, std::optional<std::u
   };
   return "stats-e7: frames " + std::to_string(stats.frames()) + ", p99 " + us(stats.p99()) + ", p99.9 " +
          us(stats.p999()) + ", over-period " + std::to_string(stats.over_period_count()) + ", underrun-events " +
-         num(underrun_events) + ", audio-drops " + num(audio_drops);
+         num(underrun_events) + ", audio-drops " + num(audio_drops) + ", audio-refills " + num(audio_refills);
 }
 
 }  // namespace mpt::shell

@@ -834,11 +834,13 @@ class Shell final : public IShellCommands {
     // P1-24 c: E7's numbers on their own line, so the line above stays as it was.
     std::optional<std::uint64_t> underruns;
     std::optional<std::uint64_t> drops;
+    std::optional<std::uint64_t> refills;
     if (!options_.headless && audio_.available()) {
       underruns = audio_.underrun_events();
       drops = audio_.drops();
+      refills = audio_.refills();
     }
-    std::printf("%s\n", format_stats_e7(frame_stats_, underruns, drops).c_str());
+    std::printf("%s\n", format_stats_e7(frame_stats_, underruns, drops, refills).c_str());
   }
 
   const AppOptions& options_;

@@ -32,16 +32,26 @@ void AudioOut::push(const AudioChunk& chunk, bool refill_when_dry) {
   const std::uint64_t queued_bytes = queued > 0 ? static_cast<std::uint64_t>(queued) : 0;
   const audio_queue::Plan plan = audio_queue::plan_push(
       queued_bytes, rate_, channels_,
-      audio_queue::keeps_depth(queued_bytes, armed_.load(std::memory_order_relaxed), refill_when_dry));
+      audio_queue::keeps_depth(queued_bytes, rate_, channels_, armed_.load(std::memory_order_relaxed), refill_when_dry));
+  if (refill_when_dry) {
+    set_speed(audio_queue::next_speed(queued_bytes + plan.silence_bytes, rate_, channels_, speed_));
+  }
   if (plan.drop) {
     ++drops_;  // a skip, not silence
     return;
   }
   if (plan.silence_bytes > 0) {
+    if (armed_.load(std::memory_order_relaxed)) ++refills_;
     silence_.assign(static_cast<std::size_t>(plan.silence_bytes), std::byte{0});
     SDL_PutAudioStreamData(stream_, silence_.data(), static_cast<int>(silence_.size()));
   }
   if (SDL_PutAudioStreamData(stream_, chunk.samples.data(), static_cast<int>(chunk.samples.size_bytes()))) arm();
+}
+
+void AudioOut::set_speed(std::uint32_t speed) {
+  if (speed == speed_) return;
+  const float ratio = static_cast<float>(speed) / static_cast<float>(audio_queue::kNormalSpeed);
+  if (SDL_SetAudioStreamFrequencyRatio(stream_, ratio)) speed_ = speed;
 }
 
 void AudioOut::arm() {
@@ -57,6 +67,7 @@ void AudioOut::pause() {
   if (!stream_) return;
   SDL_PauseAudioStreamDevice(stream_);
   SDL_ClearAudioStream(stream_);
+  set_speed(audio_queue::kNormalSpeed);
 }
 
 void AudioOut::resume() {

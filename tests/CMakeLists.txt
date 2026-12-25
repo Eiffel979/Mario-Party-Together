@@ -321,7 +321,7 @@ add_test(NAME shell_fake_stats_e7
           --user-dir "${MPT_SHELL_USER_DIR}" --record "${MPT_SHELL_TEST_DIR}/stats.mptr")
 set_tests_properties(shell_fake_stats_e7 PROPERTIES
   FIXTURES_REQUIRED shell_fake_dir
-  PASS_REGULAR_EXPRESSION "stats: 120 steps, avg [0-9.]+ us, max [0-9.]+ us, 0 pacing resets[\r\n]+stats-e7: frames 120, p99 [0-9]+ us, p99\\.9 [0-9]+ us, over-period [0-9]+, underrun-events n/a, audio-drops n/a")
+  PASS_REGULAR_EXPRESSION "stats: 120 steps, avg [0-9.]+ us, max [0-9.]+ us, 0 pacing resets[\r\n]+stats-e7: frames 120, p99 [0-9]+ us, p99\\.9 [0-9]+ us, over-period [0-9]+, underrun-events n/a, audio-drops n/a, audio-refills n/a")
 # The recorded replay plays back in the window and verifies headless.
 add_test(NAME shell_fake_replay
   COMMAND mpt_shell_fake --headless --replay "${MPT_SHELL_TEST_DIR}/live.mptr" --user-dir "${MPT_SHELL_USER_DIR}")
@@ -373,6 +373,13 @@ add_executable(mpt_shell_args_tests unit/main.cpp unit/test_shell_args.cpp)
 target_link_libraries(mpt_shell_args_tests PRIVATE mpt::shell_app doctest::doctest)
 mpt_set_warnings(mpt_shell_args_tests)
 add_test(NAME shell_args COMMAND mpt_shell_args_tests)
+
+# Sound output on SDL's dummy device (audio_out.h is in mpt::shell_app).
+add_executable(mpt_shell_audio_tests unit/main.cpp unit/test_audio_out.cpp)
+target_link_libraries(mpt_shell_audio_tests PRIVATE mpt::shell_app doctest::doctest)
+mpt_set_warnings(mpt_shell_audio_tests)
+add_test(NAME shell_audio COMMAND mpt_shell_audio_tests)
+set_tests_properties(shell_audio PROPERTIES TIMEOUT 120)
 
 # --test-unlock-all (ADR 0008, "Test-only unlock-all sessions"). mpt_shell_fake_unlock
 # registers the whole-party title with a test_unlock_all_runtime factory and, for a windowed

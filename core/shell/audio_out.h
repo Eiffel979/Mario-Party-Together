@@ -35,10 +35,12 @@ class AudioOut {
   // changes. If more than kMaxQueuedMs is already queued (the host fell behind or the
   // device is slow), the chunk is dropped to keep latency bounded and counted in drops().
   // A chunk that is queued arms underrun counting.
-  // `refill_when_dry`: an online game's chunks (audio_queue.h, keeps_depth).
+  // `refill_when_dry`: an online game's chunks. They refill a queue that ran dry, and play slightly
+  // slower while it is low (audio_queue.h, keeps_depth and next_speed).
   void push(const AudioChunk& chunk, bool refill_when_dry = false);
 
-  // Stops output and drops what is queued (pause, stop). Disarms underrun counting.
+  // Stops output and drops what is queued (pause, stop). Disarms underrun counting. Back to normal
+  // speed, so that a session after an online game starts as if there had been none.
   void pause();
   void resume();
 
@@ -51,6 +53,12 @@ class AudioOut {
   bool available() const { return stream_ != nullptr; }
   std::uint64_t underrun_events() const { return underruns_.load(std::memory_order_relaxed); }
   std::uint64_t drops() const { return drops_; }
+  // Online games: times the queue was found dry while armed and refilled with kPrebufferMs of silence.
+  // Not every one is an underrun event too: a queue that is just empty at a push has left no pull
+  // short, but the silence is a gap all the same.
+  std::uint64_t refills() const { return refills_; }
+  // What SDL plays at: 1 is normal.
+  float speed_ratio() const { return stream_ ? SDL_GetAudioStreamFrequencyRatio(stream_) : 1.0f; }
 
   // The queue policy and its latency trade-off live in audio_queue.h.
   static constexpr std::uint32_t kMaxQueuedMs = audio_queue::kMaxQueuedMs;
@@ -60,12 +68,15 @@ class AudioOut {
  private:
   static void SDLCALL on_get(void* userdata, SDL_AudioStream* stream, int additional_amount, int total_amount);
   void arm();
+  void set_speed(std::uint32_t speed);
 
   SDL_AudioStream* stream_ = nullptr;
   std::uint32_t rate_ = 0;
   std::uint8_t channels_ = 0;
   bool failed_ = false;
   std::uint64_t drops_ = 0;  // main thread only
+  std::uint64_t refills_ = 0;  // main thread only
+  std::uint32_t speed_ = audio_queue::kNormalSpeed;  // main thread only
   std::vector<std::byte> silence_;  // the pre-buffer's zeros (S16 silence is 0)
 
   // Shared with the audio thread.

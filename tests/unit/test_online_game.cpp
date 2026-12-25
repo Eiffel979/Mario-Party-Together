@@ -13,6 +13,7 @@
 #include "../shell/fake_title.h"
 #include "../support/delegating_runtime.h"
 #include "../support/online_room.h"
+#include "../support/sound_queue.h"
 #include "mpt/core/session.h"
 #include "mpt/core/title_registry.h"
 #include "online_game.h"
@@ -426,4 +427,38 @@ TEST_CASE("online game: a start that fails tells the other PC at once") {
   OnlineParts no_host = other.peer_parts();
   no_host.peers.clear();
   CHECK(OnlineGame::create(std::move(no_host), *session, held, {}) == nullptr);
+}
+
+TEST_CASE("online game: waits spread over it leave no gap in the sound (#201)") {
+  Room room;
+  std::unique_ptr<Session> session = start_session();
+  test::SoundQueue sound;
+  test::SoundQueue at_normal_speed;  // the same frames without the fix
+  at_normal_speed.slows_down = false;
+  auto game = OnlineGame::create(room.host_parts(), *session, held, [&](Session&) {
+    sound.push(kFrameUs);
+    at_normal_speed.push(kFrameUs);
+  });
+  REQUIRE(game);
+  const auto peer = room.peer_driver(at_rest);
+  const auto waits = [&] { return game->host()->stats().wait_ticks; };
+
+  // One minute. Every 160 ticks, 0.63 % of them as in qa's worst case, the other PC stands still
+  // until this one has waited for one more frame.
+  std::uint64_t wanted = 0;
+  for (int i = 0; i < 3600; ++i) {
+    room.sim.advanceBy(kFrameUs);
+    sound.advance_to(room.sim.now());
+    at_normal_speed.advance_to(room.sim.now());
+    game->tick(room.sim.now(), false);
+    if (i >= 300 && i % 160 == 0) wanted = waits() + 1;
+    if (waits() >= wanted) peer->tick(room.sim.now());
+  }
+  REQUIRE(game->playing());
+  CHECK(waits() >= 20);
+  CHECK(waits() <= 30);
+  CHECK(sound.refills == 0);
+  CHECK(sound.underruns == 0);
+  CHECK(sound.drops == 0);
+  CHECK(at_normal_speed.refills >= 1);
 }

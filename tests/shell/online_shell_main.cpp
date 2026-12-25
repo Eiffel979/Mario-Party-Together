@@ -15,6 +15,9 @@
 //   quit_pending  the application quits while the start is still queued
 //   freeze        by hand, with --stats: the other PC stands still for 500 ms. One underrun event is
 //                 right; many mean that the sound queue was not refilled
+//   waits         by hand, with --stats: 14 waits spread over 25 s, more than the sound queue holds.
+//                 0 audio-refills is right (#201), on a PC with nothing else to do. Underrun events
+//                 alone do not tell: a queue that is exactly empty at a push is refilled without one
 
 #define SDL_MAIN_HANDLED
 #include <SDL3/SDL_main.h>
@@ -43,7 +46,7 @@ using mpt::test::OnlineRoom;
 constexpr std::uint64_t kSecondUs = 1'000'000;
 constexpr std::uint64_t kStepUs = 5'000;
 constexpr std::uint64_t kSoonUs = 3 * kSecondUs;     // far below the 10 s of a lost connection
-constexpr std::uint64_t kGiveUpUs = 40 * kSecondUs;  // the whole run
+constexpr std::uint64_t kGiveUpUs = 60 * kSecondUs;  // the whole run
 
 std::uint64_t shell_now_us() { return SDL_GetTicksNS() / 1000; }
 
@@ -129,13 +132,18 @@ class OnlineLauncher final : public mpt::shell::IOverlay {
     for (OtherPc* pc : {script_->other.get(), script_->second.get()}) {
       if (pc == nullptr) continue;
       if (pc->room.sim.now() > now) return;
-      if (now < frozen_until_) break;
+      if (now < frozen_until_ || waits() < wanted_waits_) break;
       pc->advance_to(now);
     }
     run(now);
   }
 
  private:
+  // Ticks on which the shell's game waited for a frame.
+  std::uint64_t waits() const {
+    const mpt::shell::OnlineGame* game = host_.online_game();
+    return game && game->host() ? game->host()->stats().wait_ticks : 0;
+  }
   void next() { ++step_; }
   void quit() {
     host_.commands->requestQuit();
@@ -170,6 +178,10 @@ class OnlineLauncher final : public mpt::shell::IOverlay {
         focus_ = s.scenario == "menu";
         if (s.scenario == "freeze") frozen_until_ = now + kSecondUs / 2;
         frames_ = other.frames();
+        if (s.scenario == "waits") {
+          step_ = 10;
+          return;
+        }
         return next();
       case 2:
         // One more second of play, in "menu" with the menu open. An offline game would stand still.
@@ -195,6 +207,20 @@ class OnlineLauncher final : public mpt::shell::IOverlay {
         if (status.running) return;
         if (!other.alone()) return;  // the shell ticks the game until the other PC knows
         return quit();
+      case 10:  // waits: the other PC stands still until the shell has waited twice more
+        if (now < next_wait_) return;
+        if (rounds_ == 7) {
+          std::printf("online shell: the shell waited %llu times\n", static_cast<unsigned long long>(waits()));
+          wanted_waits_ = 0;  // the other PC goes on, so that it hears the goodbye
+          s.goodbye_at = now;
+          host_.commands->requestStop();
+          step_ = 3;
+          return;
+        }
+        ++rounds_;
+        wanted_waits_ = waits() + 2;
+        next_wait_ = now + 7 * kSecondUs / 2;
+        return;
       default:
         return;
     }
@@ -214,6 +240,9 @@ class OnlineLauncher final : public mpt::shell::IOverlay {
   std::size_t frames_ = 0;
   std::uint64_t began_ = 0;
   std::uint64_t frozen_until_ = 0;  // freeze
+  std::uint64_t wanted_waits_ = 0;  // waits
+  std::uint64_t next_wait_ = 0;
+  int rounds_ = 0;
 };
 
 }  // namespace
