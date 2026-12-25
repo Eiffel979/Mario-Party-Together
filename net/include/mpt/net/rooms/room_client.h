@@ -95,6 +95,10 @@ struct RoomService {
   // Finds the service's addresses, to pick the family of a request. Runs on a worker thread.
   // Empty: the system picks every time, and nothing is attested.
   Resolver::Lookup lookup = Resolver::systemLookup;
+  // TESTS ONLY, with a server on this machine: accepts private and loopback addresses as candidates of
+  // every kind, and public ones as `lan`. Never set it in the app: the service could then aim this
+  // player's punches at the local network.
+  bool allow_local_addresses = false;
 };
 
 struct RoomDescription {

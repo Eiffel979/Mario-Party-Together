@@ -31,6 +31,7 @@ class ServiceContext {
   // True once the addresses are known or the lookup has failed. Starts a lookup if needed.
   bool addressesReady(std::uint64_t now_us);
   std::optional<NetAddress> address(NetAddress::Family family) const;
+  bool allowsLocalAddresses() const { return service_.allow_local_addresses; }
   void forgetAddresses() { found_.reset(); }
 
  private:

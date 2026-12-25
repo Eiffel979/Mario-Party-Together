@@ -80,7 +80,9 @@ const json& array(const json& v, std::size_t max) {
   return v;
 }
 
-std::vector<Candidate> readCandidates(const json& v) {
+// The addresses this player will send to, so the service's rule (P2-36 amendment item 5) is applied
+// again here: a bad service must not aim peers at each other's local networks.
+std::vector<Candidate> readCandidates(const json& v, const ServiceContext& context) {
   std::vector<Candidate> out;
   for (const json& c : array(v, kMaxCandidates)) {
     const std::string kind = text(member(c, "kind"), 32);
@@ -90,8 +92,9 @@ std::vector<Candidate> readCandidates(const json& v) {
     else if (kind == "manual") one.kind = CandidateKind::manual;
     else if (kind == "lan") one.kind = CandidateKind::lan;
     else throw BadAnswer{};
-    const auto ip = parseIpLiteral(text(member(c, "ip"), 45));
+    const auto ip = parseCandidateIp(text(member(c, "ip"), 45));
     if (!ip) throw BadAnswer{};
+    if (isLocalAddress(*ip) != (one.kind == CandidateKind::lan) && !context.allowsLocalAddresses()) throw BadAnswer{};
     one.address = *ip;
     one.address.port = static_cast<std::uint16_t>(integer(member(c, "port"), 1, 65535));
     out.push_back(one);
@@ -319,7 +322,7 @@ struct RoomHost::Impl {
         std::uint32_t after = published->after;
         for (const json& e : array(member(answer->body, "events"), 16)) {
           const auto seq = static_cast<std::uint32_t>(integer(member(e, "seq"), 1, 999'999'999));
-          EvJoiner j{hexText(member(e, "join_id"), 16), readCandidates(member(e, "candidates")),
+          EvJoiner j{hexText(member(e, "join_id"), 16), readCandidates(member(e, "candidates"), context),
                      bytes<16>(member(e, "punch_token"))};
           if (seq <= after) continue;  // seen before
           after = seq;
@@ -513,7 +516,7 @@ struct RoomBrowser::Impl {
     return next_id++;
   }
 
-  static decltype(Result::value) read(What what, const json& body) {
+  decltype(Result::value) read(What what, const json& body) const {
     switch (what) {
       case What::list: {
         RoomList list;
@@ -527,7 +530,7 @@ struct RoomBrowser::Impl {
         return readRoom(body);
       case What::join:
         return JoinGrant{hexText(member(body, "join_id"), 16), bytes<32>(member(body, "host_key")),
-                         readCandidates(member(body, "candidates")), bytes<16>(member(body, "punch_token"))};
+                         readCandidates(member(body, "candidates"), context), bytes<16>(member(body, "punch_token"))};
       case What::report:
       case What::nothing:
         break;
@@ -608,7 +611,7 @@ std::vector<RoomBrowser::Result> RoomBrowser::poll(std::uint64_t now_us) {
         out.push_back({it->first, std::move(*answer->error)});
       } else {
         try {
-          out.push_back({it->first, Impl::read(p.what, answer->body)});
+          out.push_back({it->first, impl_->read(p.what, answer->body)});
         } catch (const BadAnswer&) {
           out.push_back({it->first, badAnswer()});
         }

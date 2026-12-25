@@ -109,7 +109,7 @@ TEST_CASE("client: a whole party over the system's HTTP client") {
   REQUIRE(address);
   const auto http = makeSystemHttpClient(*address);
   if (!http) return;  // no system client on this platform yet
-  const RoomService service{http.get(), *address};
+  const RoomService service{http.get(), *address, Resolver::systemLookup, true};
 
   RoomHost host(service);
   host.open(description(), {4, 1, 2, 1}, {NatMapping::endpoint_independent, {reflexive("127.0.0.1", 4000)}});
@@ -197,7 +197,7 @@ TEST_CASE("client: both address families are vouched for through one name") {
   const RoomService service{http.get(), *address, [](const std::string& host, std::uint16_t) {
     CHECK(host == "rooms.invalid");
     return std::vector{*parseIpLiteral("::1"), *parseIpLiteral("127.0.0.1")};
-  }};
+  }, true};
   const auto manual = [](const char* ip, std::uint16_t port) {
     return Candidate{CandidateKind::manual, reflexive(ip, port).address};
   };

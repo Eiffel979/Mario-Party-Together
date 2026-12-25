@@ -627,6 +627,35 @@ TEST_CASE("room browser: join and report") {
   CHECK(std::holds_alternative<ReportSent>(b.result()));
 }
 
+TEST_CASE("room browser: a host's candidates follow the service's address rule") {
+  struct Case {
+    const char *kind, *ip;
+    int port;
+    bool ok;
+  };
+  const std::vector<Case> cases = {
+      {"manual", "192.0.2.1", 1, true},         {"lan", "192.168.1.1", 1, true},
+      {"lan", "fe80::1", 1, true},              {"server_reflexive", "2001:db8::1", 1, true},
+      {"manual", "192.168.1.1", 1, false},      {"server_reflexive", "127.0.0.1", 1, false},
+      {"upnp", "fe80::1", 1, false},            {"lan", "192.0.2.1", 1, false},
+      {"lan", "2001:db8::1", 1, false},         {"manual", "192.0.2.1", 0, false},
+      {"manual", "192.0.2.1", 65536, false},    {"manual", "239.255.255.250", 1, false},
+      {"lan", "255.255.255.255", 1, false},     {"manual", "0.0.0.0", 1, false},
+      {"manual", "::ffff:c000:201", 1, false},  {"relay", "192.0.2.1", 1, false},
+  };
+  for (const Case& c : cases) {
+    CAPTURE(c.kind);
+    CAPTURE(c.ip);
+    CAPTURE(c.port);
+    Browser b;
+    b.browser.join(kRoomId, kHere);
+    b.browser.poll(b.now);
+    b.http.answer("POST /v1/join", 200, {{"join_id", std::string(16, 'c')}, {"host_key", std::string(64, 'd')},
+        {"punch_token", std::string(32, 'e')}, {"candidates", {{{"kind", c.kind}, {"ip", c.ip}, {"port", c.port}}}}});
+    CHECK(std::holds_alternative<JoinGrant>(b.result()) == c.ok);
+  }
+}
+
 TEST_CASE("room client: picks the address family its candidates need, and attests the other") {
   FakeHttp http;
   const auto lookup = [](std::vector<NetAddress> found) {
