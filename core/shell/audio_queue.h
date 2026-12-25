@@ -66,4 +66,29 @@ constexpr bool keeps_depth(std::uint64_t queued_bytes, bool armed, bool refill_w
   return armed && !(refill_when_dry && queued_bytes == 0);
 }
 
+// Online games only (#201): a frame the game waited for is not caught up later (ADR 0015, amendment
+// for #195), so each wait takes one frame of sound out of the queue for good. While the queue is
+// low the device plays slightly slower, which wins that sound back without a gap or a click.
+// Speeds are in 1/1000 of normal. The slow one is 9 cents flat and makes up one wait in 3.3 s. The
+// slower one (17 cents) is for a queue that keeps falling: it wins back 1 % of real time, more than
+// the 0.63 % of ticks that waited on the worst link qa measured.
+inline constexpr std::uint32_t kNormalSpeed = 1000;
+inline constexpr std::uint32_t kSlowSpeed = 995;
+inline constexpr std::uint32_t kSlowerSpeed = 990;
+// Just less than one wait below the pre-buffer: a single wait is made up, while the device's own pulls
+// (about 10 ms at a time) neither cross it in even play nor flip the speed back and forth.
+inline constexpr std::uint32_t kSlowBelowMs = 145;
+inline constexpr std::uint32_t kSlowerBelowMs = 110;
+
+// The speed to play at from this push on. `queued_bytes` is what is queued ahead of the chunk, any
+// silence of its Plan included: input bytes, which SDL does not scale by the speed. Once slow, it
+// stays so until the pre-buffer is back, so the speed changes at most a few times per refill.
+constexpr std::uint32_t next_speed(std::uint64_t queued_bytes, std::uint32_t rate, std::uint8_t channels,
+                                   std::uint32_t speed) {
+  if (queued_bytes >= bytes_for_ms(kPrebufferMs, rate, channels)) return kNormalSpeed;
+  if (queued_bytes < bytes_for_ms(kSlowerBelowMs, rate, channels)) return kSlowerSpeed;
+  if (queued_bytes < bytes_for_ms(kSlowBelowMs, rate, channels) && speed > kSlowSpeed) return kSlowSpeed;
+  return speed;
+}
+
 }  // namespace mpt::shell::audio_queue

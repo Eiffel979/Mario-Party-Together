@@ -374,6 +374,13 @@ target_link_libraries(mpt_shell_args_tests PRIVATE mpt::shell_app doctest::docte
 mpt_set_warnings(mpt_shell_args_tests)
 add_test(NAME shell_args COMMAND mpt_shell_args_tests)
 
+# Sound output on SDL's dummy device (audio_out.h is in mpt::shell_app).
+add_executable(mpt_shell_audio_tests unit/main.cpp unit/test_audio_out.cpp)
+target_link_libraries(mpt_shell_audio_tests PRIVATE mpt::shell_app doctest::doctest)
+mpt_set_warnings(mpt_shell_audio_tests)
+add_test(NAME shell_audio COMMAND mpt_shell_audio_tests)
+set_tests_properties(shell_audio PROPERTIES TIMEOUT 120)
+
 # --test-unlock-all (ADR 0008, "Test-only unlock-all sessions"). mpt_shell_fake_unlock
 # registers the whole-party title with a test_unlock_all_runtime factory and, for a windowed
 # run, a scripted launcher that starts the party through requestStart. The script checks that

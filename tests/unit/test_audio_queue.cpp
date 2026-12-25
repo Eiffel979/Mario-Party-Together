@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <initializer_list>
 
+#include "../support/sound_queue.h"
 #include "audio_queue.h"
 
 namespace aq = mpt::shell::audio_queue;
@@ -186,4 +187,135 @@ TEST_CASE("audio_queue: without the disarm a pacing reset leaves the queue drain
     m.play(1000);
   }
   CHECK(m.underruns > 1);
+}
+
+// ---- Online games: playing slower while the queue is low (#201) ----
+
+namespace {
+
+using mpt::test::SoundQueue;
+
+// `ticks` frame periods of an online game; those for which waits(t) holds step nothing.
+template <typename F>
+void play_online(SoundQueue& q, std::uint64_t& t, std::uint64_t ticks, F waits) {
+  for (const std::uint64_t end = t + ticks; t < end; ++t) {
+    q.advance_to(t * 16'667);
+    if (!waits(t)) q.push();
+  }
+}
+constexpr auto kNever = [](std::uint64_t) { return false; };
+
+}  // namespace
+
+TEST_CASE("audio_queue: the speed has marks and stays slow until the pre-buffer is back") {
+  const auto next = [](std::uint32_t ms, std::uint32_t speed) { return aq::next_speed(drained(ms), kRate, kStereo, speed); };
+  CHECK(next(aq::kPrebufferMs, aq::kNormalSpeed) == aq::kNormalSpeed);
+  CHECK(next(aq::kSlowBelowMs, aq::kNormalSpeed) == aq::kNormalSpeed);
+  CHECK(next(aq::kSlowBelowMs - 1, aq::kNormalSpeed) == aq::kSlowSpeed);
+  CHECK(next(aq::kSlowerBelowMs, aq::kNormalSpeed) == aq::kSlowSpeed);
+  CHECK(next(aq::kSlowerBelowMs - 1, aq::kNormalSpeed) == aq::kSlowerSpeed);
+  CHECK(next(0, aq::kSlowSpeed) == aq::kSlowerSpeed);
+  // On the way up neither slow speed changes until the queue is full again.
+  for (const std::uint32_t speed : {aq::kSlowSpeed, aq::kSlowerSpeed}) {
+    CHECK(next(aq::kSlowerBelowMs, speed) == speed);
+    CHECK(next(aq::kSlowBelowMs, speed) == speed);
+    CHECK(next(aq::kPrebufferMs - 1, speed) == speed);
+    CHECK(next(aq::kPrebufferMs, speed) == aq::kNormalSpeed);
+    CHECK(next(aq::kMaxQueuedMs + 1, speed) == aq::kNormalSpeed);
+  }
+}
+
+TEST_CASE("audio_queue: even online play never changes the speed") {
+  SoundQueue q;
+  std::uint64_t t = 0;
+  play_online(q, t, 36'000, kNever);  // ten minutes
+  CHECK(q.speed_changes == 0);
+  CHECK(q.underruns == 0);
+}
+
+TEST_CASE("audio_queue: one online wait is made up within 4 s") {
+  SoundQueue q;
+  std::uint64_t t = 0;
+  play_online(q, t, 600, kNever);
+  play_online(q, t, 1, [](std::uint64_t) { return true; });
+  play_online(q, t, 6, kNever);  // the device's pulls and the frames beat: not at once, but soon
+  CHECK(q.speed == aq::kSlowSpeed);
+  play_online(q, t, 234, kNever);
+  CHECK(q.speed == aq::kNormalSpeed);
+  CHECK(SoundQueue::ms(q.queued) >= aq::kPrebufferMs);
+  play_online(q, t, 3600, kNever);
+  CHECK(q.speed_changes == 2);  // slow once, normal once
+  CHECK(q.refills == 0);
+  CHECK(q.underruns == 0);
+}
+
+TEST_CASE("audio_queue: many online waits in a row") {
+  // Eight still leave sound in the queue: no gap, and full again within 15 s.
+  SoundQueue eight;
+  std::uint64_t t = 0;
+  play_online(eight, t, 600, kNever);
+  play_online(eight, t, 8, [](std::uint64_t) { return true; });
+  play_online(eight, t, 1, kNever);
+  CHECK(eight.speed == aq::kSlowerSpeed);
+  play_online(eight, t, 900, kNever);
+  CHECK(eight.speed == aq::kNormalSpeed);
+  CHECK(eight.refills == 0);
+  CHECK(eight.underruns == 0);
+
+  // Twelve run it dry: that gap has happened, and the refill still follows it, once.
+  SoundQueue twelve;
+  t = 0;
+  play_online(twelve, t, 600, kNever);
+  play_online(twelve, t, 12, [](std::uint64_t) { return true; });
+  play_online(twelve, t, 900, kNever);
+  CHECK(twelve.refills == 1);
+  CHECK(twelve.underruns == 1);
+  CHECK(twelve.speed == aq::kNormalSpeed);
+
+  // Ten are just about what it holds: at worst that one refill.
+  SoundQueue ten;
+  t = 0;
+  play_online(ten, t, 600, kNever);
+  play_online(ten, t, 10, [](std::uint64_t) { return true; });
+  play_online(ten, t, 1200, kNever);
+  CHECK(ten.refills <= 1);
+  CHECK(ten.underruns <= 1);
+  CHECK(ten.speed == aq::kNormalSpeed);
+}
+
+TEST_CASE("audio_queue: an hour at the worst wait rate, on any clock, never runs dry") {
+  // 0.63 % of ticks (qa, o2 at delay 10 with three peers), one wait at a time or three.
+  for (const std::int64_t ppm : {-200, 0, 200}) {
+    for (const std::uint64_t burst : {1u, 3u}) {
+      CAPTURE(ppm);
+      CAPTURE(burst);
+      const std::uint64_t every = burst * 10'000 / 63;
+      const auto waits = [&](std::uint64_t t) { return t > 600 && t % every < burst; };
+      SoundQueue q;
+      q.device_ppm = ppm;
+      std::uint64_t t = 0;
+      play_online(q, t, 216'000, waits);
+      CHECK(q.refills == 0);
+      CHECK(q.underruns == 0);
+      CHECK(q.drops == 0);
+      CHECK(SoundQueue::ms(q.lowest) >= 50);
+
+      SoundQueue before;  // the same hour at normal speed
+      before.device_ppm = ppm;
+      before.slows_down = false;
+      t = 0;
+      play_online(before, t, 216'000, waits);
+      CHECK(before.refills > 100);
+    }
+  }
+}
+
+TEST_CASE("audio_queue: a device clock 200 ppm fast is made up too") {
+  SoundQueue q;
+  q.device_ppm = 200;
+  std::uint64_t t = 0;
+  play_online(q, t, 216'000, kNever);
+  CHECK(q.refills == 0);
+  CHECK(q.underruns == 0);
+  CHECK(q.speed_changes < 200);  // it does not flip all the time
 }
