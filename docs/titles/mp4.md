@@ -396,7 +396,7 @@ Shared by every GameCube/Wii title. Built only with Clang (clang-cl on Windows) 
 
 **Virtual time** (confirmed by architect as the reading of ADR 0008 §2). Each frame step sets `now = max(now, R_n)` with `R_n = epoch + n * field`: the field clock is a floor, so time spent in queries is never taken back and time never runs backwards. The VI retrace is frame-driven: it fires once at the start of frame `n >= 1`, never because a busy-wait ran past `R_n`, so one `stepFrame` is always one main-loop iteration. When every thread is blocked, the scheduler jumps `now` to the next interrupt deadline if it falls before `R_{n+1}`. SDK code never calls the public time API internally (CARD timestamps read the clock without a quantum).
 
-**Scheduler.** SDK threads and the root coroutine (`main()`, the default thread at priority 16) are coroutines on arena stacks (256 KiB each, 32 threads). We use **our own context switch** (about 40 instructions per ABI, Win64 with TIB stack-bound swap, and SysV, all in `context.cpp` with documented frame layouts), accepted by architect with libco as the named fallback. A test on both OSes checks that every callee-saved register survives a round trip into a coroutine that clobbers them all, including xmm6–15 and the TIB stack fields on Win64, MXCSR and the x87 control word. No exception, `longjmp` or SEH unwind may cross a switch. Each stack has a 256-byte canary at its bottom, checked after every switch, so an overflow that runs through it is a deterministic fault (an overflow that skips over it is not caught). The best ready thread runs (lowest priority value, then FIFO). At every SDK call boundary, due interrupts run on the current thread's stack, and a strictly higher-priority thread that they made ready preempts the caller. Interrupts that fall due while every thread is idle run on a dedicated interrupt coroutine. `OSDisableInterrupts` only tracks its return value (ADR 0007 §7). Blocking inside an interrupt handler is a fault. `OSSetIdleFunction` runs the idle function once per frame step on the lowest-priority thread (P1-13b, §15).
+**Scheduler.** SDK threads and the root coroutine (`main()`, the default thread at priority 16) are coroutines on arena stacks (256 KiB each, 32 threads). We use **our own context switch** (about 40 instructions per ABI, Win64 with TIB stack-bound swap, and SysV, all in `context.cpp` with documented frame layouts), accepted by architect with libco as the named fallback. A test on both OSes checks that every callee-saved register survives a round trip into a coroutine that clobbers them all, including xmm6–15 and the TIB stack fields on Win64, MXCSR and the x87 control word. No exception, `longjmp` or SEH unwind may cross a switch. Each stack has a 256-byte canary at its bottom with a painted 4 KiB band above it, checked after every switch, and a frame of 4 KiB or more is refused before it is written if it does not fit (Windows), so an overflow is a deterministic fault. Host libraries never run on these stacks: the SDK makes such calls on the host thread's own stack. §33 has both, and what the checks can still miss. The best ready thread runs (lowest priority value, then FIFO). At every SDK call boundary, due interrupts run on the current thread's stack, and a strictly higher-priority thread that they made ready preempts the caller. Interrupts that fall due while every thread is idle run on a dedicated interrupt coroutine. `OSDisableInterrupts` only tracks its return value (ADR 0007 §7). Blocking inside an interrupt handler is a fault. `OSSetIdleFunction` runs the idle function once per frame step on the lowest-priority thread (P1-13b, §15).
 
 **I/O.** DVD, ARAM DMA/ARQ and CARD complete inside the call. Callbacks run at the **next SDK call boundary** by default, so code that sets its "busy" flag after issuing the call still works. `SdkConfig::io_callbacks_before_return` runs them before the call returns instead. The mode is a **per-title constant** recorded here, never a user option. It reaches the build fingerprint through the source hash: for MP4 it is a constant in `mp4/src/abi.cpp`, which `build_id.cmake` hashes by content (ADR 0009 amendment after P1-16). **MP4's mode: callbacks before return** (P1-16 audit, §19). The disc is read through `DirectoryFileSource`, which takes entry order and sizes from the extracted `sys/fst.bin` (P1-09's layout, `files/` beside it), rejects unsafe names (`.`, `..`, separators, control bytes) and files missing or with the wrong size, and keeps recently used files open. Reads past the end of a file return zeros.
 
@@ -2093,8 +2093,8 @@ OSAlloc's peak (`memory_use`) is reached at boot and stays flat: the heaps are c
 - `--verify-replay R --state-save-at N[,N...] DIR [--state-refusals]` and `--verify-replay R --state-resume FILE` (`tests/dump_lane/state_trip.h`). The state file is `MPTSTATE`, the frame, the format, then `SaveState::data`.
 - The resume compares every later checkpoint's state hash with R's recorded trail, the run that was never interrupted, and requires every checkpoint through the end of R. The party digest isn't compared after a load: the Director's event log starts there.
 - **The scrub report.** Every `saveState` sends one line through the module's report sink (OSReport's path):
-  `mp4: save state scrub: stacks .. whole .. fresh .. home .. unresolved .. bytes .., title stacks .., processes .. with records ..`
-  `--state-save-at` prints it for each state and fails the run if a stack is unresolved, or if the title stacks differ from the libco records a byte scan of the written state finds. The report line is not part of the ABI. A player's save never fails on it: the module only reports.
+  `mp4: save state scrub: stacks .. whole .. fresh .. home .. unresolved .. bytes .. stray .., title stacks .., processes .. with records ..`
+  `--state-save-at` prints it for each state and fails the run if a stack is unresolved, if a byte below the stacks was written (`stray`, §33), or if the title stacks differ from the libco records a byte scan of the written state finds. The report line is not part of the ABI. A player's save never fails on it: the module only reports.
 - **`check_state`** (ABI v1.5): a host that holds a state can learn the frame its body is at, and whether this build would load it, without touching the game.
 - `Sdk::lastScrub()` reports stacks, whole slots, fresh contexts, home areas, unresolved stacks and painted bytes. `mpt::gc::setSwitchCheck` turns the check on for tests.
 - **Synthetic tests in public CI:**
@@ -2132,7 +2132,7 @@ These made no difference: the debug directory (empty) and PDB references (none),
   - fmt, xxHash and Tracy are used as headers only.
   - The Dawn renderer links no SDL3, libpng or zlib (aurora patch 0020; `gx/src/host_io.cpp`, `png_io_stub.cpp`).
   - On Windows, SQLite is the system's `winsqlite3.dll`, delay-loaded and probed first (see below).
-  - lld-link runs through `mp4/tools/check_module_link.cmake` with `/verbose`. Every file it read, as lld-link resolved it, must lie below the build folder or the Dawn prefix, or be a toolchain library hashed into the id with unchanged content. Anything else fails the link, whatever the command line's spelling (`/LIBPATH` plus a bare name, `/DEFAULTLIB:`, object directives, `.obj` or `.a`, `..`, 8.3 names, `vcpkg/installed`, `vcpkg/packages`). `/WHOLEARCHIVE:` is not covered yet (issue #191; no normal module build uses it). Test `mp4_module_link_check`.
+  - lld-link runs through `mp4/tools/check_module_link.cmake` with `/verbose`. Every file it read, as lld-link resolved it, must lie below the build folder or the Dawn prefix, or be a toolchain library hashed into the id with unchanged content. Anything else fails the link, whatever the command line's spelling (`/LIBPATH` plus a bare name, `/DEFAULTLIB:`, object directives, `.obj` or `.a`, `..`, 8.3 names, `vcpkg/installed`, `vcpkg/packages`). lld-link lists only the members of an archive that `/WHOLEARCHIVE:` names, so the check reads that option itself and refuses a member whose archive it cannot name; `.def`, order, manifest and natvis files must lie in the same folders (issue #191). Test `mp4_module_link_check`, which also runs the real lld-link.
 - **build_id inputs:**
   - The tree group now includes `runtimes/gc_wii/cmake/` (the launcher and its setup). Each folder's own build files are globbed flat, and the folders the module reads as a whole recursively. `build_id_test` fails on any file under `runtimes/gc_wii` that is in no group and in no excused folder (tests, the recipe, the host side, host tools, licence text, READMEs), so a lost or new folder cannot slip by.
   - The MSVC toolset and Windows SDK versions (item 7), read from clang-cl's include search list. Neither path enters the id, so the install root and its language do not matter.
@@ -2143,8 +2143,8 @@ These made no difference: the debug directory (empty) and PDB references (none),
 - Null backend: our own libraries and objects, abseil built here, and the MSVC toolset and Windows SDK libraries (msvcrt, vcruntime, msvcprt, ucrt, kernel32, advapi32, dbghelp).
 - Dawn backend: the same, plus Windows SDK import libraries, `webgpu_dawn`'s import library and `winsqlite3` as a delay import.
 
-**DLLs beside the module.** Their bytes may differ between PCs as long as none of their addresses can enter a state. **That does not hold yet for Dawn builds:** with synchronous pipelines, Dawn creates pipelines on the game thread's 256 KiB arena stack and runs past its bottom, so saved states hold Dawn and CRT return addresses and a host heap pointer below the stack slot (issue #188, "MP4 with graphics: Dawn pipeline creation overflows the game's 256 KiB stack"; null-backend states hold none). Until #188 is fixed:
-- `webgpu_dawn.dll`: renderer objects on the host heap, not in the state hash, but its frames reach the arena below the game stack (#188).
+**DLLs beside the module.** Their bytes may differ between PCs as long as none of their addresses can enter a state. Until issue #188 was fixed, Dawn builds broke that: Dawn created pipelines on the game thread's 256 KiB arena stack and ran past its bottom, so saved states held Dawn and CRT return addresses and a host heap pointer below the stack slot. Now Dawn never runs on a game stack (§33):
+- `webgpu_dawn.dll`: renderer objects on the host heap, not in the state hash, and its frames on the host thread's stack, outside the arena.
 - The CRT DLLs: rule 3's switch check covers callback frames such as `qsort`'s, and fresh-process resumes pass.
 - `winsqlite3.dll`: the pipeline and shader caches only, on the host side.
 - SDL3 is no longer in the module at all.
@@ -2207,3 +2207,65 @@ These made no difference: the debug directory (empty) and PDB references (none),
 - Not simulated here: Visual Studio installed at another path. No toolset or SDK path appears in the module today (the comparison script scans for any).
 - P2-22: run `cmake -DA=<module folder> -DB=<module folder> -P runtimes/gc_wii/mp4/tools/compare_module_dirs.cmake` on two recipe builds made under different paths and users. It compares every file byte for byte and fails on a host path in the module.
 - Linux (D-2): no `?A0x` hash there, but `__FILE__` and ELF `STT_FILE` symbols still hold paths, and the launcher is Windows-only so far.
+
+## 33. Host calls and the stack checks (issue #188; 2026-12-24, `p2-dawn-stack`)
+
+**The bug.** Game threads run on 256 KiB stacks in the SDK arena. aurora created pipelines on them, and a `webgpu_dawn.dll` function with a 77 KB frame ran past the bottom of the root thread's stack. It stepped over the canary without touching it and wrote into the unused end of the memory-card region. Nothing noticed, and host addresses went into save states.
+
+**Host calls** (`runtimes/gc_wii/sdk/include/mpt/gc/host_call.h`). `onHostStack(f)` parks the game stack, runs `f` on the stack of the host thread that called `Sdk::stepFrame`, and comes back.
+
+- It uses the SDK's own context switch, so the TIB bounds, exceptions, guard-page growth and thread affinity in the call are the host thread's real ones. No helper thread, no timing: same thread, same order, same virtual time.
+- It works from SDK threads, the interrupt coroutine and libco stacks. Off a game stack it is a plain call.
+- The call runs with the SDK's MXCSR. The host's comes back afterwards.
+- An SDK call boundary, a thread switch or an exception that leaves the call faults the runtime.
+- The parked stack pointer and the request live in host memory. `Sdk::saveState` returns nothing inside a frame step, and the module then returns `MPT_MP4_ERR_STATE`.
+
+**Every way from game code into a host library:**
+
+| Way | Reaches | Covered by |
+|---|---|---|
+| FIFO processing (`fifo::drain`, `GXCallDisplayListLE`): every draw | Dawn device and queue, pipelines, textures, bind groups, the pipeline cache's write queue | aurora patch 0021, `process()` |
+| `GXCopyTex` | Dawn textures and pipelines; the debug copy trap's `VirtualProtect` | patch 0021 |
+| `GXCreateFrameBuffer`, `GXRestoreFrameBuffer` | Dawn textures | patch 0021 |
+| `GXInitTlutObj`, `GXLoadTlut` | the renderer's maps, host heap | patch 0021 |
+| FIFO buffer allocation and growth, the renderer's log | host heap, stderr | patch 0021, `dawn_renderer.cpp` |
+| `DVDRead*` | the host's file I/O | `sdk/src/dvd.cpp` |
+| `OSReport`, `OSPanic`, `OSDumpStopwatch`, SDK reports | CRT formatting, stderr, the host's report sink | `sdk/src/os.cpp`, `sdk.cpp` |
+| The PCM buffer's growth | host heap | `sdk/src/ai.cpp` |
+
+Frame begin and end, buffer maps, presentation, opening the SQLite caches and the reset after a load already ran on the host stack. SDL is not in the module.
+
+- The renderer checks its side: frame packets, pipelines, textures and bind groups fault the runtime when reached on a game stack (`requireHostStack`).
+- Test `gx_frontend_renderer_calls` fails when a front-end object outside the four reviewed files refers to the renderer.
+- **Still on game stacks:** CRT functions the game's C code calls itself (string, formatting, `qsort`, `setjmp`), the host heap on rare SDK paths, and `dbghelp` and the unwinder in debug-only checks. Their stack use is small, and the checks below still apply.
+
+**The overflow checks.** All three give the deterministic fault "stack overflow in SDK thread slot N":
+
+1. **Before the write** (Windows, not in ASan builds). The SDK supplies `__chkstk`, which the compiler calls before it allocates a frame of 4 KiB or more. If the frame does not fit on an arena stack, the runtime faults and nothing below the stack is written. This covers libco stacks too.
+2. **A painted band.** The 4 KiB above each SDK stack's canary hold the scrub's paint (0xA5) and are checked with it after every switch. A smaller frame cannot cross both without leaving a return address there. A saved state has the same bytes as before, because the scrub already painted this part.
+3. **Below the root stack.** After every step, the unused end of the card region (40 KiB with MP4's card) must be zero. This catches a DLL, whose stack probe is its own. The save report counts such bytes (`stray`), and the dump lane fails a save on them.
+
+**What they can still miss:**
+
+- A frame of 4 KiB or more in a DLL that touches neither the band nor the 40 KiB below the root stack, or that runs off another thread's stack into its neighbour.
+- On libco stacks, a chain of frames under 4 KiB that steps over the 256-byte canary.
+- On Linux and in ASan builds, large frames of our own code are not probed. Checks 2 and 3 still apply.
+
+**Cost** (a small benchmark, five alternating runs of the old and new SDK; other programs were using 55 to 75 % of the CPU, so the numbers are approximate): about 3 µs per step, 0.07 µs per thread switch and 0.04 µs per host call. A frame is 16,683 µs.
+
+**Tests (public CI, synthetic code only):** `sdk/tests/test_stack_overflow.cpp` and `test_host_call.cpp`, and in the GX tests the scenes run from a game thread (`--game-thread`, null and Dawn), which must give the host-thread run's results. The six overflow cases fail on the SDK of `e3632c9`. With aurora unpatched, the new checks stop the Dawn game-thread scenes with a stack overflow fault.
+
+**Evidence** (2026-12-24, recipe builds: null `mp4-58b48fc4620fdf4e`, Dawn `mp4-673852169ee7b4cb`, reference party R1 with 3,897 checkpoints):
+
+| Run | Result |
+|---|---|
+| Null, saves at frames 5,000, 12,500, 60,000 and 150,000, 32 refusals | 3,897 of 3,897, `stray` 0 |
+| Null, the frame 60,000 state in a fresh process | 2,897 of 2,897 to the end |
+| Dawn (D3D12), cold pipeline cache, whole party | 3,897 of 3,897, `stray` 0 |
+| Dawn, warm cache, saves at 5,000, 12,500 and 150,000 | 3,897 of 3,897, `stray` 0 |
+| Dawn, the frame 150,000 state in a fresh process | 1,397 of 1,397 to the end |
+
+- Game behaviour did not change: every checkpoint equals the trail recorded before the change, and the null and Dawn hashes agree at the saved frames.
+- In the saved files, the 40 KiB below the stacks are zero. The Dawn and null states differ only in words that hold module addresses (fixed base, another build) and in words made from the build's stack guard constant. None is a host address.
+- GX scenes on Dawn: results identical to the ones recorded before the change.
+- Not run: Linux, a full ASan build of the module, and Dawn on Vulkan.
