@@ -14,8 +14,13 @@
 #include <cstddef>
 
 #include "dolphin/gx/__gx.h"
+#include "gx/fifo.hpp"
 #include "gx/gx.hpp"
 #include "mpt/gx/renderer.h"
+
+namespace aurora::gx {
+void abandon_begin() noexcept;  // GXVert.cpp (patches/aurora/0021)
+}
 
 namespace {
 // Game-visible (mpt::gx::game_visible_state): saved, hashed and cleared at boot by the title.
@@ -124,6 +129,12 @@ void set_copy_tex_observer(CopyTexObserver observer) { aurora::gx::g_copyTexObse
 
 std::span<std::byte> game_visible_state() { return {reinterpret_cast<std::byte*>(&s_visible), sizeof s_visible}; }
 void reset_game_visible_state() { s_visible = GameVisible{}; }
+
+void abandon_recording() {
+  aurora::gx::fifo::init();
+  aurora::gx::abandon_begin();
+  __gx->inDispList = 0;
+}
 
 // The readback fields sit side by side in __GXData_struct, all 4 bytes wide, so there is no padding.
 static_assert(offsetof(__GXData_struct, projMtx) == offsetof(__GXData_struct, projType) + 4);

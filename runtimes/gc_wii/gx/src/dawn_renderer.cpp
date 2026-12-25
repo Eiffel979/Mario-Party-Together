@@ -269,6 +269,7 @@ class DawnRenderer final : public Renderer {
   }
 
   void reset_for_load_state() override {
+    abandon_recording();
     aurora::gfx::gpu_synchronize();
     aurora::gx::reset_caches_for_load_state();
     aurora::gfx::clear_caches();

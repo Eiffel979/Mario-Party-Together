@@ -23,7 +23,10 @@ class NullRenderer final : public Renderer {
       *out = FrameImage{};
     }
   }
-  void reset_for_load_state() override { aurora::gx::reset_caches_for_load_state(); }
+  void reset_for_load_state() override {
+    abandon_recording();
+    aurora::gx::reset_caches_for_load_state();
+  }
   std::string_view description() const override { return "null"; }
 };
 

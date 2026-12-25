@@ -5,6 +5,7 @@
 # patches/aurora applied), keeping only the columns gx_null_golden compares. Source: branch p1-exit-gcwii,
 # GX layer as of commit 218fab2 (unchanged since). Regenerating it is a determinism change (SR-3 full
 # review tier): say in the PR which change moved which rows and why.
+# 2026-12-24 (p2-dawn-stack): rows added for two new scenes, display_list_le and offscreen; none moved.
 clear_and_quads frame=0 gx=5c8267443c92bd54 stream=f1feb17d3302f8a7 bytes=2069
 clear_and_quads frame=1 gx=5c8267443c92bd54 stream=5136de5941608d2a bytes=679
 clear_and_quads frame=2 gx=5c8267443c92bd54 stream=5136de5941608d2a bytes=679
@@ -38,3 +39,9 @@ depth_copy_ztexture frame=2 gx=6751c97308672370 stream=d06d9c7f08ee21e7 bytes=17
 efb_alpha_not_in_picture frame=0 gx=245b5d0c3711d25a stream=3f629ae306a09d0a bytes=545
 efb_alpha_not_in_picture frame=1 gx=245b5d0c3711d25a stream=3f629ae306a09d0a bytes=545
 efb_alpha_not_in_picture frame=2 gx=245b5d0c3711d25a stream=3f629ae306a09d0a bytes=545
+display_list_le frame=0 gx=245b5d0c3711d25a stream=32fc5f6a6ff627d4 bytes=925
+display_list_le frame=1 gx=245b5d0c3711d25a stream=32fc5f6a6ff627d4 bytes=925
+display_list_le frame=2 gx=245b5d0c3711d25a stream=32fc5f6a6ff627d4 bytes=925
+offscreen frame=0 gx=245b5d0c3711d25a stream=017c5dc2b5d6b927 bytes=612
+offscreen frame=1 gx=245b5d0c3711d25a stream=017c5dc2b5d6b927 bytes=612
+offscreen frame=2 gx=245b5d0c3711d25a stream=017c5dc2b5d6b927 bytes=612

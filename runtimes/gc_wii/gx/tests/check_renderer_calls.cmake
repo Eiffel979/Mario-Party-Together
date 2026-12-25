@@ -1,33 +1,68 @@
 # Issue #188: the renderer must not run on a game stack. Every way from the front end to it goes through
 # mpt::gc::onHostStack (patches/aurora/0021), in four reviewed files. This fails when another front-end
-# object refers to the renderer (aurora::gfx, aurora::webgpu, Dawn, SQLite), so that a new way, from a pin
-# bump or a new patch, is reviewed and wrapped too.
+# object refers to the renderer, so that a new way, from a pin bump or a new patch, is reviewed and wrapped
+# too. The renderer is: aurora::gfx, aurora::webgpu, Dawn, SQLite, and every aurora::gx symbol that the
+# front end does not define itself (gx.cpp, shader.cpp and so on share the front end's namespace).
 #
-#   cmake -DNM=<llvm-nm|nm> -DLIBRARY=<mpt_gx_frontend archive> -P check_renderer_calls.cmake
+#   cmake -DNM=<llvm-nm|nm> -DLIBRARY=<mpt_gx_frontend archive> [-DEXTRA=<object>] -P check_renderer_calls.cmake
+# EXTRA is one more object to check, for this check's own tests.
 cmake_minimum_required(VERSION 3.25)
 if(NOT NM OR NOT LIBRARY)
   message(FATAL_ERROR "usage: -DNM=<nm> -DLIBRARY=<front-end archive>")
 endif()
 set(_reviewed command_processor.cpp GXAurora.cpp GXFrameBuffer.cpp GXTexture.cpp)
 
-execute_process(COMMAND "${NM}" --undefined-only "${LIBRARY}"
-                OUTPUT_VARIABLE _out ERROR_VARIABLE _err RESULT_VARIABLE _rc)
-if(NOT _rc EQUAL 0)
-  message(FATAL_ERROR "${NM} failed on ${LIBRARY}: ${_err}")
+function(symbols option out_var)
+  execute_process(COMMAND "${NM}" -A ${option} "${LIBRARY}" ${EXTRA}
+                  OUTPUT_VARIABLE _out ERROR_VARIABLE _err RESULT_VARIABLE _rc)
+  if(NOT _rc EQUAL 0)
+    message(FATAL_ERROR "${NM} failed on ${LIBRARY}: ${_err}")
+  endif()
+  string(REPLACE "\r" "" _out "${_out}")
+  string(REPLACE ";" "?" _out "${_out}")
+  string(REPLACE "\n" ";" _out "${_out}")
+  set(${out_var} "${_out}" PARENT_SCOPE)
+endfunction()
+# aurora::gx and the namespaces in it: MSVC writes "name@gx@aurora@@", Itanium "_ZN6aurora2gx4name...".
+set(_gx "@gx@aurora@|_ZNK?6aurora2gx")
+
+symbols(--defined-only _lines)
+set(_defined "")
+foreach(_line IN LISTS _lines)
+  if(_line MATCHES "${_gx}" AND _line MATCHES "[ \t]([^ \t]+)$")
+    list(APPEND _defined "${CMAKE_MATCH_1}")
+  endif()
+endforeach()
+if(NOT _defined)
+  message(FATAL_ERROR "the archive defines no aurora::gx symbol: the check no longer reads it right")
 endif()
-string(REPLACE "\r" "" _out "${_out}")
-string(REPLACE ";" "?" _out "${_out}")
-string(REPLACE "\n" ";" _lines "${_out}")
-set(_member "")
+list(REMOVE_DUPLICATES _defined)
+
+symbols(--undefined-only _lines)
 set(_seen "")
+set(_seen_gx FALSE)
 set(_bad "")
 foreach(_line IN LISTS _lines)
-  if(_line MATCHES "([^/\\\\]+)\\.(obj|o):$")
-    set(_member "${CMAKE_MATCH_1}")
-  elseif(_line MATCHES "@(gfx|webgpu)@aurora@|_ZNK?6aurora(3gfx|6webgpu)|[ \t](__imp_)?_?(wgpu|sqlite3_)")
+  # "<archive>:<member>: U <symbol>"; the member may have a path, and an 8.3 or .o or .obj name.
+  if(NOT _line MATCHES "([^/\\\\:]+)\\.(obj|o):[ \t]+[A-Za-z][ \t]+([^ \t]+)$")
+    continue()
+  endif()
+  set(_member "${CMAKE_MATCH_1}")
+  set(_symbol "${CMAKE_MATCH_3}")
+  set(_renderer FALSE)
+  if(_symbol MATCHES "@(gfx|webgpu)@aurora@|_ZNK?6aurora(3gfx|6webgpu)|^(__imp_)?_?(wgpu|sqlite3_)")
+    set(_renderer TRUE)
+  elseif(_symbol MATCHES "${_gx}")
+    string(REGEX REPLACE "^__imp_" "" _name "${_symbol}")
+    if(NOT _name IN_LIST _defined)
+      set(_renderer TRUE)
+      set(_seen_gx TRUE)
+    endif()
+  endif()
+  if(_renderer)
     list(APPEND _seen "${_member}")
     if(NOT _member IN_LIST _reviewed)
-      list(APPEND _bad "${_member}: ${_line}")
+      list(APPEND _bad "${_member}: ${_symbol}")
     endif()
   endif()
 endforeach()
@@ -42,4 +77,7 @@ foreach(_f IN LISTS _reviewed)
     message(FATAL_ERROR "${_f} refers to no renderer symbol: the check no longer reads the archive right")
   endif()
 endforeach()
+if(NOT _seen_gx)
+  message(FATAL_ERROR "no reference to the renderer's part of aurora::gx: the check no longer reads the names right")
+endif()
 message(STATUS "renderer references only in: ${_seen}")

@@ -5,6 +5,7 @@
 #   gx_scenes_null_repeat       a second process gives the same GX-side trail
 #   gx_scenes_null_game_thread  the same trail with every scene drawn on an SDK game thread's arena stack
 #   gx_frontend_renderer_calls  only the reviewed front-end files refer to the renderer (issue #188)
+#   gx_renderer_calls_detects_*  and that check fails on what it must catch
 #   gx_null_golden              E10: the null GX-side trail equals golden_null.txt (pinned aurora only)
 # With MPT_GX_BACKEND=dawn (needs a GPU, lavapipe or Dawn's Null adapter):
 #   gx_scenes_dawn, gx_scenes_dawn_again
@@ -108,7 +109,8 @@ target_compile_options(mpt_gx_mtx_tests PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:${MPT
 add_test(NAME gx_mtx_golden COMMAND mpt_gx_mtx_tests)
 
 # GX front-end conformance with the Dolphin SDK, on synthetic values (aurora patches 0018 and on).
-add_executable(mpt_gx_frontend_tests test_lighting.cpp)
+add_executable(mpt_gx_frontend_tests test_lighting.cpp test_recording.cpp)
+target_include_directories(mpt_gx_frontend_tests SYSTEM PRIVATE "${MPT_GX_AURORA}/lib")
 # The front end and the null renderer refer to each other. GNU ld scans each archive once, so it gets a
 # rescanned group; lld-link (and MSVC's link) search every library and have no RESCAN feature.
 if(CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
@@ -131,6 +133,19 @@ if(MPT_GX_NM)
   add_test(NAME gx_frontend_renderer_calls
     COMMAND "${CMAKE_COMMAND}" "-DNM=${MPT_GX_NM}" "-DLIBRARY=$<TARGET_FILE:mpt_gx_frontend>"
             -P "${CMAKE_CURRENT_SOURCE_DIR}/check_renderer_calls.cmake")
+  # The check reads both ABIs' names, and finds each way of its list in a new file: expected to fail.
+  foreach(_way IN ITEMS gfx gx dawn)
+    string(TOUPPER "${_way}" _WAY)
+    add_library(mpt_gx_renderer_call_probe_${_way} OBJECT renderer_call_probe.cpp)
+    target_compile_definitions(mpt_gx_renderer_call_probe_${_way} PRIVATE MPT_PROBE_${_WAY})
+    list(APPEND _renderer_probes mpt_gx_renderer_call_probe_${_way})
+    add_test(NAME gx_renderer_calls_detects_${_way}
+      COMMAND "${CMAKE_COMMAND}" "-DNM=${MPT_GX_NM}" "-DLIBRARY=$<TARGET_FILE:mpt_gx_frontend>"
+              "-DEXTRA=$<TARGET_OBJECTS:mpt_gx_renderer_call_probe_${_way}>"
+              -P "${CMAKE_CURRENT_SOURCE_DIR}/check_renderer_calls.cmake")
+    set_tests_properties(gx_renderer_calls_detects_${_way} PROPERTIES
+      PASS_REGULAR_EXPRESSION "renderer_call_probe\\.cpp: ")
+  endforeach()
   # The check must catch plain host calls (it was blind to __imp_ symbols once): expected to fail.
   add_library(mpt_gx_host_math_probe OBJECT host_math_probe.c)
   add_test(NAME gx_no_host_math_detects_host_calls
@@ -138,7 +153,7 @@ if(MPT_GX_NM)
             -P "${CMAKE_CURRENT_SOURCE_DIR}/../../sdk/tests/check_no_host_math.cmake")
   set_tests_properties(gx_no_host_math_detects_host_calls PROPERTIES WILL_FAIL ON)
   add_custom_target(mpt_gx_probes ALL)
-  add_dependencies(mpt_gx_probes mpt_gx_host_math_probe)
+  add_dependencies(mpt_gx_probes mpt_gx_host_math_probe ${_renderer_probes})
 elseif(MPT_REQUIRE_GX)
   message(FATAL_ERROR "runtimes/gc_wii/gx: llvm-nm/nm not found for the libm link check")
 endif()

@@ -56,7 +56,7 @@ class Renderer {
   // Drains the FIFO through the command processor. The dawn renderer then renders the frame and,
   // if `out` is not null, reads the EFB back into it (synchronously).
   virtual void end_frame(FrameImage* out) = 0;
-  // Before loadState: drops renderer caches keyed by object IDs and copy destinations.
+  // At loadState: drops renderer caches keyed by object IDs and copy destinations, and any half recording.
   virtual void reset_for_load_state() = 0;
   virtual std::string_view description() const = 0;
 };
@@ -80,6 +80,10 @@ void set_object_id_counters(const ObjectIdCounters& counters);
 // callback (P1-17, conformance save/load). Plain data at a fixed address in the module.
 std::span<std::byte> game_visible_state();
 void reset_game_visible_state();
+
+// Drops what a step that faulted can leave half recorded: commands that were not drained, an open display
+// list, an open GXBegin. Every renderer's reset_for_load_state calls it.
+void abandon_recording();
 
 // The part of aurora's GX state that the game reads back (E4; docs/titles/mp4.md section 8): the
 // projection and the viewport in the front end's register shadow (__gx), which GXGetProjectionv and
