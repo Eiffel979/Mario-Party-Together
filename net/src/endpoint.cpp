@@ -95,7 +95,8 @@ bool Endpoint::startPunch(const PunchToken& token, std::span<const NetAddress> c
   for (const Punch& p : punches_) {
     if (p.token == token) continue;  // replaced below
     ++running;
-    same_joiner += std::find_first_of(p.candidates.begin(), p.candidates.end(), candidates.begin(), candidates.end()) !=
+    same_joiner += (p.candidates.empty() && candidates.empty()) ||
+                   std::find_first_of(p.candidates.begin(), p.candidates.end(), candidates.begin(), candidates.end()) !=
                    p.candidates.end();
   }
   if (running >= kMaxPunches || same_joiner >= kMaxPunchesPerJoiner) return false;

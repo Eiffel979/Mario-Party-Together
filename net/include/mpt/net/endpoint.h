@@ -144,6 +144,8 @@ class Endpoint {
   // somebody else. The address alone would take players behind one router for one player; their
   // ports differ, while a retry comes from the same socket. A player who makes up a new port each
   // time gets past this one, and is held back by the service's limit on joins per address.
+  // Nothing tells joiners without any candidate apart, so together they count as one: the service
+  // allows an empty list, and such joins must not fill the slots of players who can be reached.
   [[nodiscard]] bool startPunch(const PunchToken& token, std::span<const NetAddress> candidates, std::uint64_t now_us);
   void stopPunch(const PunchToken& token);
 

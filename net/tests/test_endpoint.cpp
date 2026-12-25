@@ -347,6 +347,23 @@ TEST_CASE("punch limit: 2 for one joiner, known by a shared candidate (#205)") {
   }
 }
 
+TEST_CASE("punch limit: joins without candidates count as one joiner's (#205)") {
+  NetworkSim net(23);
+  Peer host(net), joiner(net);
+  const std::vector<NetAddress> nobody, to_joiner{joiner.address()}, to_host{host.address()};
+  std::size_t taken = 0;
+  for (std::uint8_t i = 1; i <= 20; ++i) taken += host.endpoint.startPunch(numbered(i), nobody, net.now());
+  CHECK(taken == 2);
+  // A joiner who can be reached still gets in.
+  REQUIRE(host.endpoint.startPunch(numbered(50), to_joiner, net.now()));
+  REQUIRE(joiner.endpoint.startPunch(numbered(50), to_host, net.now()));
+  run(net, {&host, &joiner}, kSecond);
+  CHECK(host.take<EvPunched>().size() == 1);
+  CHECK_FALSE(host.endpoint.startPunch(numbered(30), nobody, net.now()));
+  host.endpoint.stopPunch(numbered(1));
+  CHECK(host.endpoint.startPunch(numbered(30), nobody, net.now()));
+}
+
 TEST_CASE("punch limit: at most 4 candidates are sent to (#205)") {
   NetworkSim net(22);
   Peer host(net), fourth(net), fifth(net);
