@@ -403,6 +403,40 @@ TEST_CASE("the summary text is fixed key-value lines with the final party") {
   CHECK(phase_name(PartyPhase::finished) == "finished");
 }
 
+// ADR 0015, amendment for #189, item 3: the hook that gives the loaded module's hash before a lobby.
+TEST_CASE("load_title_module asks the dump's title, and refuses a title that cannot play online") {
+  const VerifiedDump dump = test::fake_shell_dump();
+  Sha256Digest digest{};
+  digest[0] = 0xAB;
+  std::string asked;
+  ShellTitle online = test::fake_shell_title();
+  online.load_module = [&](const VerifiedDump& d) -> std::variant<Sha256Digest, Result> {
+    asked = d.sha256;
+    return digest;
+  };
+  const auto loaded = load_title_module({online}, dump);
+  REQUIRE(std::holds_alternative<Sha256Digest>(loaded));
+  CHECK(std::get<Sha256Digest>(loaded) == digest);
+  CHECK(asked == dump.sha256);
+
+  const auto error_of = [&](const ShellTitles& titles) {
+    const auto r = load_title_module(titles, dump);
+    REQUIRE(std::holds_alternative<Result>(r));
+    CHECK_FALSE(std::get<Result>(r).ok());
+    return std::get<Result>(r).error();
+  };
+  CHECK(error_of({}) == "mp4 cannot be played online in this build");
+  CHECK(error_of({test::fake_shell_title()}) == "mp4 cannot be played online in this build");
+  // The title's own reason comes through, and "no hash" never does as a hash.
+  online.load_module = [](const VerifiedDump&) -> std::variant<Sha256Digest, Result> {
+    return Result::failure("the module is gone");
+  };
+  CHECK(error_of({online}) == "the module is gone");
+  digest = {};
+  online.load_module = [&](const VerifiedDump&) -> std::variant<Sha256Digest, Result> { return digest; };
+  CHECK(error_of({online}) == "the game module of mp4 has no hash");
+}
+
 // ADR 0008, "Game module kept loaded for the process", point 4: shutdown_titles calls each title's
 // shutdown once, last registered first, and skips titles without one (core/shell/titles.h).
 TEST_CASE("shutdown_titles calls each title's shutdown once, last registered first") {

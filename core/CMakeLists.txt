@@ -27,13 +27,15 @@ add_library(mpt_shell_core
   shell/durable_file.cpp
   shell/event_routing.cpp
   shell/frame_loop.cpp
+  shell/online_game.cpp
   shell/save_store.cpp
   shell/session_record.cpp
   shell/user_dirs.cpp
 )
 add_library(mpt::shell_core ALIAS mpt_shell_core)
 target_include_directories(mpt_shell_core PUBLIC shell)
-target_link_libraries(mpt_shell_core PUBLIC mpt::core mpt::input_sdl SDL3::SDL3)
+# mpt::net_lobby: online games (online_game.h).
+target_link_libraries(mpt_shell_core PUBLIC mpt::core mpt::input_sdl mpt::net_lobby SDL3::SDL3)
 mpt_set_warnings(mpt_shell_core)
 
 # The windowed shell: SDL loop, presenter, audio, input, CLI. Linked by the real

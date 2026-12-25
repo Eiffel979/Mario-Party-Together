@@ -414,12 +414,16 @@ void HostDriver::tick(std::uint64_t now_us) {
   // peer reaches the pause frame.
   if (state_ == SessionState::running) {
     stats_.ticks++;
+    ++due_;
     std::size_t steps = 0;
-    while (state_ == SessionState::running && core_.nextFrame() < stats_.ticks && steps < kMaxStepsPerTick) {
+    while (state_ == SessionState::running && core_.nextFrame() < due_ && steps < kMaxStepsPerTick) {
       if (!stepOne()) break;
       ++steps;
     }
-    if (steps == 0 && core_.nextFrame() < stats_.ticks) stats_.wait_ticks++;
+    if (steps == 0 && core_.nextFrame() < due_) {
+      stats_.wait_ticks++;
+      due_ = core_.nextFrame();  // the time spent waiting is not owed (#195)
+    }
     if (steps == kMaxStepsPerTick) stats_.catchup_ticks++;
   }
 
@@ -646,7 +650,7 @@ void PeerDriver::onResume(std::uint64_t frame) {
   awaiting_resume_.reset();
   if (recovery_) recovery_->rejoining = false;
   started_ = true;
-  stats_.ticks = core_.nextFrame() + lag_;  // pace on from here, not from the ticks spent paused
+  due_ = core_.nextFrame();  // pace on from here, not from the ticks spent paused
 }
 
 std::uint64_t PeerDriver::maxEndFrame() const {
@@ -852,29 +856,29 @@ void PeerDriver::tick(std::uint64_t now_us) {
   if (!started_ && !awaiting_resume_ && !(recovery_ && recovery_->rejoining)) started_ = core_.next().has_value();
   if (started_) {
     stats_.ticks++;
-    std::uint64_t target = stats_.ticks > lag_ ? stats_.ticks - lag_ : 0;
+    ++due_;
     // Paused: step the confirmed frames before the pause frame, none after. Being held by a
-    // pause is not a wait for input, so it neither counts as one nor grows the playout lag.
+    // pause is not a wait for input, so it neither counts as one nor moves the playout.
     // Ending: step to End.frame (2 per tick at most), whatever paused before.
     const bool paused = state_ == SessionState::paused || end_frame_.has_value();
     if (end_frame_) {
-      target = *end_frame_;
+      due_ = *end_frame_;
     } else if (paused) {
-      target = std::min(target, pause_frame_);
+      due_ = std::min(due_, pause_frame_);
     }
     std::size_t steps = 0;
-    while (state_ != SessionState::ended && core_.nextFrame() < target && steps < kMaxStepsPerTick) {
+    while (state_ != SessionState::ended && core_.nextFrame() < due_ && steps < kMaxStepsPerTick) {
       if (!stepOne()) break;
       ++steps;
     }
-    if (!paused && steps == 0 && core_.nextFrame() < target) {
+    if (!paused && steps == 0 && core_.nextFrame() < due_) {
       stats_.wait_ticks++;
-      if (lag_ < kMaxPlayoutLag) ++lag_;  // play out one frame later from now on
+      due_ = core_.nextFrame();  // the time spent waiting is not owed (#195)
       headroom_ticks_ = 0;
-    } else if (!paused && core_.nextFrame() >= target && core_.next()) {
+    } else if (!paused && core_.nextFrame() >= due_ && core_.next()) {
       // On time with a frame to spare: the jitter buffer is bigger than this link needs.
-      if (++headroom_ticks_ >= kLagDecayTicks && lag_ > 0) {
-        --lag_;  // the next tick steps one extra frame (catch-up allows 2)
+      if (++headroom_ticks_ >= kHeadroomTicks) {
+        ++due_;  // the next tick steps one extra frame (catch-up allows 2)
         headroom_ticks_ = 0;
       }
     } else {

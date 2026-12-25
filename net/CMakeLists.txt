@@ -154,6 +154,7 @@ if(MPT_BUILD_TESTS)
   add_executable(mpt_net_lockstep_tests
     tests/main.cpp
     tests/test_lockstep.cpp
+    tests/test_lockstep_pacing.cpp
     tests/test_lockstep_sim.cpp
     tests/test_recovery_model.cpp
     tests/test_transfer.cpp
@@ -165,7 +166,10 @@ if(MPT_BUILD_TESTS)
   target_link_libraries(mpt_net_lockstep_tests PRIVATE mpt::net_lockstep zstd::libzstd doctest::doctest)
   mpt_set_warnings(mpt_net_lockstep_tests)
   add_test(NAME net_lockstep COMMAND mpt_net_lockstep_tests --test-case-exclude=net_sim_fake*,recovery_model*)
-  add_test(NAME net_sim_fake_lockstep COMMAND mpt_net_lockstep_tests --test-case=net_sim_fake*)
+  add_test(NAME net_sim_fake_lockstep COMMAND mpt_net_lockstep_tests --test-case=net_sim_fake*
+           "--test-case-exclude=net_sim_fake pacing*")
+  # PCs whose clocks are not in line (#195): a minute or two in Debug, so on its own.
+  add_test(NAME net_sim_fake_pacing COMMAND mpt_net_lockstep_tests "--test-case=net_sim_fake pacing*")
   # qa's randomized recovery model (#167): fixed seeds, about a minute in Debug.
   add_test(NAME net_sim_fake_recovery_model COMMAND mpt_net_lockstep_tests --test-case=recovery_model*)
 

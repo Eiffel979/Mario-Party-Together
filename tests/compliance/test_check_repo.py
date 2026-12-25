@@ -1,9 +1,13 @@
 """Self-test for check_repo.py. Every input here is synthetic and built at test time."""
 
+import base64
 import contextlib
+import hashlib
 import io
 import os
+import random
 import shutil
+import string
 import subprocess
 import sys
 import tempfile
@@ -12,7 +16,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 
-from check_repo import MAX_FILE_BYTES, RangeError, check_file, main, scan_commits, scan_staged, scan_tree  # noqa: E402
+from check_repo import HEAD_BYTES, MAX_FILE_BYTES, RangeError, check_file, main, scan_commits, scan_staged, scan_tree  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -221,6 +225,75 @@ class LauncherFontAllowlistTest(unittest.TestCase):
         self.assertLessEqual(len(data), MAX_FILE_BYTES)
         licence = (font.parent / "OFL.txt").read_text(encoding="utf-8")
         self.assertIn("SIL Open Font License, Version 1.1", licence)
+
+
+def made_up_token(seed, length=40):
+    """Random characters of a token's alphabet. Built at run time, so this file holds none."""
+    return "".join(random.Random(seed).choices(string.ascii_letters + string.digits + "_-", k=length))
+
+
+class CloudflareCredentialsTest(unittest.TestCase):
+    """ADR 0015 section 5.5, R15-24, P2-73: no API token anywhere, no account ID in a wrangler configuration."""
+
+    def tokens(self, text, path="docs/notes.md"):
+        return [r for r in reasons(path, text.encode()) if "Cloudflare API token" in r]
+
+    def test_older_tokens_fail_without_a_label(self):
+        missed = [seed for seed in range(500) if not self.tokens(f"see {made_up_token(seed)} here\n")]
+        self.assertLessEqual(len(missed), 5, "more than 1 % of random tokens pass")
+        token = made_up_token(1)
+        for text in [token, f'"{token}"', f"TOKEN={token}", f"Authorization: Bearer {token}\r\n", f"`{token}`.", f"({token})"]:
+            with self.subTest(text=text.replace(token, "T")):
+                self.assertEqual(len(self.tokens(text)), 1)
+
+    def test_prefixed_tokens_fail(self):
+        for prefix in ["cfut", "cfat", "cfk"]:
+            for body in [made_up_token(2, 48), "a" * 40]:
+                with self.subTest(prefix=prefix):
+                    self.assertEqual(len(self.tokens(f"x = {prefix}_{body}\n")), 1)
+
+    def test_labelled_tokens_fail_even_if_they_do_not_look_random(self):
+        name = "CLOUDFLARE_API_" + "TOKEN"
+        for text in [f"{name}={'a' * 40}", f"{name}: '{'a' * 40}'", f'"{name.lower()}": "{"a" * 40}"', f"export {name} = {'0' * 37}"]:
+            with self.subTest(text=text):
+                self.assertEqual(len(self.tokens(text)), 1)
+
+    def test_any_file_and_any_place_in_it(self):
+        token = made_up_token(3).encode()
+        for path in [".github/workflows/x.yml", "server/worker/wrangler.toml", "src/a.cpp", "LICENSE", ".env"]:
+            self.assertTrue(any("line 3:" in r for r in reasons(path, b"a\nb\n" + token)), path)
+        whole = b"text\n" * HEAD_BYTES + token
+        found = check_file("long.txt", len(whole), whole[:HEAD_BYTES], [], content=lambda: whole)
+        self.assertTrue(any("Cloudflare API token" in f.reason for f in found))
+
+    def test_the_message_does_not_repeat_the_value(self):
+        token = made_up_token(4)
+        self.assertNotIn(token, " ".join(self.tokens(token)))
+
+    def test_hashes_ids_and_names_pass(self):
+        lines = []
+        for i in range(500):
+            sha = hashlib.sha512(str(i).encode()).digest()
+            lines += [f'"integrity": "sha512-{base64.b64encode(sha).decode()}",', f"sha256-{base64.b64encode(sha[:32]).decode()}",
+                      f"uses: actions/checkout@{sha[:20].hex()}", sha[:20].hex().upper(), sha.hex(), sha[:32].hex(), f"mp4-{sha[:8].hex()}"]
+        lines += ["CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}", "CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}",
+                  'if [ -z "$CLOUDFLARE_API_TOKEN" ]; then', "aLongCamelCaseNameWith40CharactersInIt4U2", "SCREAMING_SNAKE_CASE_NAME_WITH_40_CHARS_X",
+                  "0123456789ABCDEFGHJKMNPQRSTVWXYZ", "-" * 40, "=" * 40]
+        self.assertEqual(self.tokens("\n".join(lines)), [])
+
+    def test_account_id_in_a_wrangler_configuration_fails(self):
+        value = "0" * 32
+        for name, text in [("wrangler.toml", f'account_id = "{value}"'), ("wrangler.toml", f'name = "x"\n[env.a]\n  "account_id"="{value}"'),
+                           ("wrangler.toml", f'env.a.account_id = "{value}"'), ("wrangler.toml", f'# account_id = "{value}"'),
+                           ("wrangler.json", f'{{"account_id": "{value}"}}'), ("wrangler.jsonc", f'{{ // x\n "account_id" : "{value}" }}'),
+                           ("Wrangler.TOML", 'account_id = ""'), ("wrangler.dev.toml", f'account_id = "{value}"')]:
+            for path in [name, f"server/worker/{name}"]:
+                with self.subTest(path=path, text=text):
+                    self.assertTrue(any("account_id" in r for r in reasons(path, text.encode())))
+
+    def test_account_id_elsewhere_passes(self):
+        self.assertEqual(reasons("server/worker/wrangler.toml", b"# The account ID is never written here.\nmy_account_id = 1\n"), [])
+        self.assertEqual(reasons("docs/adr/0015.md", b"an `account_id` key in `wrangler.toml`; account_id = x\n"), [])
 
 
 if __name__ == "__main__":

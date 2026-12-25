@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Compliance scanner: blocks game dumps, extracted assets and stray binaries.
+"""Compliance scanner: blocks game dumps, extracted assets, stray binaries and Cloudflare credentials.
 
-Enforces CLAUDE.md hard rule 1 and ADR 0001. It runs in CI on every push and
+Enforces CLAUDE.md hard rule 1, ADR 0001 and ADR 0015 (R15-24). It runs in CI on every push and
 pull request, and locally as a pre-commit hook (.githooks/pre-commit).
 
 Modes:
@@ -17,6 +17,8 @@ a known console image signature, is binary, or is larger than the size limit.
 Replay files (.mptr) are allowed only under tests/replays/, and only if they pass
 the committed-fixture rule of ADR 0006 (mptr.py, plus mpt_replay_check --fixture
 when MPT_REPLAY_CHECK names the built tool).
+A file also fails if it holds what looks like a Cloudflare API token, or if it is a wrangler
+configuration with an account_id key. The message gives the line, never the value: CI logs are public.
 Legitimate exceptions go in allowlist.txt with a reason.
 """
 
@@ -25,6 +27,7 @@ from __future__ import annotations
 import argparse
 import fnmatch
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -97,6 +100,19 @@ SIGNATURES = [
 ]
 
 
+# Cloudflare credentials (ADR 0015 section 5.5, R15-24). Three ways to know a token:
+# its prefix (user token, account token, global key), its label, or, for the older tokens that are
+# 40 characters with neither, how random it looks (looks_random).
+CLOUDFLARE_PREFIXED = re.compile(rb"(?<![A-Za-z0-9])cf(?:ut|at|k)_[A-Za-z0-9_-]{40,}")
+CLOUDFLARE_LABELLED = re.compile(
+    rb"(?:cloudflare|cf_api)[a-z0-9_-]*(?:token|key)[\"']?\s*[:=]\s*[\"']?(?:bearer\s+)?[a-z0-9_-]{37,}", re.IGNORECASE)
+# "+", "/" and "=" around it mean a piece of base64, such as an integrity hash, or a path.
+CLOUDFLARE_BARE = re.compile(rb"(?<![A-Za-z0-9_+/-])[A-Za-z0-9_-]{40}(?![A-Za-z0-9_+/=-])")
+WRANGLER_CONFIG = re.compile(r"wrangler(?:\..+)?\.(?:toml|jsonc?)", re.IGNORECASE)
+# A commented-out key counts too: the ID would be public all the same.
+ACCOUNT_ID_KEY = re.compile(rb"(?<![A-Za-z0-9_-])[\"']?account_id[\"']?\s*[=:]", re.IGNORECASE)
+
+
 class RangeError(Exception):
     """A --commits range that git cannot resolve (for example a base lost to a force-push)."""
 
@@ -146,12 +162,38 @@ def replay_fixture_problem(data: bytes) -> Optional[str]:
     return problem
 
 
+def looks_random(text: bytes) -> bool:
+    """Whether 40 characters are a random token and not a name or a hex id.
+
+    A random one has upper case, lower case and digits, and changes between them about 25 times.
+    Hex ids have one case; identifiers change a few times, at word boundaries.
+    """
+    kinds = ["u" if c.isupper() else "l" if c.islower() else "d" if c.isdigit() else "-" for c in text.decode("ascii")]
+    changes = sum(a != b for a, b in zip(kinds, kinds[1:]))
+    return {"u", "l", "d"} <= set(kinds) and changes >= 16
+
+
+def credential_findings(path: str, data: bytes) -> list[Finding]:
+    """Cloudflare tokens in any file, and an account_id key in a wrangler configuration."""
+    tokens = {m.start() for m in CLOUDFLARE_PREFIXED.finditer(data)}
+    tokens |= {m.start() for m in CLOUDFLARE_LABELLED.finditer(data)}
+    tokens |= {m.start() for m in CLOUDFLARE_BARE.finditer(data) if looks_random(m.group())}
+    lines = sorted({data.count(b"\n", 0, at) + 1 for at in tokens})
+    findings = [Finding(path, f"line {n}: looks like a Cloudflare API token (ADR 0015, R15-24)") for n in lines]
+    if WRANGLER_CONFIG.fullmatch(PurePosixPath(path).name):
+        for m in ACCOUNT_ID_KEY.finditer(data):
+            line = data.count(b"\n", 0, m.start()) + 1
+            findings.append(Finding(path, f"line {line}: account_id in a wrangler configuration; "
+                                          "the deploy job passes it from a secret (ADR 0015, R15-24)"))
+    return findings
+
+
 def check_file(path: str, size: int, head: bytes, allowlist: list[str],
                content: Optional[Callable[[], bytes]] = None) -> list[Finding]:
     """Checks one file given its repo-relative POSIX path, total size and first bytes.
 
-    `content` returns the whole file. It is needed only for replay fixtures; without it
-    `head` must already hold the whole file.
+    `content` returns the whole file. It is needed for replay fixtures and for files longer than
+    `head`; without it only `head` is checked.
     """
     if any(fnmatch.fnmatchcase(path, pattern) for pattern in allowlist):
         return []
@@ -172,13 +214,15 @@ def check_file(path: str, size: int, head: bytes, allowlist: list[str],
         if part.lower() in FORBIDDEN_DIRS:
             findings.append(Finding(path, f"inside a '{part}/' directory"))
             break
+    whole = content() if content and size > len(head) else head
+    findings += credential_findings(path, whole)
     if pure.suffix.lower() == ".mptr":
         if not path.startswith(REPLAY_FIXTURE_DIR):
             findings.append(Finding(path, "replay files belong only in tests/replays/ (ADR 0006)"))
         else:
             # A fixture is binary by design. It is fully parsed instead of the signature
             # and NUL-byte checks below; the size limit still applies.
-            problem = replay_fixture_problem(content() if content else head)
+            problem = replay_fixture_problem(whole)
             if problem:
                 findings.append(Finding(path, f"invalid replay fixture: {problem}"))
             if size > MAX_FILE_BYTES:
@@ -284,7 +328,8 @@ def main(argv: list[str]) -> int:
     if findings:
         print(
             f"\ncompliance: {len(findings)} problem(s). Game dumps, extracted assets and binaries must never be "
-            "committed (CLAUDE.md rule 1, ADR 0001).",
+            "committed (CLAUDE.md rule 1, ADR 0001). A credential that was pushed must be revoked: deleting it from "
+            "the file does not remove it from history.",
             file=sys.stderr,
         )
         return 1
