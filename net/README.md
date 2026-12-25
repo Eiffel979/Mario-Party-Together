@@ -86,6 +86,8 @@ The service itself is in `server/`.
 - **`RoomHost`** publishes a room and keeps one events request open, which is also its heartbeat. It hands
   over joiners, sends seat, state and candidate changes with `PATCH`, and publishes again with a new code
   if the service lost the room. While the service is unreachable it retries after 1, 2, 4, 8, then 15 s.
+  `close()`, and `open()` with a room still there, remove that room first. For this they wait up to 3 s for
+  a publish request that is on its way, so that no room is left behind.
 - **`RoomBrowser`** lists rooms, looks invite codes up, joins and reports. `firstDifference` says which
   part of the build keeps this player out of a room.
 - Neither blocks nor reads a clock: call `poll(now)` with a monotonic time, on any thread but always the
@@ -94,10 +96,16 @@ The service itself is in `server/`.
   client looks the service's name up itself and connects to an address of the family it needs. That uses
   a WinHTTP option of Windows 10 21H1; on older versions one family's candidate may be dropped, or refused
   if it is a manual one.
+- An address of the service that cannot be reached is followed by the next one: at most two of the family
+  that vouches for the candidates, two of the other, then the system's own choice. Over the other family the
+  service may drop candidates, so a published room offers them again every 15 s until that works. A request
+  the service may already have acted on is not repeated this way.
 - A manual candidate must be on the player's own public address (for IPv6: in the same /64). If not, the service refuses the request
   and the client says so with `RoomError::Kind::address_not_yours`, or `EvAddressRefused` for a room that is
   already open. That room keeps its old candidates, and other changes still go through.
-- Answers are capped at 4 KiB (64 KiB and 50 rooms for the list) and range-checked.
+- Answers are capped at 4 KiB (64 KiB and 50 rooms for the list) and range-checked. The service's own rules
+  for candidate addresses (`parseCandidateIp`) and for characters in names (`text.h`) are applied again. A
+  bad event is skipped; the others in the same answer count.
 - `makeSystemHttpClient` returns `nullptr` on Linux until the Linux track adds libcurl (R15-3).
 
 Tests: `net_rooms` (over a fake HTTP client) and `room_service_client` in `server/` (WinHTTP against the
