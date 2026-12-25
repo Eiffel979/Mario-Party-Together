@@ -61,6 +61,14 @@ TEST_CASE("audio_queue: the steady state does not drop") {
 
 namespace {
 
+TEST_CASE("audio queue: only an online game refills a queue that ran dry while armed") {
+  CHECK(aq::keeps_depth(0, true, false));
+  CHECK_FALSE(aq::keeps_depth(0, true, true));
+  CHECK(aq::keeps_depth(4, true, true));  // still playing: no silence in the middle
+  CHECK_FALSE(aq::keeps_depth(4, false, true));
+  CHECK_FALSE(aq::keeps_depth(4, false, false));
+}
+
 // A millisecond model of the shell and the device, driven by plan_push(): the host puts
 // one 16 ms chunk every 16 ms, the device pulls pull_ms every pull_ms. Underrun events are
 // counted as AudioOut's callback does (one per transition into a deficit while armed;

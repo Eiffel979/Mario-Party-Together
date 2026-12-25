@@ -564,7 +564,7 @@ class Shell final : public IShellCommands {
     online_ = OnlineGame::create(
         std::move(start.parts), *session_, [this](std::uint64_t t) { return input_.sample(t).pads; },
         [this](Session& session) {
-          if (!options_.headless) audio_.push(session.runtime().audio());
+          if (!options_.headless) audio_.push(session.runtime().audio(), true);
           const std::optional<MinigameId>& current = session.director().party().current_minigame;
           if (current != online_minigame_) follow_minigame(online_minigame_ = current);
         });
