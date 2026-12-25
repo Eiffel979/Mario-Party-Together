@@ -2089,6 +2089,15 @@ TEST_CASE("boot: a failed boot cancels the attempt, the peer stays, and the next
   CHECK_FALSE(room.host->startProblem());
 }
 
+TEST_CASE("boot: StartFailed before any start is malformed") {
+  Room room({});
+  std::vector<std::unique_ptr<Raw>> keep;
+  Raw& p = rawMember(room, keep, 1);
+  REQUIRE(p.send(MsgType::start_failed, encodeStartFailed(StartFailed{1, StartFailReason::boot_failed})));
+  step(room, {&p}, 500 * kMillisecond);
+  CHECK(room.host->peers().empty());
+}
+
 TEST_CASE("boot: StartFailed in the wrong state") {
   Room room({});
   std::vector<std::unique_ptr<Raw>> keep;
@@ -2106,11 +2115,6 @@ TEST_CASE("boot: StartFailed in the wrong state") {
   };
   const std::vector<PeerId> all{1, 2};
   const std::vector<PeerId> only_q{2};
-  SUBCASE("before any start: an id never issued") {
-    fail(1);
-    CHECK(room.host->peers() == only_q);
-    return;
-  }
   readyBoth();
   REQUIRE(room.host->start());
   SUBCASE("for an attempt newer than the last") {
@@ -2407,4 +2411,22 @@ TEST_CASE("both lobbies pass STUN answers on, in every phase and bounded (P2-37)
   for (const auto& left : {room.host->takeLeftover(), a.lobby->takeLeftover()}) {
     for (const auto& e : left) CHECK_FALSE(std::holds_alternative<EvStun>(e));
   }
+  // A peer that is turning its host down still lingers on the socket.
+  ScriptedHost h;
+  Node server2(h.net);
+  h.net.setLink(server2.ep, h.joiner->node.ep, *profileByName("perfect"));
+  h.start(std::pair{std::uint64_t{0}, Sha256{}});  // no image has size 0: refused
+  auto joinerOnly = [&] {  // the host reads nothing, so nothing is acknowledged
+    for (std::uint64_t t = 0; t < 200 * kMillisecond; t += kTickUs) {
+      h.net.advanceBy(kTickUs);
+      h.joiner->tick(h.net.now());
+    }
+  };
+  h.run(kTickUs);  // the start goes out
+  joinerOnly();
+  REQUIRE(h.joiner->lobby->phase() == LobbyPhase::closed);
+  REQUIRE(h.joiner->node.endpoint.connectionCount() == 1);
+  REQUIRE(server2.socket.send(h.joiner->node.socket.address(), answer));
+  joinerOnly();
+  CHECK(h.joiner->lobby->takeStun().size() == 1);
 }
