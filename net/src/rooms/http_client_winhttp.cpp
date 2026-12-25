@@ -47,6 +47,7 @@ struct Operation {
   std::size_t max_body = 0;
   HttpResponse response;
   std::array<char, 8192> buffer{};
+  bool sent = false;
 
   Handle connection;
   std::atomic<HINTERNET> request{nullptr};
@@ -95,12 +96,13 @@ void CALLBACK onStatus(HINTERNET h, DWORD_PTR context, DWORD status, LPVOID info
   using Failure = HttpResponse::Failure;
   switch (status) {
     case WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE:
-      if (!WinHttpReceiveResponse(h, nullptr)) op.finish(Failure::unreachable);
+      op.sent = true;
+      if (!WinHttpReceiveResponse(h, nullptr)) op.finish(Failure::cut_off);
       break;
     case WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE:
       op.response.status = static_cast<int>(numericHeader(h, WINHTTP_QUERY_STATUS_CODE));
       op.response.retry_after_s = numericHeader(h, WINHTTP_QUERY_RETRY_AFTER);
-      if (!WinHttpReadData(h, op.buffer.data(), static_cast<DWORD>(op.buffer.size()), nullptr)) op.finish(Failure::unreachable);
+      if (!WinHttpReadData(h, op.buffer.data(), static_cast<DWORD>(op.buffer.size()), nullptr)) op.finish(Failure::cut_off);
       break;
     case WINHTTP_CALLBACK_STATUS_READ_COMPLETE:
       if (length == 0) {
@@ -109,11 +111,11 @@ void CALLBACK onStatus(HINTERNET h, DWORD_PTR context, DWORD status, LPVOID info
         op.finish(Failure::too_large);
       } else {
         op.response.body.append(static_cast<const char*>(info), length);
-        if (!WinHttpReadData(h, op.buffer.data(), static_cast<DWORD>(op.buffer.size()), nullptr)) op.finish(Failure::unreachable);
+        if (!WinHttpReadData(h, op.buffer.data(), static_cast<DWORD>(op.buffer.size()), nullptr)) op.finish(Failure::cut_off);
       }
       break;
     case WINHTTP_CALLBACK_STATUS_REQUEST_ERROR:
-      op.finish(Failure::unreachable);
+      op.finish(op.sent ? Failure::cut_off : Failure::unreachable);
       break;
     case WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING:
       delete holder;
@@ -127,8 +129,9 @@ Handle openSession() {
   Handle s(WinHttpOpen(L"MarioPartyTogether", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME,
                        WINHTTP_NO_PROXY_BYPASS, WINHTTP_FLAG_ASYNC));
   if (s.h == nullptr) return s;
-  // Resolve, connect, send, receive. An events request is held for 25 s; ApiCall has the deadline.
-  WinHttpSetTimeouts(s.h, 5'000, 5'000, 5'000, 40'000);
+  // Resolve, connect, send, receive. ApiCall has the deadline: a short connect timeout leaves it time
+  // for another address, and an events request is held for 25 s.
+  if (!WinHttpSetTimeouts(s.h, 5'000, 3'000, 5'000, 40'000)) return {};
   DWORD protocols = WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2 | WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_3;
   if (!WinHttpSetOption(s.h, WINHTTP_OPTION_SECURE_PROTOCOLS, &protocols, sizeof protocols)) {
     protocols = WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2;  // Windows without TLS 1.3

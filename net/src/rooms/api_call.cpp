@@ -30,17 +30,19 @@ bool isCode(const std::string& s) {
          std::all_of(s.begin(), s.end(), [](char c) { return (c >= 'a' && c <= 'z') || c == '_'; });
 }
 
-ApiCall::Answer failed(RoomError::Kind kind) { return {RoomError{kind, {}, {}, 0}, nullptr}; }
+ApiCall::Answer failed(RoomError::Kind kind) { return {RoomError{kind, {}, {}, 0}, nullptr, false}; }
 
 ApiCall::Answer read(const HttpResponse& r) {
-  if (r.failure == HttpResponse::Failure::unreachable) return failed(RoomError::Kind::unreachable);
+  if (r.failure == HttpResponse::Failure::unreachable || r.failure == HttpResponse::Failure::cut_off) {
+    return failed(RoomError::Kind::unreachable);
+  }
   if (r.failure == HttpResponse::Failure::too_large) return failed(RoomError::Kind::bad_answer);
-  if (r.status == 204) return {std::nullopt, nullptr};
+  if (r.status == 204) return {std::nullopt, nullptr, false};
   json body = json::parse(r.body, nullptr, false);
   const bool ours = body.is_object() && body.contains("api_version") && body["api_version"] == 1;
   if (r.status == 200 || r.status == 201) {
     if (!ours) return failed(RoomError::Kind::bad_answer);
-    return {std::nullopt, std::move(body)};
+    return {std::nullopt, std::move(body), false};
   }
   std::string code;
   if (ours && body.contains("error") && body["error"].is_string()) code = body["error"].get<std::string>();
@@ -52,7 +54,7 @@ ApiCall::Answer read(const HttpResponse& r) {
   if (body.contains("field") && body["field"].is_string() && isCode(body["field"].get<std::string>())) {
     e.field = body["field"].get<std::string>();
   }
-  return {std::move(e), nullptr};
+  return {std::move(e), nullptr, false};
 }
 
 }  // namespace
@@ -95,10 +97,14 @@ bool ServiceContext::addressesReady(std::uint64_t now_us) {
   return looking_ == 0;
 }
 
-std::optional<NetAddress> ServiceContext::address(NetAddress::Family family) const {
-  if (!found_) return std::nullopt;
-  const auto it = std::find_if(found_->begin(), found_->end(), [&](const NetAddress& a) { return a.family == family; });
-  return it == found_->end() ? std::nullopt : std::optional(*it);
+std::vector<NetAddress> ServiceContext::addresses(NetAddress::Family family) const {
+  std::vector<NetAddress> out;
+  if (!found_) return out;
+  // Not more: one that never answers takes 3 s of a request's 10 s.
+  for (const NetAddress& a : *found_) {
+    if (a.family == family && out.size() < 2) out.push_back(a);
+  }
+  return out;
 }
 
 ApiCall::ApiCall(ServiceContext& context, Request request) : context_(context), request_(std::move(request)) {}
@@ -114,15 +120,23 @@ ApiCall::Answer ApiCall::finish(RoomError::Kind kind) {
   return failed(kind);
 }
 
-void ApiCall::send(const std::vector<std::string>& tokens) {
-  if (!tokens.empty()) request_.body["attest_tokens"] = tokens;
+void ApiCall::startAttest() {
+  HttpRequest r;
+  r.method = "POST";
+  r.target = "/v1/attest";
+  r.max_body = kMaxAnswerBytes;
+  r.connect_to = attest_over_.front();
+  running_ = context_.http().start(r);
+}
+
+void ApiCall::send() {
   HttpRequest r;
   r.method = request_.method;
   r.target = request_.target;
   r.bearer = request_.bearer;
   if (!request_.body.is_null()) r.body = request_.body.dump(-1, ' ', false, json::error_handler_t::replace);
   r.max_body = request_.max_body;
-  r.connect_to = connect_to_;
+  r.connect_to = routes_[route_];
   running_ = context_.http().start(r);
   step_ = Step::answer;
 }
@@ -135,29 +149,36 @@ std::optional<ApiCall::Answer> ApiCall::poll(std::uint64_t now_us) {
                               [](const Candidate& c) { return needsVouching(c, NetAddress::Family::ipv6); });
   if (step_ == Step::fresh) {
     deadline_us_ = now_us + request_.timeout_us;
-    if (v4 || v6) step_ = Step::addresses;
-    else send({});
+    if (v4 || v6) {
+      step_ = Step::addresses;
+    } else {
+      routes_ = {std::nullopt};
+      send();
+    }
   }
   if (now_us >= deadline_us_) return finish(RoomError::Kind::unreachable);
 
   if (step_ == Step::addresses) {
     if (!context_.addressesReady(now_us)) return std::nullopt;
-    const auto four = context_.address(NetAddress::Family::ipv4);
-    const auto six = context_.address(NetAddress::Family::ipv6);
-    if (v4 && v6 && four && six) {
+    const auto four = context_.addresses(NetAddress::Family::ipv4);
+    const auto six = context_.addresses(NetAddress::Family::ipv6);
+    // First a family that vouches for a candidate. The other one is better than no room at all.
+    if (v4 && !four.empty()) {
+      routes_.assign(four.begin(), four.end());
+      routes_.insert(routes_.end(), six.begin(), six.end());
+    } else if (v6 && !six.empty()) {
+      routes_.assign(six.begin(), six.end());
+      routes_.insert(routes_.end(), four.begin(), four.end());
+    }
+    routes_.push_back(std::nullopt);
+    if (v4 && v6 && !four.empty() && !six.empty()) {
       // The request goes out over IPv4, so the service has to see the IPv6 address first.
-      HttpRequest r;
-      r.method = "POST";
-      r.target = "/v1/attest";
-      r.max_body = kMaxAnswerBytes;
-      r.connect_to = six;
-      running_ = context_.http().start(r);
+      attest_over_ = six;
       attest_deadline_us_ = now_us + 4 * kSecondUs;
-      connect_to_ = four;
+      startAttest();
       step_ = Step::attest;
     } else {
-      connect_to_ = v4 && four ? four : v6 && six ? six : std::nullopt;
-      send({});
+      send();
     }
   }
 
@@ -166,10 +187,14 @@ std::optional<ApiCall::Answer> ApiCall::poll(std::uint64_t now_us) {
     if (!r && now_us < attest_deadline_us_) return std::nullopt;
     if (!r) context_.http().cancel(running_);
     running_ = 0;
+    if (r && r->failure == HttpResponse::Failure::unreachable && attest_over_.size() > 1) {
+      attest_over_.erase(attest_over_.begin());
+      startAttest();
+      return std::nullopt;
+    }
     // Without a token a reflexive IPv6 candidate is dropped by the service, and the IPv4 one still
     // works. A manual one is refused, which is right if this player has no way out over IPv6, but
     // not if the service was only too busy to look: then that is the answer.
-    std::vector<std::string> tokens;
     if (r) {
       Answer a = read(*r);
       const bool manual = std::any_of(request_.candidates.begin(), request_.candidates.end(), [](const Candidate& c) {
@@ -180,17 +205,27 @@ std::optional<ApiCall::Answer> ApiCall::poll(std::uint64_t now_us) {
         return a;
       }
       if (!a.error && a.body.is_object() && a.body.contains("attest_token") && a.body["attest_token"].is_string()) {
-        tokens.push_back(a.body["attest_token"].get<std::string>());
+        request_.body["attest_tokens"] = json::array({a.body["attest_token"]});
       }
     }
-    send(tokens);
+    send();
   }
 
   const auto r = context_.http().poll(running_);
   if (!r) return std::nullopt;
   running_ = 0;
+  if (r->failure == HttpResponse::Failure::unreachable && route_ + 1 < routes_.size()) {
+    ++route_;
+    send();
+    return std::nullopt;
+  }
   step_ = Step::done;
   Answer a = read(*r);
+  // Over the other family the service could not see the address in question. That says nothing about
+  // it, only that the service cannot be reached the way it takes.
+  const auto& used = routes_[route_];
+  a.other_family = route_ > 0 && (!used || used->family != routes_[0]->family);
+  if (a.other_family && a.error && a.error->kind == RoomError::Kind::address_not_yours) a = failed(RoomError::Kind::unreachable);
   if (a.error && a.error->kind == RoomError::Kind::unreachable) context_.forgetAddresses();
   return a;
 }

@@ -30,7 +30,7 @@ class ServiceContext {
   IHttpClient& http() { return *service_.http; }
   // True once the addresses are known or the lookup has failed. Starts a lookup if needed.
   bool addressesReady(std::uint64_t now_us);
-  std::optional<NetAddress> address(NetAddress::Family family) const;
+  std::vector<NetAddress> addresses(NetAddress::Family family) const;  // at most 2
   bool allowsLocalAddresses() const { return service_.allow_local_addresses; }
   void forgetAddresses() { found_.reset(); }
 
@@ -57,6 +57,9 @@ class ApiCall {
   struct Answer {
     std::optional<RoomError> error;
     nlohmann::json body;  // null for 204
+    // Sent over the other address family, because the one that vouches for the candidates did not
+    // work: the service may have dropped some of them.
+    bool other_family = false;
   };
 
   ApiCall(ServiceContext& context, Request request);
@@ -70,7 +73,8 @@ class ApiCall {
 
  private:
   enum class Step : std::uint8_t { fresh, addresses, attest, answer, done };
-  void send(const std::vector<std::string>& tokens);
+  void startAttest();
+  void send();
   Answer finish(RoomError::Kind kind);
 
   ServiceContext& context_;
@@ -79,7 +83,11 @@ class ApiCall {
   IHttpClient::RequestId running_ = 0;
   std::uint64_t deadline_us_ = 0;
   std::uint64_t attest_deadline_us_ = 0;
-  std::optional<NetAddress> connect_to_;
+  std::vector<NetAddress> attest_over_;  // the first is in use, the others are left to try
+  // Where to send the request, in order of preference; nullopt lets the system choose. The next one
+  // is tried only if the request did not get there.
+  std::vector<std::optional<NetAddress>> routes_;
+  std::size_t route_ = 0;
 };
 
 }  // namespace mpt::net::rooms

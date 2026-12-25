@@ -19,6 +19,7 @@ constexpr std::uint64_t kEventsTimeoutUs = 35 * kSecondUs;  // the service holds
 constexpr std::uint64_t kEventsSpacingUs = kSecondUs;       // however fast the service answers
 constexpr std::uint64_t kPublishSpacingUs = 5 * kSecondUs;  // when the service keeps losing the room
 constexpr std::uint64_t kLeaveUs = 3 * kSecondUs;           // for each step of removing a room
+constexpr std::uint64_t kOfferAgainUs = 15 * kSecondUs;     // candidates the service may have dropped
 constexpr std::uint64_t kMaxRetryUs = 15 * kSecondUs;       // well inside the room's 45 s
 
 struct BadAnswer {};
@@ -239,6 +240,7 @@ struct RoomHost::Impl {
   std::optional<std::uint64_t> old_publishing_until_us;
   std::optional<Published> old;
   Retry publish_retry, events_retry, patch_retry;
+  std::optional<std::uint64_t> offer_again_us;  // see ApiCall::Answer::other_family
   std::uint64_t events_started_us = 0, publish_started_us = 0;
   std::vector<RoomHostEvent> out;
 
@@ -253,6 +255,7 @@ struct RoomHost::Impl {
     patching.reset();
     events_retry.ok();
     patch_retry.ok();
+    offer_again_us.reset();
   }
 
   static Published readPublished(const json& body) {
@@ -290,6 +293,7 @@ struct RoomHost::Impl {
         published = std::exchange(old, std::nullopt);
         out.push_back(EvPublished{published->id, code});
         accepted = offered;
+        if (answer->other_family) offer_again_us = now + kOfferAgainUs;
         was_published = true;
         publish_retry.ok();
         setReachable(true);
@@ -361,6 +365,7 @@ struct RoomHost::Impl {
 
   void patch(std::uint64_t now) {
     if (!patching) {
+      if (offer_again_us && now >= *offer_again_us) changed.reachability = true;
       if (!changed.any() || now < patch_retry.at_us) return;
       ApiCall::Request r;
       r.method = "PATCH";
@@ -374,6 +379,7 @@ struct RoomHost::Impl {
         r.body["candidates"] = candidatesToJson(reachability.candidates);
         r.candidates = reachability.candidates;
         offered = reachability;
+        offer_again_us.reset();
       }
       sent = std::exchange(changed, {});
       patching = std::make_unique<ApiCall>(context, std::move(r));
@@ -383,7 +389,10 @@ struct RoomHost::Impl {
     patching.reset();
     if (!answer->error) {
       patch_retry.ok();
-      if (sent.reachability) accepted = offered;
+      if (sent.reachability) {
+        accepted = offered;
+        if (answer->other_family) offer_again_us = now + kOfferAgainUs;
+      }
       return;
     }
     const RoomError& e = *answer->error;

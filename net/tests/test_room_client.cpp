@@ -772,6 +772,107 @@ TEST_CASE("room client: picks the address family its candidates need, and attest
   }
 }
 
+TEST_CASE("room client: goes on to the next address, then the other family, then the system's choice") {
+  FakeHttp http;
+  const NetAddress four[] = {ip("203.0.113.8", 443), ip("203.0.113.9", 443), ip("203.0.113.10", 443)};
+  const NetAddress six[] = {ip("2001:db8::8", 443), ip("2001:db8::9", 443)};
+  const std::vector<NetAddress> found{six[0], four[0], four[1], six[1], four[2]};
+  const RoomService service{&http, {true, "rooms.example", 443}, [&](const std::string&, std::uint16_t) { return found; }};
+  const Candidate mine4{CandidateKind::server_reflexive, ip("192.0.2.1", 1)};
+  const Candidate mine6{CandidateKind::server_reflexive, ip("2001:db8:1::1", 2)};
+  RoomBrowser browser(service);
+  std::optional<RoomBrowser::Result> got;
+  // The request that is on its way now; the lookup runs on its own thread.
+  const auto next = [&] {
+    for (int i = 0; i < 2000 && http.open.empty(); ++i) {
+      auto r = browser.poll(kSecond);
+      if (!r.empty()) got = r[0];
+      if (got) break;
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return http.open.empty() ? HttpRequest{} : http.open[0].request;
+  };
+  using To = std::vector<std::optional<NetAddress>>;
+
+  SUBCASE("IPv4 first") {
+    browser.join(kRoomId, {NatMapping::unknown, {mine4}});
+    To tried;
+    while (next().target == "/v1/join") {
+      tried.push_back(http.open[0].request.connect_to);
+      http.fail("POST /v1/join");
+    }
+    CHECK(tried == To{four[0], four[1], six[0], six[1], std::nullopt});
+    CHECK(std::get<RoomError>(got->value).kind == RoomError::Kind::unreachable);
+  }
+  SUBCASE("IPv6 first") {
+    browser.join(kRoomId, {NatMapping::unknown, {mine6}});
+    To tried;
+    while (next().target == "/v1/join") {
+      tried.push_back(http.open[0].request.connect_to);
+      http.fail("POST /v1/join");
+    }
+    CHECK(tried == To{six[0], six[1], four[0], four[1], std::nullopt});
+  }
+  SUBCASE("the token for the other family is kept") {
+    browser.join(kRoomId, {NatMapping::unknown, {mine4, mine6}});
+    CHECK(next().target == "/v1/attest");
+    CHECK(http.open[0].request.connect_to == six[0]);
+    http.fail("POST /v1/attest");
+    CHECK(next().target == "/v1/attest");
+    CHECK(http.open[0].request.connect_to == six[1]);
+    http.answer("POST /v1/attest", 200, {{"attest_token", std::string(64, 'f')}, {"ttl_s", 60}});
+    for (const auto& to : {four[0], four[1], six[0]}) {
+      CHECK(next().connect_to == to);
+      CHECK(http.body("POST /v1/join")["attest_tokens"] == json::array({std::string(64, 'f')}));
+      if (to != six[0]) http.fail("POST /v1/join");
+    }
+    // Over IPv6 the service cannot know the IPv4 address: that does not make it a wrong one.
+    http.answer("POST /v1/join", 422, {{"error", "address_not_yours"}, {"field", "candidates"}});
+    next();
+    REQUIRE(got);
+    CHECK(std::get<RoomError>(got->value).kind == RoomError::Kind::unreachable);
+  }
+  SUBCASE("a request the service may have acted on is not repeated") {
+    browser.join(kRoomId, {NatMapping::unknown, {mine4}});
+    next();
+    http.answer("POST /v1/join", HttpResponse{HttpResponse::Failure::cut_off, 0, {}, 0});
+    CHECK(next().target.empty());
+    REQUIRE(got);
+    CHECK(std::get<RoomError>(got->value).kind == RoomError::Kind::unreachable);
+  }
+  SUBCASE("a room published over the other family offers its candidates again") {
+    RoomHost host(service);
+    std::uint64_t now = kSecond;
+    host.open(description(), {4, 1, 2, 1}, {NatMapping::unknown, {mine4}});
+    const auto until = [&](const char* start) {
+      for (int i = 0; i < 2000 && http.find(start) == nullptr; ++i) {
+        host.poll(now);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      }
+      REQUIRE(http.find(start) != nullptr);
+      return http.find(start)->request.connect_to;
+    };
+    for (const auto& to : {four[0], four[1]}) {
+      CHECK(until("POST /v1/rooms") == to);
+      http.fail("POST /v1/rooms");
+    }
+    CHECK(until("POST /v1/rooms") == six[0]);
+    http.answer("POST /v1/rooms", 201, published());
+    host.poll(now);
+    now += 15 * kSecond - 1;
+    host.poll(now);
+    CHECK(http.find("PATCH") == nullptr);
+    now += 1;
+    CHECK(until("PATCH") == four[0]);
+    CHECK(http.body("PATCH")["candidates"].size() == 1);
+    http.answer("PATCH", 204);
+    host.poll(now);
+    now += 15 * kSecond;
+    host.poll(now);
+    CHECK(http.find("PATCH") == nullptr);
+  }
+}
+
 TEST_CASE("room client: service addresses") {
   const auto a = parseServiceUrl("https://rooms.example/");
   REQUIRE(a);

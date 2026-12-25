@@ -27,7 +27,12 @@ struct HttpRequest {
 };
 
 struct HttpResponse {
-  enum class Failure : std::uint8_t { none, unreachable, too_large };
+  enum class Failure : std::uint8_t {
+    none,
+    unreachable,  // the request did not get there
+    cut_off,      // it was sent, but no whole answer came back: the service may have acted on it
+    too_large,
+  };
   Failure failure = Failure::none;
   int status = 0;
   std::string body;
