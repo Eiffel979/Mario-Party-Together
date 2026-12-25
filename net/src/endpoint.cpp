@@ -89,13 +89,23 @@ std::vector<std::byte> Endpoint::punchDatagram(const PunchToken& token) const {
   return d;
 }
 
-void Endpoint::startPunch(const PunchToken& token, std::span<const NetAddress> candidates, std::uint64_t now_us) {
+bool Endpoint::startPunch(const PunchToken& token, std::span<const NetAddress> candidates, std::uint64_t now_us) {
+  candidates = candidates.first(std::min(candidates.size(), kMaxCandidates));
+  std::size_t running = 0, same_joiner = 0;
+  for (const Punch& p : punches_) {
+    if (p.token == token) continue;  // replaced below
+    ++running;
+    same_joiner += std::find_first_of(p.candidates.begin(), p.candidates.end(), candidates.begin(), candidates.end()) !=
+                   p.candidates.end();
+  }
+  if (running >= kMaxPunches || same_joiner >= kMaxPunchesPerJoiner) return false;
   stopPunch(token);
   Punch p;
   p.token = token;
   p.candidates.assign(candidates.begin(), candidates.end());
   p.started_us = now_us;
   punches_.push_back(std::move(p));
+  return true;
 }
 
 void Endpoint::stopPunch(const PunchToken& token) {

@@ -232,9 +232,9 @@ TEST_CASE("hole punching finds the candidate that answers and ignores wrong toke
 
   std::vector<NetAddress> a_candidates{dead, b.address()};
   std::vector<NetAddress> b_candidates{a.address()};
-  a.endpoint.startPunch(token, a_candidates, net.now());
-  b.endpoint.startPunch(token, b_candidates, net.now());
-  stranger.endpoint.startPunch(other, b_candidates, net.now());  // the wrong token at a
+  REQUIRE(a.endpoint.startPunch(token, a_candidates, net.now()));
+  REQUIRE(b.endpoint.startPunch(token, b_candidates, net.now()));
+  REQUIRE(stranger.endpoint.startPunch(other, b_candidates, net.now()));  // the wrong token at a
   run(net, {&a, &b, &stranger}, 2 * kSecond);
   auto pa = a.take<EvPunched>();
   auto pb = b.take<EvPunched>();
@@ -246,6 +246,119 @@ TEST_CASE("hole punching finds the candidate that answers and ignores wrong toke
   run(net, {&a, &b, &stranger}, Endpoint::kPunchTimeoutUs);
   CHECK(stranger.take<EvPunched>().empty());
   CHECK(stranger.take<EvPunchFailed>().size() == 1);
+}
+
+PunchToken numbered(std::uint8_t n) { return PunchToken{n, 0xAA}; }
+
+// Starts punches 1..count towards a different dead address each; all must be taken.
+void fill(Endpoint& e, std::size_t count, std::uint64_t now) {
+  for (std::uint8_t i = 1; i <= count; ++i) {
+    const std::vector<NetAddress> dead{NetAddress::sim(1000u + i)};
+    REQUIRE(e.startPunch(numbered(i), dead, now));
+  }
+}
+
+TEST_CASE("punch limit: 16 run at once, a new one is refused and the others go on (#205)") {
+  NetworkSim net(20);
+  Peer host(net), joiner(net);
+  const std::vector<NetAddress> to_joiner{joiner.address()}, to_host{host.address()};
+  const PunchToken late = numbered(100);
+  REQUIRE(Endpoint::kMaxPunches == 16);
+  REQUIRE(host.endpoint.startPunch(numbered(50), to_joiner, net.now()));
+  fill(host.endpoint, 15, net.now());
+  const std::vector<NetAddress> elsewhere{NetAddress::sim(2000)};
+  CHECK_FALSE(host.endpoint.startPunch(late, elsewhere, net.now()));
+  CHECK(host.endpoint.startPunch(numbered(3), elsewhere, net.now()));  // one of the 16 starting over
+
+  SUBCASE("free after success") {
+    REQUIRE(joiner.endpoint.startPunch(numbered(50), to_host, net.now()));
+    run(net, {&host, &joiner}, kSecond);
+    REQUIRE(host.take<EvPunched>().size() == 1);  // the refusal did not disturb it
+    CHECK(host.endpoint.startPunch(late, elsewhere, net.now()));
+    CHECK_FALSE(host.endpoint.startPunch(numbered(101), to_joiner, net.now()));
+  }
+  SUBCASE("free after the timeout") {
+    run(net, {&host}, Endpoint::kPunchTimeoutUs - kSecond);
+    CHECK_FALSE(host.endpoint.startPunch(late, elsewhere, net.now()));
+    run(net, {&host}, 2 * kSecond);
+    const auto failed = host.take<EvPunchFailed>();
+    CHECK(failed.size() == 16);
+    for (const auto& e : failed) CHECK(e.token != late);  // a refused punch has no event
+    fill(host.endpoint, 16, net.now());
+    CHECK_FALSE(host.endpoint.startPunch(late, elsewhere, net.now()));
+  }
+  SUBCASE("free after a cancel") {
+    host.endpoint.stopPunch(late);  // never started: frees nothing
+    CHECK_FALSE(host.endpoint.startPunch(late, elsewhere, net.now()));
+    host.endpoint.stopPunch(numbered(7));
+    CHECK(host.endpoint.startPunch(late, elsewhere, net.now()));
+    CHECK_FALSE(host.endpoint.startPunch(numbered(101), to_joiner, net.now()));
+  }
+}
+
+TEST_CASE("punch limit: 2 for one joiner, known by a shared candidate (#205)") {
+  NetworkSim net(21);
+  Peer host(net), joiner(net);
+  const auto at = [](std::uint8_t last, std::uint16_t port) {
+    NetAddress a;
+    a.family = NetAddress::Family::ipv4;
+    a.ip = {192, 0, 2, last};
+    a.port = port;
+    return a;
+  };
+  using List = std::vector<NetAddress>;
+  const auto start = [&](std::uint8_t token, const List& candidates) {
+    return host.endpoint.startPunch(numbered(token), candidates, net.now());
+  };
+  // The same player joins again and again: a new token each time, one candidate stays the same.
+  REQUIRE(start(1, {at(1, 4000), at(9, 1)}));
+  REQUIRE(start(2, {at(9, 2), at(1, 4000)}));
+  CHECK_FALSE(start(3, {at(9, 3), at(1, 4000)}));
+  CHECK(start(2, {at(1, 4000)}));  // starting over does not count twice
+  // Others behind the same router have other ports.
+  for (std::uint8_t i = 0; i < 4; ++i) CHECK(start(static_cast<std::uint8_t>(10 + i), {at(1, static_cast<std::uint16_t>(5000 + i))}));
+
+  SUBCASE("free after a cancel") {
+    host.endpoint.stopPunch(numbered(1));
+    CHECK(start(3, {at(1, 4000)}));
+    CHECK_FALSE(start(4, {at(1, 4000)}));
+  }
+  SUBCASE("a refused restart leaves the running punch alone") {
+    REQUIRE(start(5, {joiner.address()}));
+    CHECK_FALSE(start(5, {at(1, 4000)}));
+    const List to_host{host.address()};
+    REQUIRE(joiner.endpoint.startPunch(numbered(5), to_host, net.now()));
+    run(net, {&host, &joiner}, kSecond);
+    CHECK(host.take<EvPunched>().size() == 1);
+  }
+  SUBCASE("free after success and after the timeout") {
+    const List both{joiner.address()}, to_host{host.address()};
+    REQUIRE(start(5, both));
+    REQUIRE(start(6, both));
+    CHECK_FALSE(start(7, both));
+    REQUIRE(joiner.endpoint.startPunch(numbered(5), to_host, net.now()));
+    run(net, {&host, &joiner}, kSecond);
+    CHECK(host.take<EvPunched>().size() == 1);
+    CHECK(start(7, both));
+    CHECK_FALSE(start(8, both));
+    run(net, {&host}, Endpoint::kPunchTimeoutUs);
+    CHECK(start(8, both));
+    CHECK(start(9, both));
+  }
+}
+
+TEST_CASE("punch limit: at most 4 candidates are sent to (#205)") {
+  NetworkSim net(22);
+  Peer host(net), fourth(net), fifth(net);
+  const std::vector<NetAddress> many{NetAddress::sim(901), NetAddress::sim(902), NetAddress::sim(903), fourth.address(),
+                                     fifth.address()};
+  const std::vector<NetAddress> nobody;
+  REQUIRE(host.endpoint.startPunch(numbered(1), many, net.now()));
+  REQUIRE(fourth.endpoint.startPunch(numbered(1), nobody, net.now()));  // only listening
+  REQUIRE(fifth.endpoint.startPunch(numbered(1), nobody, net.now()));
+  run(net, {&host, &fourth, &fifth}, kSecond);
+  CHECK(fourth.take<EvPunched>().size() == 1);
+  CHECK(fifth.take<EvPunched>().empty());
 }
 
 // A data datagram that will not authenticate.

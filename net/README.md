@@ -59,7 +59,7 @@ Layers, bottom up. None of them reads a clock: callers pass the monotonic time (
   10 s of silence.
 - **Endpoint** (`mpt/net/endpoint.h`, `mpt/net/socket.h`): one non-blocking UDP socket
   (dual-stack IPv6 where available) or a simulator endpoint. It listens as host, connects as
-  joiner, punches holes (every 50 ms for up to 10 s, token-checked) and passes STUN datagrams to
+  joiner, punches holes (every 50 ms for up to 10 s, token-checked, at most 16 at once and 2 per joiner) and passes STUN datagrams to
   the caller. `poll(now)` returns events.
 
 Transport messages (range 0x0001-0x00FF, all unreliable):
