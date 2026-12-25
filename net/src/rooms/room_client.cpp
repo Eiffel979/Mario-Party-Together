@@ -337,12 +337,15 @@ struct RoomHost::Impl {
         std::vector<EvJoiner> joiners;
         std::uint32_t after = published->after;
         for (const json& e : array(member(answer->body, "events"), 16)) {
-          const auto seq = static_cast<std::uint32_t>(integer(member(e, "seq"), 1, 999'999'999));
-          EvJoiner j{hexText(member(e, "join_id"), 16), readCandidates(member(e, "candidates"), context),
-                     bytes<16>(member(e, "punch_token"))};
-          if (seq <= after) continue;  // seen before
-          after = seq;
-          joiners.push_back(std::move(j));
+          // One joiner this app cannot make sense of must not keep the others out.
+          try {
+            const auto seq = static_cast<std::uint32_t>(integer(member(e, "seq"), 1, 999'999'999));
+            if (seq <= after) continue;  // seen before
+            after = seq;
+            joiners.push_back({hexText(member(e, "join_id"), 16), readCandidates(member(e, "candidates"), context),
+                               bytes<16>(member(e, "punch_token"))});
+          } catch (const BadAnswer&) {
+          }
         }
         published->after = after;
         out.insert(out.end(), joiners.begin(), joiners.end());

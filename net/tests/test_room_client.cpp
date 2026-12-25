@@ -187,6 +187,27 @@ TEST_CASE("room host: publishes, listens, and hands over each joiner once") {
   CHECK(h.poll<EvJoiner>().empty());
 }
 
+TEST_CASE("room host: a malformed event is skipped and acknowledged") {
+  Host h;
+  h.opened();
+  const auto event = [](int seq) {
+    return json{{"seq", seq}, {"join_id", std::string(16, 'c')}, {"punch_token", std::string(32, 'e')},
+                {"candidates", {{{"kind", "manual"}, {"ip", "192.0.2.7"}, {"port", seq}}}}};
+  };
+  json local = event(2), empty = event(4), unnumbered = event(5);
+  local["candidates"][0]["ip"] = "192.168.1.1";
+  empty.erase("join_id");
+  unnumbered["seq"] = "5";
+  h.http.answer("GET", 200, {{"events", {event(1), local, event(3), 7, unnumbered, empty}}});
+  const auto events = h.host.poll(h.now);
+  REQUIRE(events.size() == 2);  // and the service still counts as reachable
+  CHECK(std::get<EvJoiner>(events[0]).candidates[0].address.port == 1);
+  CHECK(std::get<EvJoiner>(events[1]).candidates[0].address.port == 3);
+  h.now += kSecond;
+  h.host.poll(h.now);
+  CHECK(h.http.find("GET /v1/rooms/" + kRoomId + "/events?after=4") != nullptr);
+}
+
 TEST_CASE("room host: an invite code has one form") {
   for (const std::string code : {"0123-WXYZ", "ABCDEFGH", "ABCD-EFG", "ABCD-EFGHJ", "abcd-efgh", "ABCD-EFGU", "ABC-DEFGH", ""}) {
     CAPTURE(code);
