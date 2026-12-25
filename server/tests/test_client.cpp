@@ -275,13 +275,13 @@ TEST_CASE("client: a request that did not get there is told from one that was no
   REQUIRE(port > 0);
   std::thread thread([&] { server.listen_after_bind(); });
   server.wait_until_ready();
-  const auto post = [&](bool tls) -> std::optional<HttpResponse> {
+  const auto post = [&](bool tls, std::size_t body = 2) -> std::optional<HttpResponse> {
     const auto http = makeSystemHttpClient({tls, "127.0.0.1", static_cast<std::uint16_t>(port)});
     if (!http) return std::nullopt;
     HttpRequest r;
     r.method = "POST";
     r.target = "/v1/rooms";
-    r.body = "{}";
+    r.body = std::string(body, ' ');
     r.bearer = std::string(64, 'a');
     r.max_body = 100;
     const auto id = http->start(r);
@@ -292,6 +292,8 @@ TEST_CASE("client: a request that did not get there is told from one that was no
     CHECK(secure->status == 0);
     CHECK(server.requests == 0);  // nothing was sent in the clear, the host token least of all
     CHECK(post(false)->failure == HttpResponse::Failure::cut_off);
+    // More than the connection's buffers hold: the server is gone before all of it is sent.
+    CHECK(post(false, 32u << 20)->failure == HttpResponse::Failure::cut_off);
     CHECK(server.requests > 0);
   }
   server.stop();

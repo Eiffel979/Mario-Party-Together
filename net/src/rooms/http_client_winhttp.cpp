@@ -47,7 +47,7 @@ struct Operation {
   std::size_t max_body = 0;
   HttpResponse response;
   std::array<char, 8192> buffer{};
-  bool sent = false;
+  std::atomic<bool> sent{false};  // some of the request may have reached the service
 
   Handle connection;
   std::atomic<HINTERNET> request{nullptr};
@@ -95,6 +95,13 @@ void CALLBACK onStatus(HINTERNET h, DWORD_PTR context, DWORD status, LPVOID info
   Operation& op = **holder;
   using Failure = HttpResponse::Failure;
   switch (status) {
+    case WINHTTP_CALLBACK_STATUS_SENDING_REQUEST:
+      // Before each write, headers and body apart, and not for the TLS handshake. Waiting for
+      // SENDREQUEST_COMPLETE would be too late: the service can have acted, or hung up, before it.
+      // Where this comes early (a proxy's tunnel, an open connection that turns out to be dead) a
+      // request that never arrived counts as cut off, which is the safe mistake.
+      op.sent = true;
+      break;
     case WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE:
       op.sent = true;
       if (!WinHttpReceiveResponse(h, nullptr)) op.finish(Failure::cut_off);
@@ -138,8 +145,9 @@ Handle openSession() {
     if (!WinHttpSetOption(s.h, WINHTTP_OPTION_SECURE_PROTOCOLS, &protocols, sizeof protocols)) return {};
   }
   // Without callbacks a request would never end.
-  if (WinHttpSetStatusCallback(s.h, onStatus, WINHTTP_CALLBACK_FLAG_ALL_COMPLETIONS | WINHTTP_CALLBACK_FLAG_HANDLES, 0) ==
-      WINHTTP_INVALID_STATUS_CALLBACK) {
+  constexpr DWORD kEvents =
+      WINHTTP_CALLBACK_FLAG_ALL_COMPLETIONS | WINHTTP_CALLBACK_FLAG_SEND_REQUEST | WINHTTP_CALLBACK_FLAG_HANDLES;
+  if (WinHttpSetStatusCallback(s.h, onStatus, kEvents, 0) == WINHTTP_INVALID_STATUS_CALLBACK) {
     return {};
   }
   return s;
