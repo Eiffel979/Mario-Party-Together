@@ -1,6 +1,7 @@
 // AudioOut on SDL's dummy device, which takes sound in real time (#201). The policy itself is tested in
 // test_audio_queue.cpp without SDL; here: that SDL does what it asks for, and only in an online game.
-// Nothing here depends on how fast the machine is: a loop goes on until it has seen what it waits for.
+// The device goes on while this program stands still, so nothing is expected of a single push: each loop
+// goes on until it has seen what it waits for, up to a limit far above what even a busy machine needs.
 
 #include <doctest/doctest.h>
 
@@ -44,6 +45,16 @@ bool runs_down_to_slow(AudioOut& out) {
   return false;
 }
 
+// Fills the queue. A standstill between the two pushes can empty it again, so more than once if need be.
+bool fills_up_to_normal(AudioOut& out) {
+  for (int i = 0; i < 50; ++i) {
+    push_ms(out, 200, true);
+    push_ms(out, 1, true);  // the speed follows what is queued ahead of a push
+    if (out.speed_ratio() == 1.0f) return true;
+  }
+  return false;
+}
+
 }  // namespace
 
 TEST_CASE("audio out: an online game plays slower while its queue is low, and normally once it is full") {
@@ -55,14 +66,26 @@ TEST_CASE("audio out: an online game plays slower while its queue is low, and no
   REQUIRE(runs_down_to_slow(out));
   CHECK(out.speed_ratio() >= 0.99f);
 
-  push_ms(out, 200, true);
-  push_ms(out, 1, true);
-  CHECK(out.speed_ratio() == 1.0f);
+  CHECK(fills_up_to_normal(out));
 
   // The end of the game (AudioOut::pause) leaves nothing behind for the next session.
   REQUIRE(runs_down_to_slow(out));
   out.pause();
   CHECK(out.speed_ratio() == 1.0f);
+}
+
+TEST_CASE("audio out: a refill in an online game is counted, the silence at its start is not") {
+  // At 32 kHz SDL resamples for the device and never reports an empty queue (audio_queue.h, kDryMs).
+  const DummyAudio audio;
+  AudioOut out;
+  push_ms(out, 16, true);
+  REQUIRE(out.available());
+  CHECK(out.refills() == 0);
+  for (int i = 0; i < 50 && out.refills() == 0; ++i) {
+    SDL_Delay(250);  // more than the pre-buffer
+    push_ms(out, 1, true);
+  }
+  CHECK(out.refills() == 1);
 }
 
 TEST_CASE("audio out: offline sound is never slowed down, however low its queue") {
@@ -78,6 +101,7 @@ TEST_CASE("audio out: offline sound is never slowed down, however low its queue"
   }
   CHECK(normal);
   CHECK(out.underrun_events() >= 1);
+  CHECK(out.refills() == 0);
 }
 
 TEST_CASE("audio out: changing the speed does not click") {

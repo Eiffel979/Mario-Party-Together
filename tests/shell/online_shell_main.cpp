@@ -16,7 +16,8 @@
 //   freeze        by hand, with --stats: the other PC stands still for 500 ms. One underrun event is
 //                 right; many mean that the sound queue was not refilled
 //   waits         by hand, with --stats: 14 waits spread over 25 s, more than the sound queue holds.
-//                 No underrun event is right (#201), on a PC with nothing else to do
+//                 0 audio-refills is right (#201), on a PC with nothing else to do. Underrun events
+//                 alone do not tell: a queue that is exactly empty at a push is refilled without one
 
 #define SDL_MAIN_HANDLED
 #include <SDL3/SDL_main.h>

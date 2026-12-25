@@ -32,8 +32,8 @@ TEST_CASE("frame_stats: no frames prints n/a") {
   CHECK(stats.frames() == 0);
   CHECK_FALSE(stats.p99().has_value());
   CHECK_FALSE(stats.p999().has_value());
-  CHECK(format_stats_e7(stats, std::nullopt, std::nullopt) ==
-        "stats-e7: frames 0, p99 n/a, p99.9 n/a, over-period 0, underrun-events n/a, audio-drops n/a");
+  CHECK(format_stats_e7(stats, std::nullopt, std::nullopt, std::nullopt) ==
+        "stats-e7: frames 0, p99 n/a, p99.9 n/a, over-period 0, underrun-events n/a, audio-drops n/a, audio-refills n/a");
 }
 
 TEST_CASE("frame_stats: nearest-rank p99 and p99.9 at the rank boundaries") {
@@ -106,6 +106,6 @@ TEST_CASE("frame_stats: over one period, exactly at and 1 ns past") {
 TEST_CASE("frame_stats: the stats-e7 line") {
   FrameStats stats = ramp(100);
   stats.add(20'000'000, kNtsc);
-  CHECK(format_stats_e7(stats, 3, 2) ==
-        "stats-e7: frames 101, p99 100 us, p99.9 20000 us, over-period 1, underrun-events 3, audio-drops 2");
+  CHECK(format_stats_e7(stats, 3, 2, 1) ==
+        "stats-e7: frames 101, p99 100 us, p99.9 20000 us, over-period 1, underrun-events 3, audio-drops 2, audio-refills 1");
 }

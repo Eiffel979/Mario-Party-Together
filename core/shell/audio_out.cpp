@@ -41,6 +41,7 @@ void AudioOut::push(const AudioChunk& chunk, bool refill_when_dry) {
     return;
   }
   if (plan.silence_bytes > 0) {
+    if (armed_.load(std::memory_order_relaxed)) ++refills_;
     silence_.assign(static_cast<std::size_t>(plan.silence_bytes), std::byte{0});
     SDL_PutAudioStreamData(stream_, silence_.data(), static_cast<int>(silence_.size()));
   }

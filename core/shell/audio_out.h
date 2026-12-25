@@ -53,6 +53,10 @@ class AudioOut {
   bool available() const { return stream_ != nullptr; }
   std::uint64_t underrun_events() const { return underruns_.load(std::memory_order_relaxed); }
   std::uint64_t drops() const { return drops_; }
+  // Online games: times the queue was found dry while armed and refilled with kPrebufferMs of silence.
+  // Not every one is an underrun event too: a queue that is just empty at a push has left no pull
+  // short, but the silence is a gap all the same.
+  std::uint64_t refills() const { return refills_; }
   // What SDL plays at: 1 is normal.
   float speed_ratio() const { return stream_ ? SDL_GetAudioStreamFrequencyRatio(stream_) : 1.0f; }
 
@@ -71,6 +75,7 @@ class AudioOut {
   std::uint8_t channels_ = 0;
   bool failed_ = false;
   std::uint64_t drops_ = 0;  // main thread only
+  std::uint64_t refills_ = 0;  // main thread only
   std::uint32_t speed_ = audio_queue::kNormalSpeed;  // main thread only
   std::vector<std::byte> silence_;  // the pre-buffer's zeros (S16 silence is 0)
 
