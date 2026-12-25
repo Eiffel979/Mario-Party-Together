@@ -557,6 +557,29 @@ controlled("the long poll: 5 s looks in the lobby, one look in a session, 25 s a
   assert.equal((await events(host, 1)).json.events[0].seq, 2);  // the next request has it at once
 });
 
+controlled("a room has one waiting poll: a new one ends the older with an empty answer", async () => {
+  const host = await publish(source());
+  for (const state of ["lobby", "running"]) {
+    assert.equal((await call("PATCH", `/v1/rooms/${host.room_id}`, { token: host.host_token, json: { state } })).status, 204);
+    const after = state === "lobby" ? 0 : 1;
+    let ended = false;
+    const older = events(host, after).then((r) => ((ended = true), r));
+    await sleeping(1);
+    const newer = events(host, after);
+    // The C++ server ends the older at once, the Worker at its next look (server/README.md).
+    for (;;) {
+      const wanted = ended ? 1 : 2;
+      if ((await call("GET", "/__test/sleeping")).json.count >= wanted) break;
+    }
+    await join(source(), { room_id: host.room_id });
+    await advance(state === "lobby" ? 5_000 : 25_000);
+    assert.deepEqual((await older).json, { api_version: 1, events: [] });
+    const got = (await newer).json.events.map((e) => e.seq);
+    assert.deepEqual(got, state === "lobby" ? [1] : []);  // in a session the next request has it
+  }
+  assert.deepEqual((await events(host, 1)).json.events.map((e) => e.seq), [2]);
+});
+
 controlled("a poll waiting on a room that closes ends with 404", async () => {
   const host = await publish(source());
   const poll = events(host);
@@ -693,7 +716,7 @@ controlled("the object stores rooms only: no counter, reporter or attest token",
   assert.deepEqual(Object.keys(rows), [`room:${host.room_id}`]);
   assert.ok(alarm > 0);
   assert.deepEqual(Object.keys(rows[`room:${host.room_id}`]).sort(), ["appVersion", "buildId", "candidates", "code", "created",
-    "dumpSha256", "events", "hidden", "hostKey", "id", "lastSeen", "moduleSha256", "name", "nat", "nextSeq", "password", "platform",
+    "dumpSha256", "events", "hidden", "hostKey", "id", "lastSeen", "moduleSha256", "name", "nat", "nextSeq", "password", "platform", "poll",
     "protocolVersion", "publisher", "region", "seats", "seen", "state", "summary", "title", "token", "visibility"]);
   assert.ok(!JSON.stringify(rows).includes(b), "a reporter's address was stored");
   await call("DELETE", `/v1/rooms/${host.room_id}`, { token: host.host_token });

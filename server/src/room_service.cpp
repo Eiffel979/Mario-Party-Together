@@ -603,7 +603,14 @@ ApiResponse RoomService::events(Room& room, const ApiRequest& r, std::int64_t no
   const auto given = query.find("after");
   const std::int64_t after = given == query.end() ? 0 : decimal(given->second, 9);
   if (after < 0) throw Invalid{"invalid", "after"};
-  if (!r.recheck) room.last_seen = now_ms;
+  if (r.poll == 0) {
+    room.last_seen = now_ms;
+    ++room.poll;
+  } else if (r.poll != room.poll) {  // a newer poll took over
+    ApiResponse ended = okResponse(200, {{"events", Json::array()}});
+    ended.poll = r.poll;
+    return ended;
+  }
   std::erase_if(room.events, [after](const JoinEvent& e) { return e.seq <= after; });  // the host has these
   Json list = Json::array();
   for (const JoinEvent& e : room.events) {
@@ -617,6 +624,7 @@ ApiResponse RoomService::events(Room& room, const ApiRequest& r, std::int64_t no
   out.wait = !room.events.empty() ? ApiResponse::Wait::none
              : room.running       ? ApiResponse::Wait::running
                                   : ApiResponse::Wait::lobby;
+  out.poll = room.poll;
   return out;
 }
 

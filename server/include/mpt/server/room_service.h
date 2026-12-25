@@ -53,7 +53,7 @@ struct ApiRequest {
   std::string_view authorization;
   std::string_view body;
   net::NetAddress source;  // ipv4 or ipv6; port and scope ignored
-  bool recheck = false;    // a later look of the same long poll: does not refresh the room
+  std::int64_t poll = 0;   // a later look of the long poll with this number: does not refresh the room
 };
 
 struct ApiResponse {
@@ -63,6 +63,7 @@ struct ApiResponse {
   std::string body;              // JSON, or empty for 204
   std::int64_t retry_after_s = 0;  // with 429
   Wait wait = Wait::none;
+  std::int64_t poll = 0;         // an events answer: the long poll's number. A new poll of the room ends the older one.
 };
 
 ApiResponse errorResponse(int status, std::string_view code, std::string_view field = {});
@@ -119,6 +120,7 @@ class RoomService {
     std::set<std::string> reporters;    // keyed hashes
     std::vector<JoinEvent> events;
     std::int64_t next_seq = 1;
+    std::int64_t poll = 0;  // the number of the newest long poll
   };
   struct Attestation {
     std::string token;

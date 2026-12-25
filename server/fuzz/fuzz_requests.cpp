@@ -73,6 +73,7 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
   RoomService service{test::SeededRandom(7)};
   std::int64_t now = 1'000'000;
   std::vector<mpt::net::NetAddress> callers;
+  std::int64_t poll = 0;
   Target room;  // the newest room, so that fuzzed bodies reach the host's requests
 
   const std::string_view all(reinterpret_cast<const char*>(data), size);
@@ -134,8 +135,11 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
     r.body = body;
     r.source = sourceAddress(from);
     callers.push_back(r.source.source());
-    r.recheck = (data[at - bytes.size() - 2] & 0x80) != 0;
+    // A later look of the newest long poll, or of one it has ended.
+    const std::uint8_t flags = data[at - bytes.size() - 2];
+    if ((flags & 0x80) != 0) r.poll = std::max<std::int64_t>(1, (flags & 0x40) != 0 ? poll - 1 : poll);
     const ApiResponse out = service.handle(r, now);
+    if (out.poll != 0) poll = out.poll;
 
     constexpr std::array<int, 14> kStatuses = {200, 201, 204, 400, 403, 404, 405, 409, 413, 414, 415, 422, 429, 503};
     check(std::find(kStatuses.begin(), kStatuses.end(), out.status) != kStatuses.end());

@@ -29,7 +29,7 @@ struct Api {
   std::int64_t now = 1'000'000;
 
   ApiResponse send(std::string_view method, const std::string& path, const mpt::net::NetAddress& from,
-                   const std::string& body = {}, const std::string& token = {}, bool recheck = false) {
+                   const std::string& body = {}, const std::string& token = {}, std::int64_t poll = 0) {
     const std::string authorization = "Bearer " + token;
     ApiRequest r;
     r.method = method;
@@ -38,7 +38,7 @@ struct Api {
     r.authorization = authorization;
     r.body = body;
     r.source = from;
-    r.recheck = recheck;
+    r.poll = poll;
     return service.handle(r, now);
   }
   json publish(std::uint32_t from) {
@@ -84,10 +84,11 @@ TEST_CASE("service: a recheck of a long poll does not keep the room") {
   const json room = api.publish(1);
   const std::string events = "/v1/rooms/" + room["room_id"].get<std::string>() + "/events";
   const std::string token = room["host_token"];
+  CHECK(api.send("GET", events, ip(1), {}, token).poll == 1);
   api.now += 44'000;
-  CHECK(api.send("GET", events, ip(1), {}, token, true).status == 200);
+  CHECK(api.send("GET", events, ip(1), {}, token, 1).status == 200);
   api.now += 1'000;
-  CHECK(api.send("GET", events, ip(1), {}, token, true).status == 404);
+  CHECK(api.send("GET", events, ip(1), {}, token, 1).status == 404);
 }
 
 TEST_CASE("service: a body where none belongs is refused") {

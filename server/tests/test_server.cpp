@@ -34,12 +34,18 @@ class VirtualClock : public mpt::server::Clock {
     return now_;
   }
 
-  void sleepMs(std::int64_t ms) override {
+  void sleep(mpt::server::Nap& nap, std::int64_t ms) override {
     std::unique_lock lock(mutex_);
     const auto mine = sleepers_.emplace(now_ + ms, false);
     changed_.notify_all();
-    changed_.wait(lock, [&] { return now_ >= mine->first; });
+    changed_.wait(lock, [&] { return now_ >= mine->first || nap.ended; });
     sleepers_.erase(mine);
+    changed_.notify_all();
+  }
+
+  void end(mpt::server::Nap& nap) override {
+    const std::lock_guard lock(mutex_);
+    nap.ended = true;
     changed_.notify_all();
   }
 

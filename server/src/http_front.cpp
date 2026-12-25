@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <map>
 #include <mutex>
 #include <thread>
 #include <utility>
@@ -57,21 +58,116 @@ Target split(std::string_view target) {
   return {target.substr(0, mark), target.substr(mark + 1)};
 }
 
+// httplib with two limits it lacks. A request has to arrive within a deadline; httplib only limits
+// the pause between two bytes. And one client holds a bounded number of connections, each a thread.
+class LimitedServer : public httplib::Server {
+ public:
+  explicit LimitedServer(const HttpFront::Options& o) : options_(o) {}
+
+ private:
+  // httplib::Server's own, plus the limits. It builds on httplib's internals, which vcpkg's
+  // baseline pins.
+  bool process_and_close_socket(socket_t sock) override {
+    std::string remote, local;
+    int remote_port = 0, local_port = 0;
+    httplib::detail::get_remote_ip_and_port(sock, remote, remote_port);
+    httplib::detail::get_local_ip_and_port(sock, local, local_port);
+    bool ok = false;
+    if (const auto held = Held(*this, remote); held.allowed) {
+      ok = httplib::detail::process_server_socket_core(
+          svr_sock_, sock, keep_alive_max_count_, keep_alive_timeout_sec_, [&](bool last, bool& closed) {
+            httplib::detail::SocketStream stream(sock, read_timeout_sec_, read_timeout_usec_, write_timeout_sec_,
+                                                 write_timeout_usec_, static_cast<time_t>(options_.read_deadline_ms),
+                                                 std::chrono::steady_clock::now());
+            return process_request(stream, remote, remote_port, local, local_port, last, closed, nullptr);
+          });
+    }
+    httplib::detail::shutdown_socket(sock);
+    httplib::detail::close_socket(sock);
+    return ok;
+  }
+
+  // A connection's place in the count of its client.
+  struct Held {
+    LimitedServer& server;
+    std::optional<net::NetAddress> client;  // nothing: not counted
+    bool allowed = true;
+    Held(LimitedServer& s, const std::string& remote) : server(s) {
+      client = parseSource(remote);
+      if (!client || (isLoopback(*client) && !server.options_.source_header.empty())) {
+        client.reset();
+        return;
+      }
+      client = client->source();
+      const std::lock_guard lock(server.mutex_);
+      std::size_t& n = server.connections_[client->bytes()];
+      allowed = n < server.options_.max_connections;
+      ++n;
+    }
+    ~Held() {
+      if (!client) return;
+      const std::lock_guard lock(server.mutex_);
+      const auto it = server.connections_.find(client->bytes());
+      if (--it->second == 0) server.connections_.erase(it);
+    }
+    Held(const Held&) = delete;
+    Held& operator=(const Held&) = delete;
+  };
+
+  const HttpFront::Options& options_;
+  std::mutex mutex_;
+  std::map<decltype(net::NetAddress{}.bytes()), std::size_t> connections_;  // by source
+};
+
 }  // namespace
+
+std::int64_t SteadyClock::nowMs() {
+  return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())
+      .count();
+}
+
+void SteadyClock::sleep(Nap& nap, std::int64_t ms) {
+  std::unique_lock lock(nap.mutex);
+  nap.changed.wait_for(lock, std::chrono::milliseconds(ms), [&] { return nap.ended; });
+}
+
+void SteadyClock::end(Nap& nap) {
+  const std::lock_guard lock(nap.mutex);
+  nap.ended = true;
+  nap.changed.notify_all();
+}
 
 struct HttpFront::Impl {
   std::atomic<bool> entered{false}, left{false}, stopped{false};  // run() and stop()
   RoomService& service;
   Clock& clock;
   Options options;
-  std::mutex mutex;  // around service
-  httplib::Server server;
+  std::mutex mutex;  // around service and naps
+  std::map<std::string, std::shared_ptr<Nap>, std::less<>> naps;  // the waiting long poll of each room, by path
+  LimitedServer server{options};
 
   Impl(RoomService& s, Clock& c, Options o) : service(s), clock(c), options(std::move(o)) {}
 
-  ApiResponse ask(const ApiRequest& r) {
+  // `nap`: set to this request's when it is a long poll that has to wait.
+  ApiResponse ask(const ApiRequest& r, std::shared_ptr<Nap>& nap) {
     const std::lock_guard lock(mutex);
-    return service.handle(r, clock.nowMs());
+    ApiResponse out = service.handle(r, clock.nowMs());
+    if (r.poll != 0 || out.poll == 0) return out;
+    // A new poll of a room ends the older one now, so that a room never holds two threads.
+    if (const auto older = naps.find(r.path); older != naps.end()) {
+      clock.end(*older->second);
+      naps.erase(older);
+    }
+    if (out.wait != ApiResponse::Wait::none) {
+      nap = std::make_shared<Nap>();
+      naps.emplace(r.path, nap);
+    }
+    return out;
+  }
+
+  void forget(std::string_view path, const std::shared_ptr<Nap>& nap) {
+    const std::lock_guard lock(mutex);
+    if (const auto it = naps.find(path); it != naps.end() && it->second == nap) naps.erase(it);
   }
 
   ApiResponse answer(const httplib::Request& req) {
@@ -82,6 +178,8 @@ struct HttpFront::Impl {
     if (auto early = precheck(req.method, target.path, target.query, req.body.size())) return *std::move(early);
     auto source = parseSource(req.remote_addr);
     if (source && isLoopback(*source) && !options.source_header.empty() && req.has_header(options.source_header)) {
+      // Twice: the proxy appended a line of its own to one the client sent, and which is which is unknown.
+      if (req.get_header_value_count(options.source_header) != 1) return errorResponse(400, "no_source_address");
       source = parseSource(lastEntry(req.get_header_value(options.source_header)));
     }
     if (!source) return errorResponse(400, "no_source_address");
@@ -96,17 +194,20 @@ struct HttpFront::Impl {
     r.authorization = authorization;
     r.body = req.body;
     r.source = *source;
-    ApiResponse out = ask(r);
+    std::shared_ptr<Nap> nap;
+    ApiResponse out = ask(r, nap);
+    if (!nap) return out;
     // The long poll, as the Worker runs it (server/worker/src/index.ts).
     constexpr std::int64_t kHoldMs = kHeartbeatS * 1000;
-    r.recheck = true;
+    r.poll = out.poll;
     for (std::int64_t waited = 0; out.wait != ApiResponse::Wait::none && waited < kHoldMs;) {
       const bool lobby = out.wait == ApiResponse::Wait::lobby;
       const std::int64_t pause = lobby ? kLookEveryMs : kHoldMs - waited;
-      clock.sleepMs(pause);
+      clock.sleep(*nap, pause);
       waited += pause;
-      if (lobby && waited < kHoldMs) out = ask(r);
+      if (lobby && waited < kHoldMs) out = ask(r, nap);
     }
+    forget(target.path, nap);
     return out;
   }
 };

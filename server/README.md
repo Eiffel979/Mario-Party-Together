@@ -25,7 +25,14 @@ caller. `mpt_room_http` puts cpp-httplib in front of it. `mpt_room_server` is th
   proxy with TLS in front of it on the same machine.
 - `--source-header` names the header in which that proxy passes the client's address. The proxy
   **must overwrite** that header, not append to it: with a value the client can choose, the rate
-  limits and the check of the published addresses mean nothing. Without a proxy, leave it out.
+  limits and the check of the published addresses mean nothing. A request that carries the header on
+  more than one line is refused with 400, since one of the lines may be the client's. Without a
+  proxy, leave it out.
+- **What the proxy has to enforce.** The server closes a connection whose request has not arrived
+  completely after 10 s, and holds at most one waiting events request per room. It also allows at most 32
+  connections per client (IPv6: per /64), but behind a proxy it sees only the proxy's own, which do not count.
+  So limit in the proxy: connections per client, the total time for reading a request, and the request
+  body (4 KiB is the most the API takes). Give it a response timeout above 30 s, or it cuts the long poll.
 - Rooms are kept in memory only. After a restart, hosts get 404 and publish again.
 - It writes no request log. Turn off the proxy's access log too (section 7: addresses are not kept).
 
@@ -61,6 +68,10 @@ Both give the same answers to every request the tests make, except here:
   survive. Rate-limit counters, reporters and attest tokens are lost, so in quiet times the limits
   and the three-reports rule are weaker on the Worker. The C++ server loses everything, but only
   when it restarts.
+- **A second events request for a room** ends the older one with an empty answer. The C++ server does so at
+  once, because a waiting request holds a thread. In the Worker the older one ends at its next look: within
+  5 s in the lobby, and at the end of its 25 s during a session. One Worker request cannot wake another,
+  and a waiting one costs nothing.
 - **Clock.** The Worker uses wall-clock time, the C++ server a monotonic clock.
 - **Below the API.** Requests that are not valid HTTP, use unknown methods, or are far over the size
   limits are refused by cpp-httplib or by Cloudflare in their own words. Cloudflare may also change a

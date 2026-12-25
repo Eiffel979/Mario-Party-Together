@@ -113,13 +113,16 @@ export async function answer(request: Request, env: Env, sleep: (ms: number) => 
   };
   const rooms = env.ROOMS.get(env.ROOMS.idFromName("rooms"));
   let res = await rooms.handle(req);
-  // The long poll waits here, never in the Durable Object (R15-23).
+  // The long poll waits here, never in the Durable Object (R15-23). A newer poll of the room ends it
+  // at its next look, or at its end during a session: a request cannot wake another one here, and a
+  // waiting Worker request costs nothing.
+  const poll = res.poll;
   let waited = 0;
   while (res.wait !== undefined && waited < HOLD_MS) {
     const pause = res.wait === "lobby" ? LOOK_EVERY_MS : HOLD_MS - waited;
     await sleep(pause);
     waited += pause;
-    if (res.wait === "lobby" && waited < HOLD_MS) res = await rooms.handle({ ...req, recheck: true });
+    if (res.wait === "lobby" && waited < HOLD_MS) res = await rooms.handle({ ...req, poll });
   }
   return res;
 }
