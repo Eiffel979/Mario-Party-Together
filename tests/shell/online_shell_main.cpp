@@ -210,6 +210,7 @@ class OnlineLauncher final : public mpt::shell::IOverlay {
         if (now < next_wait_) return;
         if (rounds_ == 7) {
           std::printf("online shell: the shell waited %llu times\n", static_cast<unsigned long long>(waits()));
+          wanted_waits_ = 0;  // the other PC goes on, so that it hears the goodbye
           s.goodbye_at = now;
           host_.commands->requestStop();
           step_ = 3;
