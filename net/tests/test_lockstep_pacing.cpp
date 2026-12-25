@@ -171,6 +171,31 @@ struct Lan {
     return worst;
   }
 
+  // Frames PC i stepped in [from, to), as a share of what real time asks for.
+  // Every tick owes one frame, so while few ticks are empty this is high too: it states the goal, and
+  // checkTicks() is what notices a wait charged twice.
+  double speed(std::size_t i, double from, double to) const {
+    std::size_t frames = 0;
+    for (const Pc::Tick& t : pcs[i]->ticks) frames += t.at_s >= from && t.at_s < to ? t.steps : 0;
+    return static_cast<double>(frames) * kPeriodUs / ((to - from) * kSecond);
+  }
+
+  // What each driver may do with a tick. A tick steps nothing only because the next frame was missing:
+  // charging a wait twice would add empty ticks that are no waits. Two frames in one tick happen only
+  // on a peer, at most once per kHeadroomTicks; the host never owes more than one frame.
+  void checkTicks() const {
+    for (std::size_t i = 0; i < pcs.size(); ++i) {
+      CAPTURE(i);
+      const DriverStats& stats = i == 0 ? host->stats() : drivers[i - 1]->stats();
+      const auto& all = pcs[i]->ticks;
+      // A peer counts from the tick that has frame 0, which it steps at once.
+      const auto first = i == 0 ? all.begin() : std::find_if(all.begin(), all.end(), [](const auto& t) { return t.steps != 0; });
+      const auto empty = std::count_if(first, all.end(), [](const auto& t) { return t.steps == 0; });
+      CHECK(static_cast<std::uint64_t>(empty) == stats.wait_ticks);
+      CHECK(stats.catchup_ticks <= (i == 0 ? 0 : stats.ticks / PeerDriver::kHeadroomTicks));
+    }
+  }
+
   // Timing decided only when a frame ran, never what went into it: every frame has the pads that the
   // agreed delay gives it, and every PC stepped the same frames to the same hashes.
   void checkSameGame() const {
@@ -261,6 +286,8 @@ TEST_CASE("net_sim_fake pacing (#195): play is even again a few seconds after th
       for (std::size_t i = 0; i < room.pcs.size(); ++i) std::printf("  %6.2f %%", 100 * room.waits(i, s.settled_s, s.end_s));
       std::printf("\n");
       CHECK(room.worstWaits(s.settled_s, s.end_s) < 0.01);
+      for (std::size_t i = 0; i < room.pcs.size(); ++i) CHECK(room.speed(i, s.settled_s, s.end_s) >= 0.99);
+      room.checkTicks();
       room.checkSameGame();
     }
   }

@@ -922,8 +922,12 @@ TEST_CASE("net_sim_fake bad then lan (#156 A7): the jitter buffer shrinks once t
   // What each peer holds after a tick is its buffer: the calm link needs none of it.
   std::size_t built = 0;
   for (const auto& d : party.peer_drivers) built = std::max(built, d->core().heldFrames());
+  // The drivers before #195 stop here, before any shrinking: their lag was capped at 8 frames, so on
+  // the bad link they chased the stream and held nothing.
   REQUIRE(built > 1);
-  // One frame per kHeadroomTicks.
+  std::vector<DriverStats> before;
+  for (const auto& d : party.peer_drivers) before.push_back(d->stats());
+  // One frame per kHeadroomTicks: at least that fast (the limit), and no faster (below).
   const int limit = static_cast<int>((built + 1) * PeerDriver::kHeadroomTicks);
   CHECK(runUntil(party, limit, [&] {
     for (const auto& d : party.peer_drivers) {
@@ -934,6 +938,12 @@ TEST_CASE("net_sim_fake bad then lan (#156 A7): the jitter buffer shrinks once t
   for (const auto& d : party.peer_drivers) {
     CAPTURE(d->core().heldFrames());
     CHECK(d->state() == SessionState::running);
+  }
+  for (std::size_t i = 0; i < before.size(); ++i) {
+    CAPTURE(i);
+    const DriverStats& now = party.peer_drivers[i]->stats();
+    // Every frame given back is one tick with two frames. One more: the count may have begun earlier.
+    CHECK(now.catchup_ticks - before[i].catchup_ticks <= (now.ticks - before[i].ticks) / PeerDriver::kHeadroomTicks + 1);
   }
   party.ticks(1200);  // and it does not climb straight back
   for (const auto& d : party.peer_drivers) CHECK(d->core().heldFrames() <= 2);
