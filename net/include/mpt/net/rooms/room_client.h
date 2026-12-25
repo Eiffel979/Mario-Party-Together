@@ -71,9 +71,9 @@ struct RoomError {
     unreachable,  // no answer: no network, no service, or it took too long
     bad_answer,   // an answer that is not the API's
     refused,      // `code` says why (P2-36 amendment, item 3)
-    // A manual candidate is not an address the service saw this player at (item 5). A typing error,
-    // another connection than the one in use, or an IPv6 address other than the one Windows sends
-    // from. Nothing was published, changed or joined.
+    // A manual candidate is not an address the service saw this player at, for IPv6 not even in the
+    // same /64 (item 5): a typing error, or another connection than the one in use, for example
+    // behind a VPN. Nothing was published, changed or joined.
     address_not_yours,
   };
   Kind kind = Kind::unreachable;

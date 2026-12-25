@@ -94,7 +94,7 @@ The service itself is in `server/`.
   client looks the service's name up itself and connects to an address of the family it needs. That uses
   a WinHTTP option of Windows 10 21H1; on older versions one family's candidate may be dropped, or refused
   if it is a manual one.
-- A manual candidate must be on the player's own public address. If not, the service refuses the request
+- A manual candidate must be on the player's own public address (for IPv6: in the same /64). If not, the service refuses the request
   and the client says so with `RoomError::Kind::address_not_yours`, or `EvAddressRefused` for a room that is
   already open. That room keeps its old candidates, and other changes still go through.
 - Answers are capped at 4 KiB (64 KiB and 50 rooms for the list) and range-checked.

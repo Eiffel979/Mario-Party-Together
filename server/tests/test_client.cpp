@@ -190,8 +190,8 @@ TEST_CASE("client: both address families are vouched for through one name") {
     return result<JoinGrant>(browser).candidates;
   };
   CHECK(offered() == mine);
-  // A change is attested again, over connections that are open by now: each keeps to its family.
-  const std::vector moved{manual("127.0.0.1", 4002), manual("::1", 4003)};
+  // ::2 is in the /64 of ::1, the address the service sees. A change is attested again, over connections that are open by now: each keeps to its family.
+  const std::vector moved{manual("127.0.0.1", 4002), manual("::2", 4003)};
   host.setReachability({NatMapping::unknown, moved});
   wait([&]() -> std::optional<bool> {
     for (int i = 0; i < 100; ++i) {  // time for the change: joins are limited to 20 a minute
