@@ -28,6 +28,7 @@
 #include "mpt/core/session.h"
 #include "mpt/core/title_registry.h"
 #include "mpt/input/sdl_input.h"
+#include "online_game.h"
 #include "overlay.h"
 #include "pacer.h"
 #include "presenter.h"
@@ -68,6 +69,8 @@ constexpr std::string_view kUsage =
 constexpr std::uint64_t kMaxLagNs = 250'000'000;
 // Idle wait when no frame is due (no session, paused, UI focus).
 constexpr std::uint64_t kIdleFrameNs = 1'000'000'000ull / 60;
+// Closing the application gives an online game this long to say goodbye to the other players.
+constexpr std::uint64_t kQuitDrainNs = 2'000'000'000;
 // --stats keeps one uint32_t per stepped frame; this covers a 20-turn party (about 1 MB)
 // without reallocating, and the vector still grows past it.
 constexpr std::size_t kStatsReserveFrames = std::size_t{1} << 18;
@@ -334,6 +337,11 @@ class Shell final : public IShellCommands {
       s.replay_path = replay_path_;
       return s;
     };
+    host.start_online = [this](std::unique_ptr<OnlineStart> start) {
+      drop_pending_online();
+      pending_online_ = std::move(start);
+    };
+    host.online_game = [this] { return online_.get(); };
     return host;
   }
 
@@ -386,11 +394,17 @@ class Shell final : public IShellCommands {
         } else if (tick == FrameLoop::Tick::input_ended) {
           running_ = false;  // a replay has played to its end
         }
+      } else if (online_) {
+        stepped = tick_online();
+        if (stepped) step_rate = session_->runtime().frameRate();
       }
+      tick_closing();
       // Underrun counting (P1-24 b): an iteration that does not step puts nothing, so a
       // drain is expected; so is one that ends the session (input_ended, failed, or a
-      // replay mismatch that cleared running_).
-      if (!stepped || !running_) audio_.disarm();
+      // replay mismatch that cleared running_). An online game that waits for a frame is
+      // still playing: if the queue runs dry then, that is a real underrun.
+      const bool waiting = online_ && online_->playing();
+      if ((!stepped && !waiting) || !running_) audio_.disarm();
       if (stepped) note_step_time(SDL_GetTicksNS() - t0);
 
       if (overlay_) overlay_->update(SDL_GetTicksNS());
@@ -402,6 +416,7 @@ class Shell final : public IShellCommands {
     }
     audio_.disarm();  // before end_session()'s verify and print work
     end_session();
+    drain_closing();
     if (replay_failed_) exit_code_ = 1;
     std::printf("Shell exited after %llu frame(s)\n", static_cast<unsigned long long>(presented));
     if (options_.stats) print_stats();
@@ -522,6 +537,86 @@ class Shell final : public IShellCommands {
   }
 
   bool start_session(const SessionConfig& config, FrameLoopHooks hooks, ReplayRecorder* recorder) {
+    if (!open_session(config)) return false;
+    hooks.minigame_changed = [this](const std::optional<MinigameId>& id) { follow_minigame(id); };
+    loop_ = std::make_unique<FrameLoop>(*session_, std::move(hooks), recorder);
+    begin_play(config);
+    return true;
+  }
+
+  // An online game (#183). Its save media is the host's, so nothing is loaded from or written to
+  // this PC's slot. It is not recorded yet: P2-38 adds the host's replay.
+  bool start_online(OnlineStart start) {
+    last_error_.clear();
+    reset_recording();
+    if (options_.test_unlock_all) {
+      last_error_ = "--test-unlock-all changes the game, so it cannot be played online";  // titles.h
+      OnlineGame::abandon(start.parts, SDL_GetTicksNS() / 1000);
+      return false;
+    }
+    start.config.runtime.internal_scale = options_.internal_scale;
+    start.config.runtime.widescreen = options_.widescreen;
+    if (!open_session(start.config)) {
+      OnlineGame::abandon(start.parts, SDL_GetTicksNS() / 1000);
+      return false;
+    }
+    online_minigame_.reset();
+    online_ = OnlineGame::create(
+        std::move(start.parts), *session_, [this](std::uint64_t t) { return input_.sample(t).pads; },
+        [this](Session& session) {
+          if (!options_.headless) audio_.push(session.runtime().audio(), true);
+          const std::optional<MinigameId>& current = session.director().party().current_minigame;
+          if (current != online_minigame_) follow_minigame(online_minigame_ = current);
+        });
+    if (!online_) {
+      OnlineGame::abandon(start.parts, SDL_GetTicksNS() / 1000);
+      last_error_ = "the online game could not start";
+      end_session();
+      return false;
+    }
+    begin_play(start.config);
+    return true;
+  }
+
+  // One network tick, whatever the UI does (online_game.h). True if it stepped a frame.
+  bool tick_online() {
+    const bool ui_focus = overlay_ && overlay_->hasFocus();
+    // Masks what is held when a menu closes, as offline. The pacer runs on: the game never stopped.
+    (void)input_gate_.update(!ui_focus && !online_->ended(), input_);
+    const bool had_ended = online_->ended();
+    const std::size_t steps = online_->tick(SDL_GetTicksNS() / 1000, ui_focus);
+    if (steps != 0) presenter_.upload(session_->runtime().video());
+    if (!had_ended && online_->ended() && !online_->step_error().empty()) {
+      std::fprintf(stderr, "session: %s\n", online_->step_error().c_str());
+    }
+    return steps != 0;
+  }
+
+  // Online games whose session has stopped, until their connections are closed.
+  void tick_closing() {
+    for (const auto& game : closing_) game->tick(SDL_GetTicksNS() / 1000, false);
+    std::erase_if(closing_, [](const std::unique_ptr<OnlineGame>& game) { return game->closed(); });
+  }
+
+  // An online start that never happens still has other PCs waiting for it.
+  void drop_pending_online() {
+    if (pending_online_) OnlineGame::abandon(pending_online_->parts, SDL_GetTicksNS() / 1000);
+    pending_online_.reset();
+  }
+
+  void drain_closing() {
+    drop_pending_online();
+    const std::uint64_t until = SDL_GetTicksNS() + kQuitDrainNs;
+    while (!closing_.empty() && SDL_GetTicksNS() < until) {
+      tick_closing();
+      SDL_DelayNS(kIdleFrameNs);
+    }
+    for (const auto& game : closing_) game->close_now(SDL_GetTicksNS() / 1000);
+    closing_.clear();
+  }
+
+  // The first half of every session start: the Session and the title's input profile.
+  bool open_session(const SessionConfig& config) {
     std::optional<std::unique_ptr<Session>> started =
         take_or_print(Session::start(registry_, config), "session", &last_error_);
     if (!started) return false;
@@ -532,15 +627,21 @@ class Shell final : public IShellCommands {
     // not affect determinism.
     const input::TitleProfileLoad profile = input_.load_title_profile(config.dump.title);
     std::printf("input: %s profile\n", profile.from_file() ? display_path(profile.source).c_str() : "built-in default");
-    hooks.minigame_changed = [this](const std::optional<MinigameId>& id) {
-      const std::string minigame = id ? id->str() : std::string();
-      input_.mapper().set_minigame(minigame);
-      const input::Profile* active = input_.mapper().profile(0);
-      if (!minigame.empty() && active && active->minigames.contains(minigame)) {
-        std::printf("input: %s override\n", minigame.c_str());
-      }
-    };
-    loop_ = std::make_unique<FrameLoop>(*session_, std::move(hooks), recorder);
+    return true;
+  }
+
+  void follow_minigame(const std::optional<MinigameId>& id) {
+    const std::string minigame = id ? id->str() : std::string();
+    input_.mapper().set_minigame(minigame);
+    const input::Profile* active = input_.mapper().profile(0);
+    if (!minigame.empty() && active && active->minigames.contains(minigame)) {
+      std::printf("input: %s override\n", minigame.c_str());
+    }
+  }
+
+  // The second half: input and pacing start now.
+  void begin_play(const SessionConfig& config) {
+    audio_.resume();  // the last session's end paused the device
     // A pad plugged in mid-party must not add a player (input/ ports.h).
     input_.ports().set_auto_assign(false);
     // Whatever is held as the session starts (the launcher's confirm press) is not a press
@@ -551,7 +652,6 @@ class Shell final : public IShellCommands {
     pacer_.reset(SDL_GetTicksNS());
     std::printf("session: %s, seed %llu\n", std::string(to_string(config.dump.title)).c_str(),
                 static_cast<unsigned long long>(config.runtime.seed));
-    return true;
   }
 
   void end_session() {
@@ -571,6 +671,11 @@ class Shell final : public IShellCommands {
       }
     }
     loop_.reset();
+    if (online_) {
+      online_->detach();  // leaves or ends the game if it still runs
+      closing_.push_back(std::move(online_));
+      tick_closing();  // the goodbye goes out now: the next session's boot can block for long
+    }
     session_.reset();  // the adapter dies before the runtime (Session's destructor)
     input_.ports().set_auto_assign(true);
     input_.mapper().set_minigame("");
@@ -649,6 +754,14 @@ class Shell final : public IShellCommands {
         if (!overlay_) exit_code_ = 1;
       }
     }
+    if (pending_online_) {
+      const std::unique_ptr<OnlineStart> start = std::move(pending_online_);
+      end_session();
+      if (!start_online(std::move(*start))) {
+        ++start_failures_;
+        if (last_error_.empty()) last_error_ = "the online game could not start";
+      }
+    }
     if (pending_pause_) {
       pending_pause_ = false;
       set_paused(true);
@@ -689,7 +802,8 @@ class Shell final : public IShellCommands {
   void pace(bool stepped) {
     if (options_.headless) return;
     const std::uint64_t now = SDL_GetTicksNS();
-    if (!stepped) {
+    // An online game ticks once per frame period, also when it waits for a frame.
+    if (!stepped && !online_) {
       SDL_DelayNS(kIdleFrameNs);
       return;
     }
@@ -741,7 +855,10 @@ class Shell final : public IShellCommands {
   std::string last_error_;            // why the last start failed, for the launcher
 
   std::unique_ptr<Session> session_;
-  std::unique_ptr<FrameLoop> loop_;
+  std::unique_ptr<FrameLoop> loop_;       // offline sessions and replays
+  std::unique_ptr<OnlineGame> online_;    // instead of loop_ in an online session
+  std::vector<std::unique_ptr<OnlineGame>> closing_;
+  std::optional<MinigameId> online_minigame_;
   std::optional<ReplayRecorder> recorder_;
   // Live-session recording (ADR 0006 amendment for M4-06). replay_path_ is where the
   // current session records, or where the last one was written; empty for playback.
@@ -758,6 +875,7 @@ class Shell final : public IShellCommands {
   bool replay_failed_ = false;
 
   std::optional<StartRequest> pending_start_;
+  std::unique_ptr<OnlineStart> pending_online_;
   bool pending_pause_ = false;
   bool pending_resume_ = false;
   bool pending_stop_ = false;

@@ -6,7 +6,7 @@ AudioOut::~AudioOut() {
   if (stream_) SDL_DestroyAudioStream(stream_);  // also closes the device it opened
 }
 
-void AudioOut::push(const AudioChunk& chunk) {
+void AudioOut::push(const AudioChunk& chunk, bool refill_when_dry) {
   if (failed_ || chunk.sample_rate == 0 || chunk.channels == 0 || chunk.samples.empty()) return;
 
   const SDL_AudioSpec spec{SDL_AUDIO_S16, chunk.channels, static_cast<int>(chunk.sample_rate)};
@@ -29,8 +29,10 @@ void AudioOut::push(const AudioChunk& chunk) {
   // run the device dry (see audio_queue.h for the latency trade-off). Presentation latency
   // only; never game state.
   const int queued = SDL_GetAudioStreamQueued(stream_);
-  const audio_queue::Plan plan = audio_queue::plan_push(queued > 0 ? static_cast<std::uint64_t>(queued) : 0, rate_,
-                                                        channels_, armed_.load(std::memory_order_relaxed));
+  const std::uint64_t queued_bytes = queued > 0 ? static_cast<std::uint64_t>(queued) : 0;
+  const audio_queue::Plan plan = audio_queue::plan_push(
+      queued_bytes, rate_, channels_,
+      audio_queue::keeps_depth(queued_bytes, armed_.load(std::memory_order_relaxed), refill_when_dry));
   if (plan.drop) {
     ++drops_;  // a skip, not silence
     return;

@@ -58,4 +58,12 @@ constexpr Plan plan_push(std::uint64_t queued_bytes, std::uint32_t rate, std::ui
   return plan;
 }
 
+// Whether the next chunk may simply follow what is queued (plan_push's `armed`). An online game waits
+// for frames without disarming, so that a drain counts as the underrun it is. `refill_when_dry` then
+// brings the pre-buffer back once the queue has run empty: play resumes at one chunk a frame, and
+// without it every late frame after the wait would be another gap.
+constexpr bool keeps_depth(std::uint64_t queued_bytes, bool armed, bool refill_when_dry) {
+  return armed && !(refill_when_dry && queued_bytes == 0);
+}
+
 }  // namespace mpt::shell::audio_queue

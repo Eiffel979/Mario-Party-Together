@@ -24,6 +24,9 @@
 
 namespace mpt::shell {
 
+class OnlineGame;    // online_game.h
+struct OnlineStart;  // online_game.h
+
 // The session as the UI may see it. Read once per update, on the main thread.
 struct SessionStatus {
   bool running = false;          // a session exists (live or replay)
@@ -56,6 +59,14 @@ struct UiHost {
   std::filesystem::path cache_dir;    // BuildCache root
   std::filesystem::path known_dumps;  // known_dumps.json next to the executable
   std::function<SessionStatus()> status;
+  // Starts an online game after the lobby's Go. The lobby must have used SDL_GetTicksNS() / 1000 as
+  // its time (online_game.h, OnlineParts). Queued like IShellCommands::requestStart, and a
+  // failure is reported the same way (SessionStatus::start_failures, last_error).
+  std::function<void(std::unique_ptr<OnlineStart>)> start_online;
+  // The online game of the current session, or null. Valid until the next shell loop iteration.
+  // It is null once the session has stopped, although the shell still ticks the game until its
+  // connections are closed.
+  std::function<OnlineGame*()> online_game;
 };
 
 // Creates the launcher. The shell calls it once, after the window exists, and only for
