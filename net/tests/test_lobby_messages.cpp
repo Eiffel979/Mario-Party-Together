@@ -144,6 +144,17 @@ TEST_CASE("lobby messages round-trip and reject anything else") {
   CHECK_FALSE(decodeGo(encodeGo(Go{0, 0})));
   CHECK(decodeStartCancelled(encodeStartCancelled(65535)) == StartId{65535});
   CHECK_FALSE(decodeStartCancelled(encodeStartCancelled(0)));
+  const auto failed = encodeStartFailed(StartFailed{513, StartFailReason::boot_failed});
+  CHECK(failed == std::vector<std::byte>{std::byte{1}, std::byte{2}, std::byte{1}});  // little-endian id, reason
+  REQUIRE(decodeStartFailed(failed));
+  CHECK(decodeStartFailed(failed)->start_id == 513);
+  CHECK_FALSE(decodeStartFailed(encodeStartFailed(StartFailed{0, StartFailReason::boot_failed})));
+  CHECK_FALSE(decodeStartFailed(encodeStartFailed(StartFailed{1, StartFailReason{0}})));
+  CHECK_FALSE(decodeStartFailed(encodeStartFailed(StartFailed{1, StartFailReason{2}})));
+  auto failed_long = failed;
+  failed_long.push_back(std::byte{0});
+  CHECK_FALSE(decodeStartFailed(failed_long));
+  for (std::size_t n = 0; n < failed.size(); ++n) CHECK_FALSE(decodeStartFailed(std::span(failed).first(n)));
   CHECK(decodeReady(encodeReady(Ready{2, {}, {}}))->start_id == 2);
   CHECK_FALSE(decodeReady(encodeReady(Ready{0, {}, {}})));
   CHECK_FALSE(decodeSetReady(std::vector<std::byte>(33, std::byte{2})));

@@ -531,6 +531,23 @@ std::optional<StartId> decodeStartCancelled(std::span<const std::byte> body) {
   return id;
 }
 
+std::vector<std::byte> encodeStartFailed(const StartFailed& f) {
+  std::vector<std::byte> out;
+  ByteWriter w(out, 3);
+  w.u16(f.start_id);
+  w.u8(static_cast<std::uint8_t>(f.reason));
+  return out;
+}
+
+std::optional<StartFailed> decodeStartFailed(std::span<const std::byte> body) {
+  if (body.size() != 3) return std::nullopt;
+  ByteReader r(body);
+  const StartId id = r.u16();
+  const std::uint8_t reason = r.u8();
+  if (id == 0 || reason != static_cast<std::uint8_t>(StartFailReason::boot_failed)) return std::nullopt;
+  return StartFailed{id, StartFailReason::boot_failed};
+}
+
 // ---- the host's checks ----
 
 std::string toHex(std::span<const std::uint8_t> bytes) {

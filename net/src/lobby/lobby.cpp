@@ -29,6 +29,20 @@ std::optional<mpt::TitledRuleset> decodeOffer(std::span<const std::byte> bytes, 
   return std::move(*r);
 }
 
+std::array<std::uint8_t, kMaxPlayers> localPads(std::span<const SeatEntry> seats) {
+  std::array<std::uint8_t, kMaxPlayers> pads{};
+  for (std::size_t i = 0; i < pads.size() && i < seats.size(); ++i) pads[i] = seats[i].local_pad;
+  return pads;
+}
+
+// Takes a STUN datagram out of the events a lobby handles. True if it was one.
+bool keepStun(EndpointEvent& e, std::vector<EvStun>& kept) {
+  auto* s = std::get_if<EvStun>(&e);
+  if (s == nullptr) return false;
+  if (kept.size() < kMaxStunEvents) kept.push_back(std::move(*s));
+  return true;
+}
+
 void wipeString(std::string& s) {
   if (!s.empty()) crypto::wipe(s.data(), s.size());
   s.clear();
@@ -73,10 +87,21 @@ std::vector<PeerId> HostLobby::peers() const {
 std::vector<PeerId> HostLobby::notLoaded() const {
   std::vector<PeerId> out;
   if (phase_ != LobbyPhase::starting) return out;
+  if (!host_booted_) out.push_back(lockstep::kHostPeer);
   for (const auto& [id, m] : members_) {
     if (!m.loaded) out.push_back(id);
   }
   return out;
+}
+
+std::optional<StartId> HostLobby::attempt() const {
+  if (phase_ != LobbyPhase::starting) return std::nullopt;
+  return start_->start_id;
+}
+
+std::optional<PendingStart> HostLobby::pendingStart() const {
+  if (phase_ != LobbyPhase::starting || host_booted_) return std::nullopt;
+  return PendingStart{start_->start_id, start_->seed, offer_, media_};
 }
 
 bool HostLobby::isReady(PeerId peer) const {
@@ -225,6 +250,7 @@ void HostLobby::abortStart() {
   const StartId id = start_->start_id;
   phase_ = LobbyPhase::lobby;
   start_.reset();
+  host_booted_ = false;
   std::vector<ConnectionId> conns;
   for (auto& [peer, m] : members_) {
     m.loaded.reset();
@@ -266,6 +292,7 @@ void HostLobby::pumpMedia() {
       }
       t.sent += n;
     }
+    if (t.done()) m.boot_since_us = now_us_;  // it can boot once this has arrived
   }
   for (ConnectionId c : failed) fault(c, CloseReason::timeout);
 }
@@ -275,6 +302,27 @@ bool HostLobby::cancelStart() {
   abortStart();
   if (!members_.empty()) broadcastState();
   return true;
+}
+
+bool HostLobby::booted(StartId id) {
+  if (phase_ != LobbyPhase::starting || start_->start_id != id || host_booted_) return false;
+  host_booted_ = true;
+  tryGo();
+  return true;
+}
+
+// A PC over the limit cancels the attempt; nobody is removed (amendment for #183, item 5).
+void HostLobby::checkBootLimit() {
+  if (phase_ != LobbyPhase::starting) return;
+  StartProblem slow{start_->start_id, StartProblem::Kind::too_slow, {}};
+  if (!host_booted_ && now_us_ - host_boot_since_us_ >= kBootLimitUs) slow.peers.push_back(lockstep::kHostPeer);
+  for (const auto& [peer, m] : members_) {
+    if (m.loaded || (m.media_out && !m.media_out->done())) continue;
+    if (now_us_ - m.boot_since_us >= kBootLimitUs) slow.peers.push_back(peer);
+  }
+  if (slow.peers.empty()) return;
+  start_problem_ = std::move(slow);
+  (void)cancelStart();
 }
 
 void HostLobby::tick(std::uint64_t now_us) {
@@ -293,6 +341,7 @@ void HostLobby::tick(std::uint64_t now_us) {
   if (phase_ == LobbyPhase::lobby && !members_.empty() && now_us - last_refresh_us_ >= kLobbyRefreshUs) {
     broadcastState();
   }
+  checkBootLimit();
   flushLobby();
   pumpMedia();
   finishClosing(now_us);
@@ -301,6 +350,7 @@ void HostLobby::tick(std::uint64_t now_us) {
 
 void HostLobby::pump(std::uint64_t now_us) {
   for (auto& e : endpoint_.poll(now_us)) {
+    if (keepStun(e, stun_)) continue;
     if (phase_ == LobbyPhase::started) {
       if (leftover_.size() < kMaxLeftover) leftover_.push_back(std::move(e));
     } else if (phase_ != LobbyPhase::closed) {
@@ -365,7 +415,7 @@ void HostLobby::onHello(ConnectionId conn, std::span<const std::byte> body) {
   if (refusal) return refuseAndClose(conn, *refusal);
 
   const auto id = static_cast<PeerId>(next_peer_id_++);
-  members_[id] = Member{conn, false, std::nullopt, std::nullopt};
+  members_[id].conn = conn;
   by_conn_[conn] = id;
   tags_[conn] = hello->peer_tag;
   // Welcome gives one empty seat at once, so no lobby peer is seatless (amendment item 5).
@@ -402,12 +452,24 @@ void HostLobby::onMemberMessage(PeerId peer, const DeliveredMessage& m) {
     case MsgType::ready: {
       const auto r = decodeReady(m.body);
       if (!r || r->start_id > last_start_id_) return protocolFault();  // an id never issued
+      members_.at(peer).answered = std::max(members_.at(peer).answered, r->start_id);
       // For an earlier attempt (it crossed a cancel): ignored.
       if (phase_ != LobbyPhase::starting || r->start_id != start_->start_id) return;
       if (members_.at(peer).loaded) return protocolFault();  // a second Ready for this attempt
       // Ready before the last chunk of its media went out cannot hold that media.
       if (const auto& out = members_.at(peer).media_out; out && !out->done()) return protocolFault();
       return onReady(peer, *r);
+    }
+    case MsgType::start_failed: {
+      const auto f = decodeStartFailed(m.body);
+      if (!f || f->start_id > last_start_id_) return protocolFault();  // an id never issued
+      // One answer an attempt: a second StartFailed, or one after its Ready, is a fault.
+      if (f->start_id <= members_.at(peer).answered) return protocolFault();
+      members_.at(peer).answered = f->start_id;
+      if (phase_ != LobbyPhase::starting || f->start_id != start_->start_id) return;  // it crossed a cancel
+      start_problem_ = StartProblem{f->start_id, StartProblem::Kind::boot_failed, {peer}};
+      (void)cancelStart();
+      return;
     }
     case MsgType::host_refused: {
       const auto r = decodeHostRefused(m.body);
@@ -456,12 +518,18 @@ void HostLobby::onReady(PeerId peer, const Ready& r) {
     return dropMember(peer);
   }
   m.loaded = r;
+  tryGo();
+}
+
+void HostLobby::tryGo() {
+  if (!host_booted_) return;  // Go finds everyone booted, the host too
   if (!std::all_of(members_.begin(), members_.end(), [](const auto& kv) { return kv.second.loaded.has_value(); })) {
     return;
   }
-  // Every peer loaded and agrees: Go (§3.2.7).
+  // Every PC is booted and agrees: Go (§3.2.7).
   StartedSession s;
   s.seats = *toSeatTable(start_->seats);
+  s.local_pads = localPads(start_->seats);
   for (const auto& [id, member] : members_) s.peers[id] = member.conn;
   s.seed = start_->seed;
   s.input_delay = start_->input_delay;
@@ -573,9 +641,13 @@ bool HostLobby::start() {
   const auto body = encodeStartSession(s);
   start_ = s;
   phase_ = LobbyPhase::starting;
+  host_booted_ = false;
+  host_boot_since_us_ = now_us_;
+  start_problem_.reset();
   std::vector<ConnectionId> conns;
   for (auto& [id, m] : members_) {
     conns.push_back(m.conn);
+    m.boot_since_us = now_us_;
     if (media) {
       m.media_out = lockstep::withId(*media, next_transfer_id_++);
       if (next_transfer_id_ == 0) next_transfer_id_ = 1;  // 0 is not a transfer id
@@ -663,7 +735,7 @@ void PeerLobby::tick(std::uint64_t now_us) {
       endpoint_.close(host_, CloseReason::normal);
       close_at_.reset();
     }
-    (void)endpoint_.poll(now_us);
+    for (auto& e : endpoint_.poll(now_us)) (void)keepStun(e, stun_);
     return;
   }
   pump(now_us);
@@ -680,6 +752,7 @@ void PeerLobby::tick(std::uint64_t now_us) {
 
 void PeerLobby::pump(std::uint64_t now_us) {
   for (auto& e : endpoint_.poll(now_us)) {
+    if (keepStun(e, stun_)) continue;
     if (phase_ == LobbyPhase::started) {
       if (leftover_.size() < HostLobby::kMaxLeftover) leftover_.push_back(std::move(e));
     } else if (phase_ != LobbyPhase::closed) {
@@ -793,7 +866,6 @@ void PeerLobby::onMessage(const DeliveredMessage& m) {
       phase_ = LobbyPhase::starting;
       media_wanted_ = start_->save_media_mode == static_cast<std::uint8_t>(SaveMediaMode::host_image);
       if (media_wanted_ && compressor_ == nullptr) return refuseHost(StartField::save_media_mode);  // cannot take it
-      if (!media_wanted_) sendReady();
       return;
     }
     case MsgType::start_cancelled: {
@@ -807,6 +879,7 @@ void PeerLobby::onMessage(const DeliveredMessage& m) {
       wipeKey(rejoin_key_);
       media_wanted_ = false;
       ready_sent_ = false;
+      boot_failed_ = false;
       leftover_.clear();  // early lockstep messages of the cancelled attempt
       phase_ = LobbyPhase::lobby;
       return;
@@ -823,10 +896,10 @@ void PeerLobby::onMessage(const DeliveredMessage& m) {
       if (!g || g->start_id > last_start_id_) return malformed();
       if (phase_ != LobbyPhase::starting || g->start_id != start_->start_id) return;  // an earlier attempt
       // Go only after this peer sent Ready, which needs its media, and after its RejoinKey.
-      if (media_wanted_ && !media_) return malformed();
-      if (!rejoin_key_) return malformed();
+      if (!ready_sent_ || !rejoin_key_) return malformed();
       StartedSession s;
       s.seats = *toSeatTable(start_->seats);
+      s.local_pads = localPads(start_->seats);
       s.peers[lockstep::kHostPeer] = host_;
       s.seed = start_->seed;
       s.input_delay = start_->input_delay;
@@ -855,12 +928,35 @@ bool saveMediaHeaderOk(const lockstep::TransferBegin& h, const StartSession& s, 
   return h.compressed_size != 0 && h.compressed_size <= kSaveMediaCompressedCap;
 }
 
-void PeerLobby::sendReady() {
+std::optional<StartId> PeerLobby::attempt() const {
+  if (phase_ != LobbyPhase::starting) return std::nullopt;
+  return start_->start_id;
+}
+
+std::optional<PendingStart> PeerLobby::pendingStart() const {
+  const auto id = attempt();
+  if (!id || !canAnswer(*id)) return std::nullopt;
+  return PendingStart{*id, start_->seed, offer_, media_};
+}
+
+bool PeerLobby::canAnswer(StartId id) const {
+  return attempt() == id && !waitingForMedia() && !ready_sent_ && !boot_failed_;
+}
+
+bool PeerLobby::booted(StartId id) {
+  if (!canAnswer(id)) return false;
   Ready r;
   r.start_id = start_->start_id;
   r.ruleset_hash = offer_hash_.value_or(Sha256{});
   r.save_media_hash = media_ ? hashOf(*media_) : Sha256{};
-  if (send(MsgType::ready, encodeReady(r))) ready_sent_ = true;
+  ready_sent_ = send(MsgType::ready, encodeReady(r));
+  return ready_sent_;
+}
+
+bool PeerLobby::bootFailed(StartId id) {
+  if (!canAnswer(id)) return false;
+  boot_failed_ = send(MsgType::start_failed, encodeStartFailed(StartFailed{id, StartFailReason::boot_failed}));
+  return boot_failed_;
 }
 
 void PeerLobby::onTransfer(const DeliveredMessage& m) {
@@ -878,8 +974,7 @@ void PeerLobby::onTransfer(const DeliveredMessage& m) {
   auto raw = media_in_->finish(*compressor_);
   media_in_.reset();
   if (!raw) return malformed();
-  media_ = std::move(*raw);
-  sendReady();
+  media_ = std::move(*raw);  // the app can boot now: pendingStart()
 }
 
 bool PeerLobby::setReady(bool ready) {

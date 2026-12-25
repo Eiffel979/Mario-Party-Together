@@ -154,6 +154,7 @@ std::vector<Bytes> seeds() {
   out.push_back(toU8(lb::encodeReady(lb::Ready{3, {}, {}})));
   out.push_back(toU8(lb::encodeGo(lb::Go{3, 0})));
   out.push_back(toU8(lb::encodeStartCancelled(3)));
+  out.push_back(toU8(lb::encodeStartFailed(lb::StartFailed{3, lb::StartFailReason::boot_failed})));
   // Recovery transfers: a TransferBegin, a chunk, and zstd frames to mutate (ADR 0014 rule 10).
   namespace ls = mpt::net::lockstep;
   mpt::net::lockstep::ZstdCompressor zstd;

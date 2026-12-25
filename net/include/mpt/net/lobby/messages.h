@@ -17,6 +17,7 @@
 //   0x010A SetReady      peer -> host    {ready u8, ruleset_hash [32]}: lobby readiness for an offer
 //   0x010B ClaimSeats    peer -> host    {count u8}: 1-4 seats wanted in all
 //   0x010C StartCancelled host -> peer   {start_id u16}: that start is off, back to the lobby
+//   0x010E StartFailed   peer -> host    {start_id u16, reason u8}: its game did not boot (#183)
 //
 // Every start attempt has a start_id, 1 upwards in a room and never reused, so a Ready, Go or
 // StartCancelled from an earlier attempt can never count for a later one.
@@ -53,6 +54,7 @@ enum class MsgType : std::uint16_t {
   claim_seats = 0x010B,
   start_cancelled = 0x010C,
   rejoin_key = 0x010D,  // host -> peer, just before Go: the key that proves a returning player (#168)
+  start_failed = 0x010E,
   kicked = 0x0501,
 };
 
@@ -267,6 +269,16 @@ std::optional<Go> decodeGo(std::span<const std::byte> body);
 
 std::vector<std::byte> encodeStartCancelled(StartId id);
 std::optional<StartId> decodeStartCancelled(std::span<const std::byte> body);  // 1-65535
+
+// Why a peer cannot start (amendment for #183, item 5). A code only: an error text can hold a path
+// with the player's user name.
+enum class StartFailReason : std::uint8_t { boot_failed = 1 };
+struct StartFailed {
+  StartId start_id = 0;
+  StartFailReason reason = StartFailReason::boot_failed;
+};
+std::vector<std::byte> encodeStartFailed(const StartFailed& f);
+std::optional<StartFailed> decodeStartFailed(std::span<const std::byte> body);
 
 // A seat table is valid when it has at most kMaxPlayers seats and each human peer's pads are
 // exactly 0 to (its seat count - 1).

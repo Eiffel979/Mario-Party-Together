@@ -5,11 +5,20 @@
 // ends where lockstep begins: after Go, started() gives the seat table, the peers' connections,
 // the seed and the input delay for HostDriver and PeerDriver.
 //
+// A PC boots its game before Go (amendment for #183). While `starting`, each side:
+//   1. takes pendingStart(): the values its Session needs. A peer has one once its media is here;
+//   2. boots, while something keeps ticking the lobby;
+//   3. calls booted() with that start_id, or bootFailed() (a host: cancelStart()). Both refuse an id
+//      whose attempt is over: then the caller drops the Session.
+// Go needs every peer's Ready and the host's own booted(). So a lobby ticked by another thread
+// during a boot never reaches `started` there.
+//
 // Save media: the host's image crosses after StartSession as one bulk transfer (ADR 0014 rule 10's
 // TransferBegin and TransferChunk, kind = save_media, purpose = lobby_start; P2-34 amendment item 7),
 // compressed once and paced like a recovery transfer. The peer checks the header against
 // StartSession before it takes any of the body, and the bytes against its SHA-256 after.
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -34,7 +43,7 @@ namespace mpt::net::lobby {
 enum class LobbyPhase : std::uint8_t {
   joining,   // peer: Hello sent, no Welcome yet
   lobby,     // seats, offers and readiness change
-  starting,  // StartSession sent; waiting for every Ready (host) or for media and Go (peer)
+  starting,  // StartSession sent; waiting for every boot (host), or for media, its boot and Go (peer)
   started,   // Go sent or received: hand over to lockstep
   closed,    // refused, kicked, left or the host went away
 };
@@ -42,6 +51,9 @@ enum class LobbyPhase : std::uint8_t {
 // What the lobby hands to lockstep (lockstep::HostDriver / PeerDriver).
 struct StartedSession {
   lockstep::SeatTable seats{};
+  // Each human seat's pad on its own PC (SeatEntry::local_pad), 0 for other seats. It need not
+  // follow the seat order: a peer in seat 2 that claims a second seat can get seat 1 with pad 1.
+  std::array<std::uint8_t, kMaxPlayers> local_pads{};
   std::map<lockstep::PeerId, ConnectionId> peers;  // host side: every peer's connection
   std::uint64_t seed = 0;
   std::uint8_t input_delay = 0;
@@ -51,6 +63,18 @@ struct StartedSession {
   // Hello's rejoin field (amendment item 17). Keep it secret; it is not written anywhere by net/.
   std::optional<RejoinKey> rejoin_key;
 };
+
+// What a Session needs to boot for a start attempt. Final from StartSession on.
+struct PendingStart {
+  StartId start_id = 0;
+  std::uint64_t seed = 0;
+  std::vector<std::byte> ruleset;                    // canonical bytes (ADR 0016)
+  std::optional<std::vector<std::byte>> save_media;  // the image, or nullopt for blank media
+};
+
+// STUN answers a lobby keeps for the caller (EvStun: the socket is shared). Any address can send
+// such a datagram, so they are bounded: past this, new ones are dropped until takeStun().
+inline constexpr std::size_t kMaxStunEvents = 64;
 
 // Converts the wire seat table; nullopt unless it is valid.
 std::optional<lockstep::SeatTable> toSeatTable(std::span<const SeatEntry> seats);
@@ -71,6 +95,10 @@ class HostLobby {
   // A Refuse or Kicked is acknowledged before the connection closes, for at most this long: a
   // Close sent at once would overtake it (ReliableLink::close sends only the Close).
   static constexpr std::uint64_t kCloseLingerUs = 2'000'000;
+  // How long one PC may take to boot (amendment for #183, item 5): counted from StartSession, or
+  // for a peer that gets an image from the tick its last chunk was queued. Then the attempt is
+  // cancelled. A cold boot has not been measured yet; the measurement may lower this.
+  static constexpr std::uint64_t kBootLimitUs = 120'000'000;
   // At most this many connections linger so; past it the nearest deadline closes at once.
   static constexpr std::size_t kMaxClosing = 16;
   // After Go the lobby still polls when ticked (so Go and Close go out) and keeps what arrives for
@@ -111,7 +139,10 @@ class HostLobby {
   // the attempt was already cancelled inside the call (a peer's StartSession or media could not
   // be queued, so that peer was dropped).
   bool start();
-  bool cancelStart();  // starting: sends StartCancelled, back to the lobby
+  bool cancelStart();  // starting: sends StartCancelled, back to the lobby. Also when its own boot failed
+  // This PC's game is booted for attempt `id`. Sends Go if every peer is. False if that attempt is
+  // over, or it was booted already.
+  bool booted(StartId id);
   void close();  // the host leaves the lobby: the room closes
   // The room was listed publicly: from now on blank media only (R15-21). A host_image is
   // dropped (an attempt that sends it is cancelled). It cannot be undone.
@@ -121,9 +152,23 @@ class HostLobby {
   const std::vector<SeatEntry>& seats() const { return seats_; }
   std::vector<PeerId> peers() const;
   bool isReady(PeerId peer) const;
-  // While starting: the peers whose Ready has not arrived. `starting` has no time limit of its
-  // own; the host's user cancels or kicks (amendment item 14).
+  // The attempt that is starting, if one is.
+  std::optional<StartId> attempt() const;
+  // The attempt this PC has to boot for: nullopt once booted() took it. Copies the image.
+  std::optional<PendingStart> pendingStart() const;
+  // While starting: the PCs that have not booted yet, kHostPeer (0) for this one.
   std::vector<PeerId> notLoaded() const;
+  // Why the latest attempt was cancelled, if a PC could not boot; for the UI. Cleared by start().
+  struct StartProblem {
+    enum class Kind : std::uint8_t {
+      boot_failed,  // the peer sent StartFailed
+      too_slow,     // over kBootLimitUs
+    };
+    StartId start_id = 0;
+    Kind kind = Kind::boot_failed;
+    std::vector<PeerId> peers;  // whose PC it was; kHostPeer for this one
+  };
+  const std::optional<StartProblem>& startProblem() const { return start_problem_; }
   std::size_t awaitingHello() const { return awaiting_.size(); }
   std::size_t closingCount() const { return closing_.size(); }
   const Sha256& offerHash() const { return offer_hash_; }
@@ -136,6 +181,8 @@ class HostLobby {
   const std::optional<StartedSession>& started() const { return started_; }
   // Events polled after Go: hand each to HostDriver::deliver, then tick the driver, not the lobby.
   std::vector<EndpointEvent> takeLeftover() { return std::exchange(leftover_, {}); }
+  // STUN datagrams since the last call, in any phase: for StunClient::onDatagram. Take them every tick.
+  std::vector<EvStun> takeStun() { return std::exchange(stun_, {}); }
 
   // After Go, what SessionGate takes over: connections still waiting for Hello (and since when),
   // connections still closing after a refusal (and their deadline), the bans, and each peer's
@@ -158,6 +205,8 @@ class HostLobby {
     ConnectionId conn = 0;
     bool ready = false;
     std::optional<Ready> loaded;  // starting: its Ready
+    StartId answered = 0;         // the latest attempt it sent Ready or StartFailed for
+    std::uint64_t boot_since_us = 0;  // starting: from when kBootLimitUs counts
     std::optional<lockstep::OutgoingTransfer> media_out;  // starting: the image on its way
     bool offer_due = false;  // the latest offer has not gone out to it yet
     bool state_due = false;  // a LobbyState is due (after any due offer)
@@ -174,6 +223,8 @@ class HostLobby {
   void onMemberMessage(PeerId peer, const DeliveredMessage& m);
   void onClaimSeats(PeerId peer, std::uint8_t count);
   void onReady(PeerId peer, const Ready& r);
+  void tryGo();
+  void checkBootLimit();
   void refuseAndClose(ConnectionId conn, Refuse r);
   void closeAfterSend(ConnectionId conn);
   void finishClosing(std::uint64_t now_us);
@@ -211,11 +262,15 @@ class HostLobby {
   RecentLog<StartField, kMaxRefusalRecords> peer_refusals_;
   std::optional<StartSession> start_;
   std::uint32_t last_start_id_ = 0;  // the latest StartSession's id; 0 before the first
+  bool host_booted_ = false;         // starting: booted() was called for this attempt
+  std::uint64_t host_boot_since_us_ = 0;
+  std::optional<StartProblem> start_problem_;
   std::uint32_t next_transfer_id_ = 1;
   std::optional<StartedSession> started_;
   std::uint64_t now_us_ = 0;
   std::uint64_t last_refresh_us_ = 0;
   std::vector<EndpointEvent> leftover_;
+  std::vector<EvStun> stun_;
   std::map<ConnectionId, std::uint64_t> closing_;  // connection -> close deadline
 };
 
@@ -236,6 +291,12 @@ class PeerLobby {
 
   bool setReady(bool ready);           // for the latest offer
   bool claimSeats(std::uint8_t count);  // 1-4 in all
+  // This PC's game is booted for attempt `id`: sends Ready. False if that attempt is over, its
+  // media is not here yet, or it was answered already.
+  bool booted(StartId id);
+  // It did not boot: sends StartFailed. The host cancels the attempt, and this peer stays in the
+  // room, not ready. False as for booted().
+  bool bootFailed(StartId id);
   void leave();
 
   LobbyPhase phase() const { return phase_; }
@@ -249,10 +310,16 @@ class PeerLobby {
   const std::optional<Sha256>& offerHash() const { return offer_hash_; }
   // The latest offer, decoded.
   const std::optional<mpt::TitledRuleset>& offer() const { return offer_ruleset_; }
+  // As HostLobby's; a peer's pendingStart() is nullopt until its media is here, and once the
+  // attempt is answered.
+  std::optional<StartId> attempt() const;
+  std::optional<PendingStart> pendingStart() const;
   bool waitingForMedia() const { return phase_ == LobbyPhase::starting && media_wanted_ && !media_; }
   const std::optional<StartedSession>& started() const { return started_; }
   // Events polled after Go: hand each to PeerDriver::deliver, then tick the driver, not the lobby.
   std::vector<EndpointEvent> takeLeftover() { return std::exchange(leftover_, {}); }
+  // As HostLobby::takeStun().
+  std::vector<EvStun> takeStun() { return std::exchange(stun_, {}); }
 
  private:
   void pump(std::uint64_t now_us);
@@ -260,7 +327,7 @@ class PeerLobby {
   void onMessage(const DeliveredMessage& m);
   void refuseHost(StartField field);
   void malformed();
-  void sendReady();
+  bool canAnswer(StartId id) const;
   void onTransfer(const DeliveredMessage& m);
   bool send(MsgType t, const std::vector<std::byte>& body);
 
@@ -287,9 +354,11 @@ class PeerLobby {
   bool media_wanted_ = false;
   std::optional<RejoinKey> rejoin_key_;  // this start's, from RejoinKey before Go
   bool ready_sent_ = false;              // this attempt's Ready went out
+  bool boot_failed_ = false;             // this attempt's StartFailed went out
   std::optional<std::vector<std::byte>> media_;
   std::optional<StartedSession> started_;
   std::vector<EndpointEvent> leftover_;
+  std::vector<EvStun> stun_;
   std::optional<std::uint64_t> close_at_;  // HostRefused: close once it is acknowledged
   std::uint64_t now_us_ = 0;
 };
