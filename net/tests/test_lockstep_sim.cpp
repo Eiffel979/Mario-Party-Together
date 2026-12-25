@@ -325,11 +325,11 @@ TEST_CASE("net_sim_fake o6: four changing seats stay in lockstep and rarely wait
               static_cast<unsigned long long>(party.host_driver->stats().ticks));
   for (const auto& d : party.peer_drivers) {
     worst = std::max(worst, d->stats().waitShare());
-    std::printf(", peer %.3f %% (lag %llu)", 100 * d->stats().waitShare(), static_cast<unsigned long long>(d->playoutLag()));
+    std::printf(", peer %.3f %% (%zu held)", 100 * d->stats().waitShare(), d->core().heldFrames());
   }
   std::printf("\n");
   CHECK(worst < 0.01);
-  for (const auto& d : party.peer_drivers) CHECK(d->playoutLag() <= PeerDriver::kMaxPlayoutLag);
+  for (const auto& d : party.peer_drivers) CHECK(d->core().heldFrames() <= 8);
   CHECK_FALSE(party.host_driver->desync());
 }
 
@@ -743,6 +743,29 @@ TEST_CASE("net_sim_fake o2 (rule 9): a public peer rejoins by re-simulating from
   checkInStepFrom(party, 0);  // the returning peer stepped every frame itself
 }
 
+TEST_CASE("net_sim_fake o2 (#195): after a lost peer, a pause and a rejoin nobody owes the time spent waiting") {
+  PartyOptions opts;
+  opts.recovery = true;
+  Party party(195, "o2", 11, opts);
+  party.runFrames(300);
+  party.net.disconnect(party.peers[0]->ep);  // the others wait 10 s for it, then the game pauses
+  REQUIRE(runUntil(party, 900, [&] { return party.host_driver->state() == SessionState::paused; }));
+  party.ticks(300);
+  REQUIRE(party.rejoin(0, JoinKind::private_room));
+  REQUIRE(runUntil(party, 900, [&] { return party.host_driver->state() == SessionState::running; }));
+  party.ticks(300);
+  std::vector<const DriverStats*> stats{&party.host_driver->stats()};
+  for (const auto& d : party.peer_drivers) stats.push_back(&d->stats());
+  std::vector<std::uint64_t> before;
+  for (const DriverStats* s : stats) before.push_back(s->wait_ticks);
+  party.ticks(1800);
+  for (std::size_t i = 0; i < stats.size(); ++i) {
+    CAPTURE(i);
+    CHECK(stats[i]->wait_ticks - before[i] < 18);
+  }
+  for (const auto& d : party.peer_drivers) CHECK(d->state() == SessionState::running);
+}
+
 TEST_CASE("net_sim_fake lan (rule 9): a public peer that misses a checkpoint while re-simulating is dropped") {
   PartyOptions opts;
   opts.recovery = true;
@@ -889,30 +912,31 @@ TEST_CASE("net_sim_fake lan (#156 A2): the host waits at a growing delay until e
   }
 }
 
-TEST_CASE("net_sim_fake bad then lan (#156 A7): the playout lag decays once the link calms") {
+TEST_CASE("net_sim_fake bad then lan (#156 A7): the jitter buffer shrinks once the link calms") {
   PartyOptions opts;
   opts.peer_count = 2;
   Party party(57, "bad", 6, opts);
   party.runFrames(1800);
-  std::uint64_t built = 0;
-  for (const auto& d : party.peer_drivers) built = std::max(built, d->playoutLag());
-  REQUIRE(built > 0);
   for (const auto& p : party.peers) party.net.setLinkBoth(party.host->ep, p->ep, *profileByName("lan"));
-  // First the peers catch up on what the bad link held back, then the lag gives back one frame
-  // per kLagDecayTicks.
-  const int limit = 6000 + static_cast<int>((built + 1) * PeerDriver::kLagDecayTicks);
+  party.ticks(120);  // what was still under way on the bad link arrives
+  // What each peer holds after a tick is its buffer: the calm link needs none of it.
+  std::size_t built = 0;
+  for (const auto& d : party.peer_drivers) built = std::max(built, d->core().heldFrames());
+  REQUIRE(built > 1);
+  // One frame per kHeadroomTicks.
+  const int limit = static_cast<int>((built + 1) * PeerDriver::kHeadroomTicks);
   CHECK(runUntil(party, limit, [&] {
     for (const auto& d : party.peer_drivers) {
-      if (d->playoutLag() > 1) return false;
+      if (d->core().heldFrames() > 1) return false;
     }
     return true;
   }));
   for (const auto& d : party.peer_drivers) {
-    CAPTURE(d->playoutLag());
+    CAPTURE(d->core().heldFrames());
     CHECK(d->state() == SessionState::running);
   }
   party.ticks(1200);  // and it does not climb straight back
-  for (const auto& d : party.peer_drivers) CHECK(d->playoutLag() <= 2);
+  for (const auto& d : party.peer_drivers) CHECK(d->core().heldFrames() <= 2);
   checkInStepFrom(party, 0);
 }
 
