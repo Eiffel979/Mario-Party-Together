@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "mpt/net/address.h"
+#include "mpt/net/candidates.h"
 #include "mpt/net/handshake.h"
 #include "mpt/net/reliable.h"
 #include "mpt/net/socket.h"
@@ -108,6 +109,11 @@ class Endpoint {
   static constexpr std::uint64_t kHandshakeTimeoutUs = 10'000'000;
   static constexpr std::uint64_t kPunchIntervalUs = 50'000;   // §4.4
   static constexpr std::uint64_t kPunchTimeoutUs = 10'000'000;
+  // Limits on punches running at the same time (#205), so that a broken or hostile room service
+  // cannot make this PC send to many addresses at once: a full lobby has at most 7 joiners, each
+  // may retry once, and 2 are spare.
+  static constexpr std::size_t kMaxPunches = 16;
+  static constexpr std::size_t kMaxPunchesPerJoiner = 2;
   static constexpr std::size_t kMaxDatagramsPerPoll = 4096;
   // No per-source failure budget (#159 B1): a source address is not authenticated, so any budget
   // kept by it can be spent by a spoofer in a player's name. What costs work is bounded otherwise:
@@ -128,8 +134,19 @@ class Endpoint {
   ConnectionId connect(const NetAddress& host, const crypto::Key32& host_static_public, std::uint64_t now_us);
 
   // Hole punching (§4.4): sends `punch` with the token to every candidate every 50 ms for up to
-  // 10 s, answers punches carrying it, and reports the first candidate heard from.
-  void startPunch(const PunchToken& token, std::span<const NetAddress> candidates, std::uint64_t now_us);
+  // 10 s, answers punches carrying it, and reports the first candidate heard from. Only the first
+  // kMaxCandidates are used. A token that is being punched already starts over.
+  // False if a limit above is reached: nothing starts, no event follows, and what runs goes on. A
+  // slot is free again after EvPunched, EvPunchFailed or stopPunch().
+  //
+  // Two punches are the same joiner's if they share a candidate, address and port. The token and
+  // the join id cannot tell: the service makes new ones for every join, so a retry looks like
+  // somebody else. The address alone would take players behind one router for one player; their
+  // ports differ, while a retry comes from the same socket. A player who makes up a new port each
+  // time gets past this one, and is held back by the service's limit on joins per address.
+  // Nothing tells joiners without any candidate apart, so together they count as one: the service
+  // allows an empty list, and such joins must not fill the slots of players who can be reached.
+  [[nodiscard]] bool startPunch(const PunchToken& token, std::span<const NetAddress> candidates, std::uint64_t now_us);
   void stopPunch(const PunchToken& token);
 
   // Receives, runs timers and sends. Returns what happened since the last call.

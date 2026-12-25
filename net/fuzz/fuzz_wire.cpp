@@ -359,7 +359,7 @@ void fuzzEndpoint(std::span<const std::byte> in) {
     host.listen(hostKeys());
     PunchToken token{};
     for (std::size_t i = 0; i < token.size() && i < in.size(); ++i) token[i] = std::to_integer<std::uint8_t>(in[i]);
-    host.startPunch(token, {}, 0);  // no candidates: only answers go out
+    (void)host.startPunch(token, {}, 0);  // no candidates: only answers go out
     std::size_t received = 0;
     std::size_t largest = 0;
     for (auto& d : datagramsFrom(in, static_cast<std::uint32_t>(u64At(in, 8)))) {
