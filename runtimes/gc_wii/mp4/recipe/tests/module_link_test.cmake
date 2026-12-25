@@ -6,6 +6,8 @@
 #   cmake -DCHECK=<mp4/tools/check_module_link.cmake> -DWORK=<scratch dir>
 #         [-DCLANG_CL=<clang-cl> -DLLD_LINK=<lld-link>] -P module_link_test.cmake
 cmake_minimum_required(VERSION 3.25)
+# Always a folder with a space, as a user's build folder can be; CI's own path has none.
+set(WORK "${WORK}/a work folder")
 file(REMOVE_RECURSE "${WORK}")
 set(_build "${WORK}/build dir")
 set(_dawn "${WORK}/dawn")
@@ -92,7 +94,10 @@ if(CMAKE_HOST_WIN32)
     file(TO_NATIVE_PATH "${path}" _native)
     # Run by its bare name: cmd /c drops the quotes of a command that starts with a quoted path.
     execute_process(COMMAND cmd /c ".\\short_name.cmd" "${_native}" WORKING_DIRECTORY "${WORK}"
-                    OUTPUT_VARIABLE _s OUTPUT_STRIP_TRAILING_WHITESPACE)
+                    RESULT_VARIABLE _rc OUTPUT_VARIABLE _s ERROR_VARIABLE _err OUTPUT_STRIP_TRAILING_WHITESPACE)
+    if(NOT _rc EQUAL 0 OR _s STREQUAL "")
+      message(FATAL_ERROR "module_link_test: the short-name helper failed (${_rc}): ${_err}")
+    endif()
     string(REPLACE "\\" "/" _s "${_s}")
     set(${out_var} "${_s}" PARENT_SCOPE)
   endfunction()
