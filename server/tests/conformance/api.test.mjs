@@ -12,7 +12,7 @@ const NO_ROOM = "0".repeat(32);
 
 anywhere("round trip: publish, look up, join, receive the join, close", async () => {
   const host = await call("POST", "/v1/rooms", { json: room(null, {
-    visibility: "unlisted", candidates: [{ kind: "manual", ip: "192.0.2.10", port: 40000 }] }) });
+    visibility: "unlisted", candidates: [{ kind: "lan", ip: "192.168.0.10", port: 40000 }] }) });
   assert.equal(host.status, 201, host.text);
   assert.equal(host.headers["cache-control"], "no-store");
   assert.equal(host.headers["x-api-version"], "1");
@@ -27,18 +27,22 @@ anywhere("round trip: publish, look up, join, receive the join, close", async ()
   assert.equal(found.json.room_id, room_id);
 
   const joined = await call("POST", "/v1/join", { json: joiner(null, {
-    invite_code, candidates: [{ kind: "manual", ip: "198.51.100.7", port: 50000 }] }) });
+    invite_code, candidates: [{ kind: "lan", ip: "192.168.0.7", port: 50000 }] }) });
   assert.equal(joined.status, 200, joined.text);
   assert.equal(joined.json.host_key, hex("d"));
-  assert.deepEqual(joined.json.candidates, [{ kind: "manual", ip: "192.0.2.10", port: 40000 }]);
+  assert.deepEqual(joined.json.candidates, [{ kind: "lan", ip: "192.168.0.10", port: 40000 }]);
   assert.match(joined.json.join_id, /^[0-9a-f]{16}$/);
   assert.match(joined.json.punch_token, /^[0-9a-f]{32}$/);
 
   const got = await call("GET", `/v1/rooms/${room_id}/events?after=0`, { token: host_token });
   assert.equal(got.status, 200);
   assert.deepEqual(got.json, { api_version: 1, events: [{
-    seq: 1, join_id: joined.json.join_id, candidates: [{ kind: "manual", ip: "198.51.100.7", port: 50000 }],
+    seq: 1, join_id: joined.json.join_id, candidates: [{ kind: "lan", ip: "192.168.0.7", port: 50000 }],
     punch_token: joined.json.punch_token }] });
+
+  // Nobody can hand out an address that is not theirs.
+  refused(await call("POST", "/v1/join", { json: joiner(null, {
+    invite_code, candidates: [{ kind: "manual", ip: "192.0.2.10", port: 1 }] }) }), 422, "address_not_yours", "candidates");
 
   const closed = await call("DELETE", `/v1/rooms/${room_id}`, { token: host_token });
   assert.equal(closed.status, 204);
@@ -149,7 +153,8 @@ controlled("publish refuses every bad field by name", async () => {
 controlled("the listing has every field the browser compares, and no address or key", async () => {
   const ip = source();
   const v6 = "2001:db8:1::9";
-  const host = await publish(ip, { candidates: [{ kind: "server_reflexive", ip, port: 40000 },
+  const { attest_token } = (await call("POST", "/v1/attest", { from: v6 })).json;
+  const host = await publish(ip, { attest_tokens: [attest_token], candidates: [{ kind: "server_reflexive", ip, port: 40000 },
     { kind: "manual", ip: v6, port: 40001 }, { kind: "lan", ip: "10.1.2.3", port: 40002 }] });
   await advance(3_500);
   const listed = await call("GET", "/v1/rooms", { from: source() });
@@ -341,13 +346,57 @@ controlled("reflexive and UPnP candidates must match the request's address", asy
   const ip = source();
   const third = "203.0.113.254";
   const host = await publish(ip, { candidates: [{ kind: "server_reflexive", ip: third, port: 1 }, { kind: "upnp", ip, port: 2 },
-    { kind: "manual", ip: third, port: 3 }, { kind: "server_reflexive", ip: "2001:db8::5", port: 4 }] });
+    { kind: "manual", ip, port: 3 }, { kind: "server_reflexive", ip: "2001:db8::5", port: 4 }] });
   const r = await join(source(), { room_id: host.room_id });
-  assert.deepEqual(r.json.candidates, [{ kind: "upnp", ip, port: 2 }, { kind: "manual", ip: third, port: 3 }]);
+  assert.deepEqual(r.json.candidates, [{ kind: "upnp", ip, port: 2 }, { kind: "manual", ip, port: 3 }]);
   const g = source();
   await join(g, { room_id: host.room_id, candidates: [{ kind: "upnp", ip: third, port: 9 }, { kind: "server_reflexive", ip: g, port: 8 },
     { kind: "manual", ip: g, port: 8 }] });
   assert.deepEqual((await events(host)).json.events[1].candidates, [{ kind: "server_reflexive", ip: g, port: 8 }]);
+});
+
+controlled("a manual candidate must be the caller's own address, or the whole request is refused", async () => {
+  const manual = (ip, port = 9) => ({ kind: "manual", ip, port });
+  const seats = { total: 4, humans: 2, cpus: 2, free: 0 };
+  // IPv4 and IPv6 callers, each with an address of the other family to attest.
+  for (const [ip, other, foreign] of [
+    ["192.0.2.201", "2001:db8:20::1", ["192.0.2.202", "2001:db8:20::1", "192.168.0.1", "127.0.0.1"]],
+    ["2001:db8:21::1", "192.0.2.203", ["2001:db8:21::2", "2001:db8:22::1", "192.0.2.203", "fd00::1"]],
+  ]) {
+    const attested = [(await call("POST", "/v1/attest", { from: other })).json.attest_token];
+    const strangers = [(await call("POST", "/v1/attest", { from: "192.0.2.204" })).json.attest_token];
+    const own = await publish(ip, { candidates: [manual(ip)], visibility: "unlisted" });
+    const host = await publish(ip, { candidates: [manual(ip), manual(other)], attest_tokens: attested });
+    const patch = (json) => call("PATCH", `/v1/rooms/${host.room_id}`, { from: ip, token: host.host_token, json });
+    const guest = "198.51.100.201";
+    const given = async (id) => (await join(guest, { room_id: id, candidates: [] })).json.candidates.map((c) => c.ip);
+    assert.deepEqual(await given(own.room_id), [ip]);
+    assert.deepEqual(await given(host.room_id), [ip, other]);
+    assert.equal((await join(ip, { room_id: host.room_id, candidates: [manual(ip), manual(other)], attest_tokens: attested })).status, 200);
+
+    // Refused wherever it stands in the list, and nothing is stored or changed.
+    for (const bad of foreign) {
+      for (const candidates of [[manual(bad)], [manual(ip), manual(bad)], [manual(bad), manual(ip)]]) {
+        refused(await join(ip, { room_id: host.room_id, candidates }), 422, "address_not_yours", "candidates");
+      }
+      refused(await patch({ candidates: [manual(bad)], seats, state: "running", nat: "endpoint_dependent" }), 422, "address_not_yours", "candidates");
+    }
+    const third = await publish(ip, { candidates: [], visibility: "unlisted" });  // the address comes before too_many_rooms
+    for (const bad of foreign.slice(0, 2)) {
+      refused(await call("POST", "/v1/rooms", { from: ip, json: room(ip, { candidates: [manual(bad)] }) }), 422, "address_not_yours", "candidates");
+    }
+    // Someone else's token proves only someone else's address.
+    refused(await patch({ candidates: [manual(other)], attest_tokens: strangers }), 422, "address_not_yours", "candidates");
+    const [listed] = (await list("", "198.51.100.202")).rooms.filter((r) => r.room_id === host.room_id);
+    assert.deepEqual([listed.state, listed.seats.humans], ["lobby", 1]);
+    assert.deepEqual(await given(host.room_id), [ip, other]);
+    assert.deepEqual((await events(host)).json.events.map((e) => e.candidates.length), [0, 2, 0]);
+
+    assert.equal((await patch({ candidates: [manual(other), manual(ip)], attest_tokens: attested, seats })).status, 204);
+    assert.deepEqual(await given(host.room_id), [other, ip]);
+    for (const h of [own, host, third]) await call("DELETE", `/v1/rooms/${h.room_id}`, { token: h.host_token });
+    await advance(60_000);
+  }
 });
 
 controlled("an attest token vouches for the other address family for 60 s", async () => {
@@ -489,8 +538,9 @@ controlled("a poll waiting on a room that closes ends with 404", async () => {
 
 controlled("events: acknowledged by `after`, expired after 60 s, in batches under 4 KiB", async () => {
   const host = await publish(source());
-  const wide = Array.from({ length: 4 }, (_, i) => ({ kind: "manual", ip: `2001:db8:1111:2222:3333:4444:5555:666${i}`, port: 65535 }));
-  for (let i = 0; i < 18; ++i) assert.equal((await join(source(), { room_id: host.room_id, candidates: wide })).status, 200);
+  const guest = "2001:db8:1111:2222:3333:4444:5555:6660";
+  const wide = Array.from({ length: 4 }, (_, i) => ({ kind: "server_reflexive", ip: guest, port: 65535 - i }));
+  for (let i = 0; i < 18; ++i) assert.equal((await join(guest, { room_id: host.room_id, candidates: wide })).status, 200);
   let r = await events(host);  // 16 are kept, the oldest went first
   assert.deepEqual(r.json.events.map((e) => e.seq), [3, 4, 5, 6, 7, 8, 9, 10]);
   assert.ok(r.bytes <= 4096, `${r.bytes} bytes`);
