@@ -27,9 +27,8 @@ std::uint64_t nowUs() {
 }
 
 // Real time, but a long poll looks again every 50 ms instead of every 5 s.
-struct FastClock : mpt::server::Clock {
-  std::int64_t nowMs() override { return static_cast<std::int64_t>(nowUs() / 1000); }
-  void sleepMs(std::int64_t ms) override { std::this_thread::sleep_for(std::chrono::milliseconds(ms / 100)); }
+struct FastClock : mpt::server::SteadyClock {
+  void sleep(mpt::server::Nap& nap, std::int64_t ms) override { SteadyClock::sleep(nap, ms / 100); }
 };
 
 struct Server {

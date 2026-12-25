@@ -13,7 +13,7 @@ export interface ApiRequest {
   authorization: string;
   body: Uint8Array;
   ip: string;           // canonical text (address.ts)
-  recheck?: boolean;    // a later look of the same long poll: does not refresh the room
+  poll?: number;        // a later look of the long poll with this number: does not refresh the room
 }
 
 export interface ApiResponse {
@@ -22,6 +22,8 @@ export interface ApiResponse {
   retryAfter?: number;
   // An empty events answer only: whether the long poll looks again while it waits (R15-23).
   wait?: "lobby" | "running";
+  // With `wait`: the long poll's number. A new poll of the room ends the older one.
+  poll?: number;
 }
 
 export type Route =

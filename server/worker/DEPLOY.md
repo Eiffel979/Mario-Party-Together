@@ -1,7 +1,7 @@
 # Deploying the room-listing service
 
-`.github/workflows/deploy-room-service.yml` deploys this Worker when a push to `main` changes it. Every
-deployment waits for your approval. Until step 4 below is done, the job is skipped and nothing
+`.github/workflows/deploy-room-service.yml` deploys this Worker when a push to `main` changes it, or
+when you start it by hand. Every deployment waits for your approval. Until step 4 below is done, the job is skipped and nothing
 happens.
 
 Nobody else needs your Cloudflare token or account ID: not a contributor, not an AI agent. Paste them
@@ -35,9 +35,9 @@ from one form to the other.
 variable `ROOM_SERVICE_DEPLOY` with the value `true`. Do this last. The environment has to exist first,
 because GitHub creates a missing one without any protection.
 
-**5. First deployment.** It starts with the next merge that changes the Worker. To start it sooner, open
-the last run of *Deploy room service* under *Actions* and choose *Re-run all jobs*. Approve it when it
-asks for a review.
+**5. First deployment.** Under *Actions* open *Deploy room service*, choose *Run workflow* and leave the
+branch at `main`. The tests run first; then approve the deployment when it asks for a review. Later merges
+that change the Worker start it by themselves.
 
 If a token ever shows up anywhere, delete it in Cloudflare and repeat step 3. To stop deployments,
 delete the variable. To take the service down, delete the Worker in Cloudflare; hosted games keep
@@ -64,6 +64,13 @@ section 5.5:
 **Estimate.** A generous party (10 minutes in the lobby, 90 minutes of play, some browsing) uses about 270
 Worker requests, 430 Durable Object requests (57 of them alarms) and 240 written rows. The limit of 100,000
 Durable Object requests a day then allows about 230 parties a day.
+
+**Known limits.**
+- One caller can use up the free daily quota: 100,000 Durable Object requests a day are about 1.2 a second,
+  and refused requests count too. The service then fails until 00:00 UTC. Hosted games keep running.
+- Limits count IPv6 by /64. Whoever holds a /56 or a /48 gets more than one share of every limit.
+- Expired rooms, with the players' addresses, are deleted at most 60 s late by an alarm. If the daily limit
+  also stops the alarm, they stay stored until the object runs again after 00:00 UTC. They are not given out.
 
 **No separate IPv4 and IPv6 host names.** Cloudflare lets only Enterprise zones turn IPv6 off, and only for a
 whole zone. So there are no `v4.` and `v6.` names. The app resolves the one name itself and picks the

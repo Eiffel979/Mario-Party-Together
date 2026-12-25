@@ -87,14 +87,14 @@ async function readBody(request: Request): Promise<Uint8Array | null> {
   return out;
 }
 
-function respond(res: ApiResponse): Response {
+export function respond(res: ApiResponse): Response {
   const headers: Record<string, string> = { "cache-control": "no-store", "x-api-version": String(API_VERSION) };
   if (res.body !== "") headers["content-type"] = "application/json";
   if (res.retryAfter !== undefined) headers["retry-after"] = String(res.retryAfter);
   return new Response(res.body === "" ? null : res.body, { status: res.status, headers });
 }
 
-export async function answer(request: Request, env: Env, sleep: (ms: number) => Promise<void>): Promise<ApiResponse> {
+async function answer(request: Request, env: Env, sleep: (ms: number) => Promise<void>): Promise<ApiResponse> {
   // The raw path and query: URL parsing would tidy dot segments and escapes that must be refused.
   const [, target] = /^[a-z]+:\/\/[^/?#]*([^#]*)/i.exec(request.url) ?? ["", "/"];
   const mark = target.indexOf("?");
@@ -111,27 +111,33 @@ export async function answer(request: Request, env: Env, sleep: (ms: number) => 
     contentType: request.headers.get("content-type") ?? "",
     authorization: request.headers.get("authorization") ?? "",
   };
-  const rooms = env.ROOMS.get(env.ROOMS.idFromName("rooms"));
-  let res = await rooms.handle(req);
-  // The long poll waits here, never in the Durable Object (R15-23).
+  // A new stub each time: one from before the object restarted fails every later call.
+  const ask = (r: ApiRequest) => env.ROOMS.get(env.ROOMS.idFromName("rooms")).handle(r);
+  let res = await ask(req);
+  // The long poll waits here, never in the Durable Object (R15-23). A newer poll of the room ends it
+  // at its next look, or at its end during a session: a request cannot wake another one here, and a
+  // waiting Worker request costs nothing.
+  const poll = res.poll;
   let waited = 0;
   while (res.wait !== undefined && waited < HOLD_MS) {
     const pause = res.wait === "lobby" ? LOOK_EVERY_MS : HOLD_MS - waited;
     await sleep(pause);
     waited += pause;
-    if (res.wait === "lobby" && waited < HOLD_MS) res = await rooms.handle({ ...req, recheck: true });
+    if (res.wait === "lobby" && waited < HOLD_MS) res = await ask({ ...req, poll });
   }
   return res;
 }
 
+export async function serve(request: Request, env: Env, sleep: (ms: number) => Promise<void>): Promise<Response> {
+  try {
+    return respond(await answer(request, env, sleep));
+  } catch {
+    // The object restarted or a free-plan limit was hit. Nothing about the request is logged.
+    return respond(error(503, "unavailable"));
+  }
+}
+
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
-    try {
-      return respond(await answer(request, env, (ms) => new Promise((done) => setTimeout(done, ms))));
-    } catch {
-      // The object restarted or a free-plan limit was hit. Nothing about the request is logged.
-      return respond(error(503, "unavailable"));
-    }
-  },
+  fetch: (request: Request, env: Env): Promise<Response> =>
+    serve(request, env, (ms) => new Promise((done) => setTimeout(done, ms))),
 };
-export { respond };

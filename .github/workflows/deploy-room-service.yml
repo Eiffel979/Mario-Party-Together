@@ -1,12 +1,16 @@
 name: Deploy room service
 
-# Deploys server/worker to Cloudflare (ADR 0015 section 5.5, R15-24). Set-up: server/worker/DEPLOY.md.
+# Deploys server/worker to Cloudflare (ADR 0015 section 5.5, R15-24 and the amendment for P2-36, item
+# 16). Set-up: server/worker/DEPLOY.md.
 #
-# - Pushes to main only. No pull request, branch or fork can start it.
-# - The job is skipped until the repository variable ROOM_SERVICE_DEPLOY is 'true'. A skipped job does
-#   not touch the environment, so GitHub does not create it without protection rules.
+# - From main only: a push that changes the Worker, or "Run workflow" on main. No pull request, other
+#   branch or fork can start it.
+# - Every job is skipped until the repository variable ROOM_SERVICE_DEPLOY is 'true'. A skipped job
+#   does not touch the environment, so GitHub does not create it without protection rules.
 # - The token and the account ID are secrets of the protected environment `room-service`: a reviewer
-#   approves each run before the job can read them, and only the deploy step gets them.
+#   approves each run before the deploy job can read them, and only the deploy step gets them. The
+#   tests run in jobs of their own, outside the environment.
+# - The actions are pinned by commit, and no package cache is used: another workflow could fill it.
 
 on:
   push:
@@ -15,6 +19,7 @@ on:
       - 'server/worker/**'
       - 'server/data/**'
       - '.github/workflows/deploy-room-service.yml'
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -24,8 +29,35 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  check:
+    name: Types and conformance suite
+    if: ${{ github.ref == 'refs/heads/main' && vars.ROOM_SERVICE_DEPLOY == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: server/worker
+    env:
+      WRANGLER_SEND_METRICS: 'false'
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5.1.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444  # v5.0.0
+        with:
+          node-version: '22'
+          package-manager-cache: false
+
+      - name: Install the locked packages
+        run: npm ci --ignore-scripts
+
+      - name: Check types and run the conformance suite
+        run: npm run check && npm test
+
   deploy:
     name: Deploy
+    needs: check
     if: ${{ github.ref == 'refs/heads/main' && vars.ROOM_SERVICE_DEPLOY == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -36,19 +68,17 @@ jobs:
     env:
       WRANGLER_SEND_METRICS: 'false'
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5.1.0
         with:
           persist-credentials: false
 
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444  # v5.0.0
         with:
           node-version: '22'
+          package-manager-cache: false
 
       - name: Install the locked packages
         run: npm ci --ignore-scripts
-
-      - name: Check types and run the conformance suite
-        run: npm run check && npm test
 
       - name: Deploy
         env:
@@ -61,8 +91,24 @@ jobs:
           fi
           npm exec --no -- wrangler deploy
 
-      - name: Check the live service
-        if: ${{ vars.ROOM_SERVICE_URL != '' }}
+  live:
+    name: Check the live service
+    needs: deploy
+    if: ${{ github.ref == 'refs/heads/main' && vars.ROOM_SERVICE_DEPLOY == 'true' && vars.ROOM_SERVICE_URL != '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5.1.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444  # v5.0.0
+        with:
+          node-version: '22'
+          package-manager-cache: false
+
+      # Node's standard library only, so nothing to install.
+      - name: Conformance suite, the part for a live server
         env:
           MPT_ROOMS_URL: ${{ vars.ROOM_SERVICE_URL }}
-        run: npm test
+        run: node --test server/tests/conformance/api.test.mjs

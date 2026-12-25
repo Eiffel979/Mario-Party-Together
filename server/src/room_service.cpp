@@ -422,8 +422,8 @@ ApiResponse RoomService::handle(const ApiRequest& r, std::int64_t now_ms) {
     case Name::attest:
     case Name::join: scope = Scope::join; break;
     case Name::report: scope = Scope::report; break;
+    case Name::patch: scope = Scope::patch; break;
     case Name::events:
-    case Name::patch:
     case Name::close: break;
   }
   if (scope) {
@@ -574,9 +574,10 @@ ApiResponse RoomService::publish(const Json& b, const ApiRequest& r, std::int64_
   room.seen = vouched(r, tokens);
   room.candidates = vouchedOnly(offered, room.seen);
   const NetAddress source = sourceOf(r.source);
+  room.publisher = source;
   const auto open = std::count_if(rooms_.begin(), rooms_.end(), [&](const auto& other) {
     const auto& seen = other.second.seen;
-    return std::any_of(seen.begin(), seen.end(), [&](const NetAddress& a) { return sourceOf(a) == source; });
+    return other.second.publisher == source || std::any_of(seen.begin(), seen.end(), [&](const NetAddress& a) { return sourceOf(a) == source; });
   });
   if (static_cast<std::size_t>(open) >= kMaxRoomsPerSource) return errorResponse(429, "too_many_rooms");
   if (rooms_.size() >= kMaxRooms) return errorResponse(503, "service_full");
@@ -602,7 +603,14 @@ ApiResponse RoomService::events(Room& room, const ApiRequest& r, std::int64_t no
   const auto given = query.find("after");
   const std::int64_t after = given == query.end() ? 0 : decimal(given->second, 9);
   if (after < 0) throw Invalid{"invalid", "after"};
-  if (!r.recheck) room.last_seen = now_ms;
+  if (r.poll == 0) {
+    room.last_seen = now_ms;
+    ++room.poll;
+  } else if (r.poll != room.poll) {  // a newer poll took over
+    ApiResponse ended = okResponse(200, {{"events", Json::array()}});
+    ended.poll = r.poll;
+    return ended;
+  }
   std::erase_if(room.events, [after](const JoinEvent& e) { return e.seq <= after; });  // the host has these
   Json list = Json::array();
   for (const JoinEvent& e : room.events) {
@@ -616,6 +624,7 @@ ApiResponse RoomService::events(Room& room, const ApiRequest& r, std::int64_t no
   out.wait = !room.events.empty() ? ApiResponse::Wait::none
              : room.running       ? ApiResponse::Wait::running
                                   : ApiResponse::Wait::lobby;
+  out.poll = room.poll;
   return out;
 }
 

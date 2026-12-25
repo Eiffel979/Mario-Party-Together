@@ -14,16 +14,6 @@
 
 namespace {
 
-// Monotonic, so a change of the system time neither expires nor revives a room.
-class SteadyClock : public mpt::server::Clock {
- public:
-  std::int64_t nowMs() override {
-    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())
-        .count();
-  }
-  void sleepMs(std::int64_t ms) override { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); }
-};
-
 int usage() {
   std::fputs(
       "usage: mpt_room_server [--bind ADDRESS] [--port PORT] [--source-header NAME]\n"
@@ -58,7 +48,7 @@ int main(int argc, char** argv) {
     }
   }
 
-  SteadyClock clock;
+  mpt::server::SteadyClock clock;
   mpt::server::RoomService service(mpt::server::systemRandom());
   mpt::server::HttpFront front(service, clock, options);
   const auto bound = front.bind(address, port);

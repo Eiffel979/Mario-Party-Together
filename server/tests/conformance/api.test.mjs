@@ -8,6 +8,9 @@ import {
   advance, anywhere, call, controlled, events, hex, join, joiner, list, publish, quietPoll, refused, room, sleeping, source,
 } from "./client.mjs";
 
+// The text with the hex digit at `i` changed.
+const changed = (text, i) => text.slice(0, i) + (text[i] === "0" ? "1" : "0") + text.slice(i + 1);
+
 const NO_ROOM = "0".repeat(32);
 
 anywhere("round trip: publish, look up, join, receive the join, close", async () => {
@@ -320,7 +323,9 @@ controlled("password rooms: public salt, and the address only for the right veri
   assert.ok(!JSON.stringify(entry).includes(hex("2")));
   const guest = source();
   refused(await join(guest, { room_id: host.room_id }), 403, "password_required");
-  refused(await join(guest, { room_id: host.room_id, verifier: hex("3") }), 403, "wrong_password");
+  for (const wrong of [hex("3"), changed(hex("2"), 0), changed(hex("2"), 63)]) {
+    refused(await join(guest, { room_id: host.room_id, verifier: wrong }), 403, "wrong_password");
+  }
   refused(await join(guest, { room_id: host.room_id, verifier: "short" }), 422, "invalid", "verifier");
   const good = await join(guest, { room_id: host.room_id, verifier: hex("2") });
   assert.equal(good.json.candidates[0].ip, ip);
@@ -486,11 +491,12 @@ controlled("two closed NATs are refused before anyone learns an address", async 
 controlled("host requests need the host's token", async () => {
   const host = await publish(source());
   const path = `/v1/rooms/${host.room_id}`;
-  for (const token of [undefined, "", hex("0"), host.host_token.slice(1), `${host.host_token}0`]) {
+  for (const token of [undefined, "", hex("0"), host.host_token.slice(1), `${host.host_token}0`,
+    ...[0, 34, 63].map((i) => changed(host.host_token, i))]) {
     const o = { from: host.ip, token };
-    refused(await call("GET", `${path}/events`, o), 403, "forbidden");
     refused(await call("PATCH", path, { ...o, json: { state: "running" } }), 403, "forbidden");
     refused(await call("DELETE", path, o), 403, "forbidden");
+    refused(await call("GET", `${path}/events`, o), 403, "forbidden");  // last: it would wait if let in
   }
   const other = await publish(source());
   refused(await call("DELETE", path, { token: other.host_token }), 403, "forbidden");
@@ -557,6 +563,29 @@ controlled("the long poll: 5 s looks in the lobby, one look in a session, 25 s a
   assert.equal((await events(host, 1)).json.events[0].seq, 2);  // the next request has it at once
 });
 
+controlled("a room has one waiting poll: a new one ends the older with an empty answer", async () => {
+  const host = await publish(source());
+  for (const state of ["lobby", "running"]) {
+    assert.equal((await call("PATCH", `/v1/rooms/${host.room_id}`, { token: host.host_token, json: { state } })).status, 204);
+    const after = state === "lobby" ? 0 : 1;
+    let ended = false;
+    const older = events(host, after).then((r) => ((ended = true), r));
+    await sleeping(1);
+    const newer = events(host, after);
+    // The C++ server ends the older at once, the Worker at its next look (server/README.md).
+    for (;;) {
+      const wanted = ended ? 1 : 2;
+      if ((await call("GET", "/__test/sleeping")).json.count >= wanted) break;
+    }
+    await join(source(), { room_id: host.room_id });
+    await advance(state === "lobby" ? 5_000 : 25_000);
+    assert.deepEqual((await older).json, { api_version: 1, events: [] });
+    const got = (await newer).json.events.map((e) => e.seq);
+    assert.deepEqual(got, state === "lobby" ? [1] : []);  // in a session the next request has it
+  }
+  assert.deepEqual((await events(host, 1)).json.events.map((e) => e.seq), [2]);
+});
+
 controlled("a poll waiting on a room that closes ends with 404", async () => {
   const host = await publish(source());
   const poll = events(host);
@@ -600,6 +629,38 @@ controlled("limits per address: publish 5 a minute and 3 open rooms", async () =
   refused(await post(), 429, "rate_limited");
   await advance(1);
   assert.equal((await post()).status, 201);
+});
+
+controlled("open rooms count for the publisher and every address seen, whatever a PATCH changes", async () => {
+  const [v4, v6] = [source(), "2001:db8:40::1"];
+  const post = (from) => call("POST", "/v1/rooms", { from, json: room(null) });
+  const patch = (host, from, json) => call("PATCH", `/v1/rooms/${host.room_id}`, { from, token: host.host_token, json });
+  for (let i = 0; i < 3; ++i) {
+    const host = (await post(v4)).json;
+    for (const json of [{ candidates: [] }, { candidates: [], attest_tokens: [hex("9")] }]) assert.equal((await patch(host, v6, json)).status, 204);
+  }
+  refused(await post(v4), 429, "too_many_rooms");
+  refused(await post("2001:db8:40::2"), 429, "too_many_rooms");  // the address the PATCH came from
+
+  const [a, b] = [source(), source()];
+  for (let i = 0; i < 3; ++i) {
+    const token = (await call("POST", "/v1/attest", { from: b })).json.attest_token;
+    assert.equal((await call("POST", "/v1/rooms", { from: a, json: room(null, { attest_tokens: [token] }) })).status, 201);
+  }
+  refused(await post(b), 429, "too_many_rooms");  // attested when the rooms were published
+});
+
+controlled("limits per address: PATCH 30 a minute", async () => {
+  const host = await publish(source());
+  const patch = (from, token = host.host_token) => call("PATCH", `/v1/rooms/${host.room_id}`, { from, token, json: { state: "lobby" } });
+  for (let i = 0; i < 30; ++i) assert.equal((await patch(host.ip)).status, 204);
+  const r = await patch(host.ip);
+  refused(r, 429, "rate_limited");
+  assert.equal(r.headers["retry-after"], "60");
+  const g = source();
+  for (let i = 0; i < 30; ++i) refused(await patch(g, hex("0")), 403, "forbidden");
+  refused(await patch(g, hex("0")), 429, "rate_limited");  // guesses count too
+  assert.equal((await patch(source())).status, 204);
 });
 
 controlled("limits per address: join, invite and attest share 20 a minute", async () => {
@@ -661,8 +722,8 @@ controlled("the object stores rooms only: no counter, reporter or attest token",
   assert.deepEqual(Object.keys(rows), [`room:${host.room_id}`]);
   assert.ok(alarm > 0);
   assert.deepEqual(Object.keys(rows[`room:${host.room_id}`]).sort(), ["appVersion", "buildId", "candidates", "code", "created",
-    "dumpSha256", "events", "hidden", "hostKey", "id", "lastSeen", "moduleSha256", "name", "nat", "nextSeq", "password", "platform",
-    "protocolVersion", "region", "seats", "seen", "state", "summary", "title", "token", "visibility"]);
+    "dumpSha256", "events", "hidden", "hostKey", "id", "lastSeen", "moduleSha256", "name", "nat", "nextSeq", "password", "platform", "poll",
+    "protocolVersion", "publisher", "region", "seats", "seen", "state", "summary", "title", "token", "visibility"]);
   assert.ok(!JSON.stringify(rows).includes(b), "a reporter's address was stored");
   await call("DELETE", `/v1/rooms/${host.room_id}`, { token: host.host_token });
   assert.deepEqual((await storage()).rows, {});
@@ -679,6 +740,68 @@ controlled("rooms survive the object losing its memory, counters do not", async 
   await call("GET", "/__test/evict");
   assert.equal((await events(host)).json.events[0].join_id, joined.json.join_id);
   assert.equal((await list()).rooms.length, 1);
+}, "worker");
+
+controlled("a room keeps its state, heartbeat, hiding and code when the object loses its memory", async () => {
+  const evict = () => call("GET", "/__test/evict");
+  const host = await publish(source());
+  const patch = (json) => call("PATCH", `/v1/rooms/${host.room_id}`, { from: host.ip, token: host.host_token, json });
+  const seats = { total: 4, humans: 3, cpus: 1, free: 0 };
+  assert.equal((await patch({ state: "running", seats })).status, 204);
+  await evict();
+  const [r] = (await list()).rooms;
+  assert.deepEqual([r.state, r.seats], ["running", seats]);
+
+  // The heartbeat: 45 s count from the last events request, not from the publishing.
+  await advance(30_000);
+  await quietPoll(host);
+  await evict();
+  await advance(19_999);
+  assert.equal((await list()).rooms.length, 1);
+  await quietPoll(host);
+
+  for (let i = 0; i < 3; ++i) {
+    await call("POST", `/v1/rooms/${host.room_id}/report`, { from: source(), json: { reason: "name" } });
+  }
+  await evict();
+  assert.deepEqual((await list()).rooms, []);
+  const typed = host.invite_code.toLowerCase();
+  assert.equal((await call("GET", `/v1/invites/${typed}`, { from: source() })).json.room_id, host.room_id);
+  assert.equal((await join(source(), { invite_code: typed })).status, 200);
+  await evict();
+  await advance(20_000);
+  refused(await call("GET", `/v1/invites/${typed}`, { from: source() }), 404, "no_such_room");
+}, "worker");
+
+controlled("open rooms are counted and a waiting poll is ended across a loss of memory", async () => {
+  const ip = source();
+  const hosts = [];
+  for (let i = 0; i < 3; ++i) hosts.push(await publish(ip));
+  const patch = (host, state) => call("PATCH", `/v1/rooms/${host.room_id}`, { from: "2001:db8:41::1", token: host.host_token, json: { candidates: [], state } });
+  for (const host of hosts) assert.equal((await patch(host, "lobby")).status, 204);
+  await call("GET", "/__test/evict");  // the counters are gone, the rooms are not
+  refused(await call("POST", "/v1/rooms", { from: ip, json: room(ip) }), 429, "too_many_rooms");
+
+  const older = events(hosts[0]);
+  await sleeping(1);
+  await call("GET", "/__test/evict");
+  const newer = events(hosts[0]);
+  await sleeping(2);
+  await join(source(), { room_id: hosts[0].room_id });
+  await advance(5_000);
+  assert.deepEqual((await older).json.events, []);
+  assert.equal((await newer).json.events.length, 1);
+}, "worker");
+
+controlled("a failure is a 503 that says nothing about the caller", async () => {
+  const ip = "192.0.2.77";
+  for (const [method, path, json] of [["GET", "/v1/rooms"], ["POST", "/v1/rooms", room(ip)]]) {
+    await call("GET", "/__test/fail");
+    const r = await call(method, path, { from: ip, json });
+    refused(r, 503, "unavailable");
+    assert.ok(!JSON.stringify(r.headers).includes(ip));
+  }
+  assert.equal((await list()).rooms.length, 0);
 }, "worker");
 
 controlled("rows of rooms and events are deleted without any request, at most 60 s late", async () => {

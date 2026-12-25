@@ -11,7 +11,7 @@
   "scripts": {
     "check": "tsc --noEmit",
     "check:deploy": "wrangler deploy --dry-run --outdir dist",
-    "test": "node --test ../tests/conformance/api.test.mjs"
+    "test": "node --test ../tests/conformance/api.test.mjs tests/service.test.mjs"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "5.20261223.1",

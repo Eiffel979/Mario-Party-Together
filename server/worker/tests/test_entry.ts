@@ -2,15 +2,17 @@
 // hand and seeded ids. For the conformance suite only; it is never deployed: wrangler.toml's
 // entry point is src/index.ts.
 //
-// Controls, the same as server/tests/test_server.cpp plus the last two:
+// Controls, the same as server/tests/test_server.cpp plus the last three:
 //   header x-test-source: <ip>    the source address of this request
 //   /__test/info                  what this server is
 //   /__test/advance?ms=N          moves the clock, waking long polls and firing alarms in order
 //   /__test/sleeping              how many long polls are waiting
 //   /__test/evict                 drops the object's memory, as hibernation does
 //   /__test/storage               what the object has stored
+//   /__test/fail                  the object fails the next request, with the caller's address in its error
 
-import { answer, respond, RoomDirectory, type Env } from "../src/index.ts";
+import { RoomDirectory, serve, type Env } from "../src/index.ts";
+import type { ApiRequest, ApiResponse } from "../src/routes.ts";
 
 let clock = 1_800_000_000_000;
 Date.now = () => clock;
@@ -30,6 +32,17 @@ crypto.getRandomValues = <T extends ArrayBufferView | null>(array: T): T => {
 };
 
 export class TestDirectory extends RoomDirectory {
+  failing = false;
+  async fail(): Promise<void> {
+    this.failing = true;
+  }
+  async handle(req: ApiRequest): Promise<ApiResponse> {
+    if (this.failing) {
+      this.failing = false;
+      throw new Error(`cannot serve ${req.ip}`);
+    }
+    return super.handle(req);
+  }
   async dueAlarm(): Promise<number | null> {
     return this.ctx.storage.getAlarm();
   }
@@ -90,6 +103,9 @@ async function control(url: URL, env: TestEnv): Promise<Response> {
     case "/__test/info": return Response.json({ impl: "worker", controls: true });
     case "/__test/sleeping": return Response.json({ count: sleepers.size });
     case "/__test/storage": return Response.json(await rooms.stored());
+    case "/__test/fail":
+      await rooms.fail();
+      return Response.json({});
     case "/__test/advance":
       await advance(Number(url.searchParams.get("ms")), env);
       return Response.json({});
@@ -112,7 +128,7 @@ export default {
     headers.set("cf-connecting-ip", request.headers.get("x-test-source") ?? "127.0.0.1");
     ++busy;
     try {
-      return respond(await answer(new Request(request, { headers }), env as unknown as Env, sleep));
+      return await serve(new Request(request, { headers }), env as unknown as Env, sleep);
     } finally {
       --busy;
     }
