@@ -1,6 +1,9 @@
 #include "mpt/server/http_front.h"
 
+#include <atomic>
+#include <chrono>
 #include <mutex>
+#include <thread>
 #include <utility>
 
 #if defined(_MSC_VER)
@@ -57,6 +60,7 @@ Target split(std::string_view target) {
 }  // namespace
 
 struct HttpFront::Impl {
+  std::atomic<bool> entered{false}, left{false}, stopped{false};  // run() and stop()
   RoomService& service;
   Clock& clock;
   Options options;
@@ -156,8 +160,20 @@ std::optional<int> HttpFront::bind(const std::string& address, int port) {
   return bound > 0 ? std::optional(bound) : std::nullopt;
 }
 
-void HttpFront::run() { impl_->server.listen_after_bind(); }
-void HttpFront::stop() { impl_->server.stop(); }
+void HttpFront::run() {
+  impl_->entered = true;
+  if (!impl_->stopped) impl_->server.listen_after_bind();
+  impl_->left = true;
+}
+
+void HttpFront::stop() {
+  impl_->stopped = true;
+  // httplib ignores a stop() before it listens, so a run() on its way there would never return.
+  while (impl_->entered && !impl_->left && !impl_->server.is_running()) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  impl_->server.stop();
+}
 
 void HttpFront::tick() {
   const std::lock_guard lock(impl_->mutex);

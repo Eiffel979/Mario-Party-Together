@@ -43,8 +43,8 @@ class HttpFront {
 
   // Binds; port 0 picks a free one. The bound port, or nothing on failure.
   std::optional<int> bind(const std::string& address, int port);
-  void run();   // serves until stop()
-  void stop();  // from any thread
+  void run();   // serves until stop(); once
+  void stop();  // from any thread, also before run()
 
   // Expires rooms while no request comes.
   void tick();
