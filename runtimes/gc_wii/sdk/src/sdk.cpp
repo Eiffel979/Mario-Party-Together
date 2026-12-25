@@ -1205,6 +1205,15 @@ Result Sdk::loadState(std::span<const std::byte> state) {
   }
   impl_->pcm.clear();
   impl_->fault.clear();
+  // What a step that faulted left on the host side. After a fault in an interrupt handler at a call
+  // boundary, irq_return_slot still points into the interrupted thread's abandoned stack, and the loaded
+  // interrupt coroutine would switch back there. No step is running (checkState), so all of these are idle.
+  impl_->irq_return_slot = nullptr;
+  impl_->host_call = {};
+  impl_->in_host_call = false;
+  mpt_gc_host_sp = nullptr;
+  mpt_gc_overflow_frame = 0;
+  mpt_gc_overflow_sp = 0;
   recomputeEarliest();
   osSyncGlobalsFromState();
   return Result::success();

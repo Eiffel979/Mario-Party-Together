@@ -310,7 +310,8 @@ struct Sdk::Impl {
   mutable Sdk::ScrubReport scrub;
   // Set while a call boundary runs due interrupts on the interrupt coroutine's stack: where the
   // interrupted caller's stack pointer was saved, which that coroutine switches back to. Transient
-  // (only inside one SDK call), never in a save state.
+  // (only inside one SDK call), never in a save state. A fault in such a handler leaves it set:
+  // loadState clears it.
   void** irq_return_slot = nullptr;
   std::vector<detail::DvdEntry> dvd;
   std::string fault;
