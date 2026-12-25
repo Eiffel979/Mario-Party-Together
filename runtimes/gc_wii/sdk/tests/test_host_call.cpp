@@ -26,11 +26,13 @@ using namespace mpt::gc::test;
 
 namespace {
 
+#if defined(_WIN32)  // for the leak test, which needs the thread's stack limits
 __attribute__((noinline)) std::uintptr_t deepHostFrame(int fill) {
   volatile std::uintptr_t frame[96 * 1024 / sizeof(std::uintptr_t)];
   for (std::size_t i = 0; i < sizeof frame / sizeof frame[0]; ++i) frame[i] = reinterpret_cast<std::uintptr_t>(&frame[i]);
   return frame[static_cast<std::size_t>(fill)];
 }
+#endif
 
 OSThread g_thread;
 
