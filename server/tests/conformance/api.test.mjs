@@ -650,6 +650,22 @@ controlled("open rooms count for the publisher and every address seen, whatever 
   refused(await post(b), 429, "too_many_rooms");  // attested when the rooms were published
 });
 
+controlled("a refused PATCH does not make its caller's address the room's", async () => {
+  const [ip, other] = [source(), source()];
+  const lan = (n) => ({ kind: "lan", ip: `192.168.0.${n}`, port: 7 });
+  const manual = { kind: "manual", ip: "192.0.2.250", port: 9 };
+  const kinds = async (from, host) => (await join(from, { room_id: host.room_id, candidates: [] })).json.candidates.map((c) => c.kind);
+  const hosts = [];
+  for (let i = 0; i < 3; ++i) hosts.push(await publish(ip, { candidates: [lan(2)] }));
+  for (const host of hosts) {
+    refused(await call("PATCH", `/v1/rooms/${host.room_id}`, { from: other, token: host.host_token, json: { candidates: [manual] } }),
+      422, "address_not_yours", "candidates");
+  }
+  assert.deepEqual(await kinds(ip, hosts[0]), ["lan"]);  // still one household with the publisher
+  assert.deepEqual(await kinds(other, hosts[0]), []);
+  assert.equal((await call("POST", "/v1/rooms", { from: other, json: room(null) })).status, 201);  // none of the three counts here
+});
+
 controlled("limits per address: PATCH 30 a minute", async () => {
   const host = await publish(source());
   const patch = (from, token = host.host_token) => call("PATCH", `/v1/rooms/${host.room_id}`, { from, token, json: { state: "lobby" } });

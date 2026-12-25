@@ -39,6 +39,10 @@ because GitHub creates a missing one without any protection.
 branch at `main`. The tests run first; then approve the deployment when it asks for a review. Later merges
 that change the Worker start it by themselves.
 
+Only one run goes on at a time, so a run that waits for your approval should hold back a newer one (GitHub's
+documented behaviour; not tried here yet). If you do not want the waiting run, reject it, and the newer
+one starts. If none is left, choose *Run workflow* again.
+
 If a token ever shows up anywhere, delete it in Cloudflare and repeat step 3. To stop deployments,
 delete the variable. To take the service down, delete the Worker in Cloudflare; hosted games keep
 running without it.
