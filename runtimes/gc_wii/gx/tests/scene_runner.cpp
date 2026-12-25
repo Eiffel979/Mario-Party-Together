@@ -5,16 +5,21 @@
 //
 //   mpt_gx_scenes[_null] --out <dir> [--frames N] [--scale S] [--api automatic|d3d12|vulkan|d3d11|dawn_null]
 //                        [--allow-software-adapter] [--png] [--check-probes <golden file> [--tolerance T]]
-//                        [--keep-cache]
+//                        [--keep-cache] [--game-thread]
 //
 // --keep-cache keeps <dir>/cache (the pipeline and shader caches) from the last run instead of starting
 // empty, for cold-against-warm comparisons. The Dawn build then prints, on stdout, the wall time of the
 // whole run and of each scene's first frame, and aurora's pipeline counters: a harness measurement only.
 //
+// --game-thread draws every scene on an SDK game thread, on its arena stack, as the game does. Every column
+// must be the same as without it, and nothing may write below that stack (issue #188): the run fails if a
+// step faults, or if a save state's scrub reports stray bytes.
+//
 // The GX-side columns (gx, stream, bytes) must be identical between the null and dawn renderers (G-c),
 // and between runs. The img column must be identical between two dawn runs on one machine (G-e).
 #include "scenes.hpp"
 
+#include "mpt/gc/sdk.h"
 #include "mpt/gx/renderer.h"
 
 #include <dolphin/gx.h>
@@ -34,6 +39,7 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <memory>
 #include <sstream>
 #include <string>
 #include <tuple>
@@ -43,6 +49,9 @@
 #endif
 
 namespace fs = std::filesystem;
+
+// Declared here: mpt_gc/vi.h and aurora's dolphin headers both define GXRenderModeObj.
+extern "C" void VIWaitForRetrace(void);
 
 namespace {
 XXH3_state_t* g_stream = nullptr;
@@ -74,6 +83,15 @@ void write_png(const fs::path& path, const mpt::gx::FrameImage& f) {
 }
 #endif
 
+// --game-thread: the root SDK thread draws the scene the runner chose, one per frame.
+void (*g_draw)() = nullptr;
+void game_main(void*) {
+  for (;;) {
+    g_draw();
+    VIWaitForRetrace();
+  }
+}
+
 using ProbeKey = std::tuple<std::string, int, int>;
 struct Rgba {
   int r, g, b, a;
@@ -88,6 +106,7 @@ int main(int argc, char** argv) {
   int tolerance = 8;
   bool png = false;
   bool keep_cache = false;
+  bool game_thread = false;
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
     auto next = [&]() -> std::string { return i + 1 < argc ? argv[++i] : std::string{}; };
@@ -97,6 +116,7 @@ int main(int argc, char** argv) {
     else if (a == "--api") config.api = parse_api(next());
     else if (a == "--png") png = true;
     else if (a == "--keep-cache") keep_cache = true;
+    else if (a == "--game-thread") game_thread = true;
     else if (a == "--allow-software-adapter") config.allow_software_adapter = true;
     else if (a == "--check-probes") golden = next();
     else if (a == "--tolerance") tolerance = std::atoi(next().c_str());
@@ -122,6 +142,14 @@ int main(int argc, char** argv) {
   GXInit(nullptr, 0);
   aurora::gx::fifo::g_processObserver = observe;
   g_stream = XXH3_createState();
+  std::unique_ptr<mpt::gc::Sdk> sdk;
+  if (game_thread) {
+    const mpt::Result r = mpt::gc::Sdk::create({}, &game_main, nullptr, sdk);
+    if (!r.ok()) {
+      std::fprintf(stderr, "sdk: %s\n", r.error().c_str());
+      return 3;
+    }
+  }
 
   std::ofstream res(out / "results.txt", std::ios::binary | std::ios::trunc);
   // aurora_pinned=0 marks a run that must not be used to record golden_probes.txt (ADR 0009 section 1).
@@ -134,7 +162,17 @@ int main(int argc, char** argv) {
       XXH3_64bits_reset(g_stream);
       g_streamBytes = 0;
       renderer->begin_frame();
-      scene.draw();
+      if (sdk) {
+        g_draw = scene.draw;
+        mpt::InputFrame input;
+        input.frame = sdk->frame();
+        if (sdk->stepFrame(input) != mpt::gc::StepStatus::running) {
+          std::fprintf(stderr, "scene %s frame %d: %s\n", scene.name, f, sdk->fault().c_str());
+          return 5;
+        }
+      } else {
+        scene.draw();
+      }
       mpt::gx::FrameImage image;
       renderer->end_frame(&image);
       if (f == 0 && keep_cache) {
@@ -166,6 +204,14 @@ int main(int argc, char** argv) {
     }
   }
   res.close();
+  if (sdk) {
+    if (sdk->saveState().empty() || sdk->lastScrub().stray != 0) {
+      std::fprintf(stderr, "%llu bytes were written below the game's stack\n",
+                   static_cast<unsigned long long>(sdk->lastScrub().stray));
+      return 5;
+    }
+    std::printf("game thread: nothing below the stacks\n");
+  }
   if (keep_cache) {
     const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - run_start).count();
 #ifdef MPT_GX_TEST_PNG

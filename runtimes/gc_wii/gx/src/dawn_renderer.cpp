@@ -5,6 +5,7 @@
 // The shim provides the symbols aurora's lib/gx, lib/gfx and lib/webgpu take from aurora_core:
 // g_config, log_internal, the window queries (there is no window), the surface descriptor helper
 // (unused without a surface) and vi::configured_fb_size (always the logical size).
+#include "mpt/gc/host_call.h"
 #include "mpt/gx/renderer.h"
 
 #include <aurora/aurora.h>
@@ -38,7 +39,10 @@ namespace aurora {
 AuroraConfig g_config{};
 void log_internal(AuroraLogLevel level, const char* module, const char* message, unsigned int len) noexcept {
   if (level >= LOG_WARNING) {
-    std::fprintf(stderr, "[gx %d] %s: %.*s\n", static_cast<int>(level), module, static_cast<int>(len), message);
+    // The front end logs too, on a game stack.
+    mpt::gc::onHostStack([&] {
+      std::fprintf(stderr, "[gx %d] %s: %.*s\n", static_cast<int>(level), module, static_cast<int>(len), message);
+    });
   }
 }
 }  // namespace aurora
@@ -265,6 +269,7 @@ class DawnRenderer final : public Renderer {
   }
 
   void reset_for_load_state() override {
+    abandon_recording();
     aurora::gfx::gpu_synchronize();
     aurora::gx::reset_caches_for_load_state();
     aurora::gfx::clear_caches();

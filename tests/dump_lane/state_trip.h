@@ -11,8 +11,9 @@
 //       game (its whole saveState) unchanged. A load that slipped through would show, since the body
 //       is from another frame. The run then goes on and must still match every later checkpoint.
 //       Each save also prints the module's scrub report (ADR 0014 rule 2) and fails the run if a stack
-//       was unresolved, or if the title stacks the scrub found are not the libco records counted by a
-//       plain scan of the written arena for libco's magic (libco_records, independent of HuMem).
+//       was unresolved, if anything was written below the stacks (issue #188), or if the title stacks
+//       the scrub found are not the libco records counted by a plain scan of the written arena for
+//       libco's magic (libco_records, independent of HuMem).
 //   --verify-replay R --state-resume FILE
 //       A fresh process: starts the session from R's header, loads FILE, and plays R's inputs from the
 //       state's frame, comparing the state hash at every later checkpoint with R's trail (the run that
@@ -225,7 +226,7 @@ inline std::size_t libco_records(const SaveState& s) {
 // The module's scrub report (abi.cpp buildState, through the report sink), one per saveState.
 struct ScrubLine {
   bool seen = false;
-  unsigned long long stacks = 0, whole = 0, fresh = 0, home = 0, unresolved = 0, bytes = 0;
+  unsigned long long stacks = 0, whole = 0, fresh = 0, home = 0, unresolved = 0, bytes = 0, stray = 0;
   unsigned long long title_stacks = 0, processes = 0, with_records = 0;
 };
 
@@ -243,6 +244,7 @@ inline void capture_scrub(void* user, const char* text) {
   };
   l.seen = field(" stacks ", l.stacks) && field(" whole ", l.whole) && field(" fresh ", l.fresh) &&
            field(" home ", l.home) && field(" unresolved ", l.unresolved) && field(" bytes ", l.bytes) &&
+           field(" stray ", l.stray) &&
            field("title stacks ", l.title_stacks) && field("processes ", l.processes) &&
            field("with records ", l.with_records);
   *line = l;
@@ -252,12 +254,14 @@ inline void capture_scrub(void* user, const char* text) {
 // scrubbed. A stack the walk misses is not "unresolved", it is absent, so the title stacks are
 // compared with the libco records a byte scan of the written state finds (libco_records), which
 // shares no code with the walk. The module's own process count (processes, with records) shares the
-// walk's HuMem code and is printed for reference.
+// walk's HuMem code and is printed for reference. `stray` counts bytes written below the root thread's
+// stack, where nothing belongs: a host library's frame that ran off it (issue #188).
 inline bool check_scrub(const ScrubLine& l, std::size_t records) {
-  const bool ok = l.seen && l.unresolved == 0 && l.title_stacks == records;
+  const bool ok = l.seen && l.unresolved == 0 && l.stray == 0 && l.title_stacks == records;
   std::printf("dump lane: scrub: stacks %llu, whole %llu, fresh %llu, home areas %llu, unresolved %llu, painted %llu "
-              "bytes; title stacks %llu, libco records by scan %zu; HuPrc processes %llu (with records %llu): %s\n",
-              l.stacks, l.whole, l.fresh, l.home, l.unresolved, l.bytes, l.title_stacks, records, l.processes,
+              "bytes, stray below the stacks %llu; title stacks %llu, libco records by scan %zu; HuPrc processes %llu "
+              "(with records %llu): %s\n",
+              l.stacks, l.whole, l.fresh, l.home, l.unresolved, l.bytes, l.stray, l.title_stacks, records, l.processes,
               l.with_records, !l.seen ? "NO REPORT" : ok ? "ok" : "FAIL");
   return ok;
 }

@@ -6,12 +6,14 @@
 #include "scenes.hpp"
 
 #include <dolphin/gx.h>
+#include <dolphin/gx/GXAurora.h>
 #include <dolphin/mtx.h>
 
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <utility>
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -324,6 +326,41 @@ void scene_display_list() {
   }
 }
 
+// A little-endian list goes to the command processor straight from the game's stack, not through the FIFO.
+// Only the command words differ from a recorded list: vertex data is big-endian in both.
+void scene_display_list_le() {
+  GXSetCopyClear(GXColor{0, 30, 30, 255}, GX_MAX_Z24);
+  base_state();
+  // Everything below is sent before the list is recorded, so the list holds only the draw.
+  quad(0, 400, 40, 440, kGrey);
+  auto* list = static_cast<uint8_t*>(arena_alloc(256));
+  GXBeginDisplayList(list, 256);
+  quad_c(20, 20, 100, 100, -1.f, kRed, kGreen, kBlue, kWhite);
+  const uint32_t size = GXEndDisplayList();
+  if (list[0] != (static_cast<uint8_t>(GX_QUADS) | static_cast<uint8_t>(GX_VTXFMT0)) || list[2] != 4) {
+    std::fprintf(stderr, "display_list_le: the list does not start with its draw\n");
+    std::abort();
+  }
+  std::swap(list[1], list[2]);  // the vertex count
+  for (int i = 0; i < 3; ++i) {
+    Mtx m;
+    MTXTrans(m, 40.f + 180.f * i, 100.f + 80.f * i, 0.f);
+    GXLoadPosMtxImm(m, GX_PNMTX0);
+    GXCallDisplayListLE(list, size);
+  }
+}
+
+// Draws while an off-screen frame buffer is bound go there, and the picture goes on unchanged after it.
+void scene_offscreen() {
+  GXSetCopyClear(GXColor{40, 0, 0, 255}, GX_MAX_Z24);
+  base_state();
+  quad(40, 40, 200, 200, kGreen);
+  GXCreateFrameBuffer(320, 240);
+  quad(0, 0, 640, 480, kYellow);
+  GXRestoreFrameBuffer();
+  quad(300, 40, 460, 200, kBlue);
+}
+
 void* g_copyFull = nullptr;
 void* g_copyPart = nullptr;
 void scene_copy_tex() {
@@ -486,6 +523,9 @@ const std::vector<Scene>& scenes() {
       {"ztexture", scene_ztexture, {{160, 240}, {480, 240}, {160, 100}}},
       {"depth_copy_ztexture", scene_depth_copy_ztexture, {{160, 240}, {480, 240}, {160, 100}}},
       {"efb_alpha_not_in_picture", scene_efb_alpha_not_in_picture, {{20, 20}, {170, 240}, {470, 240}}},
+      // New scenes go last: the arena addresses in the stream hashes above stay the same.
+      {"display_list_le", scene_display_list_le, {{65, 125}, {100, 160}, {280, 240}, {20, 420}, {600, 40}}},
+      {"offscreen", scene_offscreen, {{120, 120}, {380, 120}, {600, 400}}},
   };
   return s;
 }

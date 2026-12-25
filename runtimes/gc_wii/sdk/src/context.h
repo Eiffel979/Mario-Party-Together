@@ -38,6 +38,17 @@ void* make_context(void* stack_lo, std::size_t stack_size, ContextEntry entry, v
 // Returns when something switches back to the saved context.
 extern "C" void mpt_gc_switch_context(void** save_sp, void* load_sp);
 
+// The host context that is waiting for a game context to come back, while one runs (sdk.cpp's resumeSlot);
+// null otherwise. A global, because __chkstk (context.cpp, Windows) reads it: a frame that does not fit
+// on the running context's stack goes there instead, before anything is written, and leaves the frame's
+// size and the stack pointer it was wanted at in the two variables below it (size 0: no overflow).
+extern "C" void* mpt_gc_host_sp;
+extern "C" std::uint64_t mpt_gc_overflow_frame;
+extern "C" std::uint64_t mpt_gc_overflow_sp;
+// The live SDK's arena, null without one: how __chkstk tells a game stack from any other.
+extern "C" const void* mpt_gc_arena_lo;
+extern "C" const void* mpt_gc_arena_hi;
+
 // The saved frame's size from the saved stack pointer up to and including the return address
 // (272 bytes on Win64, 64 on SysV), and the size of the home area the caller of the switch reserved
 // just above it (32 bytes on Win64, none on SysV). For the save-state scrub (ADR 0014 rule 2).
