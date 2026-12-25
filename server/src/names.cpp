@@ -9,15 +9,13 @@
 
 #include <nlohmann/json.hpp>
 
+#include "mpt/net/text.h"
 #include "name_filter_json.h"  // server/data/name_filter.json, embedded by CMake
 
 namespace mpt::server {
 
 namespace {
 
-struct Range {
-  char32_t first, last;
-};
 struct CombiningClass {
   char32_t first, last;
   std::uint8_t ccc;
@@ -46,21 +44,6 @@ const typename Table::value_type* findRange(const Table& table, char32_t cp) {
 std::uint8_t combiningClass(char32_t cp) {
   const auto* c = findRange(kCombining, cp);
   return c != nullptr ? c->ccc : std::uint8_t{0};
-}
-
-std::u32string decode(std::string_view s) {
-  std::u32string out;
-  for (std::size_t i = 0; i < s.size();) {
-    const auto b = static_cast<unsigned char>(s[i]);
-    const std::size_t len = b < 0x80 ? 1 : b < 0xE0 ? 2 : b < 0xF0 ? 3 : 4;
-    char32_t cp = len == 1 ? b : static_cast<char32_t>(b & (0x7F >> len));
-    for (std::size_t k = 1; k < len && i + k < s.size(); ++k) {
-      cp = (cp << 6) | (static_cast<unsigned char>(s[i + k]) & 0x3F);
-    }
-    out += cp;
-    i += len;
-  }
-  return out;
 }
 
 std::string encode(std::u32string_view s) {
@@ -168,7 +151,7 @@ const Filter& filter() {
     j.at("anywhere").get_to(out.anywhere);
     j.at("word").get_to(out.word);
     for (const auto& [from, to] : j.at("lookalikes").items()) {
-      out.lookalikes[decode(from).at(0)] = to.get<std::vector<std::string>>();
+      out.lookalikes[net::decodeUtf8(from).at(0)] = to.get<std::vector<std::string>>();
     }
     return out;
   }();
@@ -220,12 +203,12 @@ bool isSpace(char32_t c) {
 
 }  // namespace
 
-std::string toNfc(std::string_view utf8) { return encode(nfc(decode(utf8))); }
-std::string toNfkd(std::string_view utf8) { return encode(decompose(decode(utf8), true)); }
+std::string toNfc(std::string_view utf8) { return encode(nfc(net::decodeUtf8(utf8))); }
+std::string toNfkd(std::string_view utf8) { return encode(decompose(net::decodeUtf8(utf8), true)); }
 
 std::optional<std::string> cleanName(std::string_view utf8, std::size_t max) {
-  const std::u32string raw = decode(utf8);
-  if (std::any_of(raw.begin(), raw.end(), [](char32_t c) { return findRange(kRefused, c) != nullptr; })) {
+  const std::u32string raw = net::decodeUtf8(utf8);
+  if (std::any_of(raw.begin(), raw.end(), net::isRefusedCodePoint)) {
     return std::nullopt;
   }
   const std::u32string name = nfc(raw);
@@ -238,7 +221,7 @@ std::optional<std::string> cleanName(std::string_view utf8, std::size_t max) {
 }
 
 bool isBlocked(std::string_view utf8) {
-  const std::u32string chars = decompose(decode(utf8), true);
+  const std::u32string chars = decompose(net::decodeUtf8(utf8), true);
   return blockedAs(chars, 0) || blockedAs(chars, 1);
 }
 

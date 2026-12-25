@@ -187,6 +187,22 @@ TEST_CASE("room host: publishes, listens, and hands over each joiner once") {
   CHECK(h.poll<EvJoiner>().empty());
 }
 
+TEST_CASE("room host: an invite code has one form") {
+  for (const std::string code : {"0123-WXYZ", "ABCDEFGH", "ABCD-EFG", "ABCD-EFGHJ", "abcd-efgh", "ABCD-EFGU", "ABC-DEFGH", ""}) {
+    CAPTURE(code);
+    Host h;
+    h.host.open(description(), {4, 1, 2, 1}, kHere);
+    h.host.poll(h.now);
+    json p = published();
+    p["invite_code"] = code;
+    h.http.answer("POST /v1/rooms", 201, p);
+    const bool ok = code == "0123-WXYZ";
+    CHECK(h.poll<EvPublished>().size() == (ok ? 1u : 0u));
+    h.host.poll(h.now);
+    CHECK((h.http.find("DELETE /v1/rooms/" + kRoomId) == nullptr) == ok);  // useless without a code
+  }
+}
+
 TEST_CASE("room host: an empty answer that comes at once does not make it hurry") {
   Host h;
   h.opened();
@@ -543,6 +559,13 @@ TEST_CASE("room browser: an answer that breaks the format is an error, never dat
       std::string(20'000, '['),
       broken([](json& r) { r.erase("module_sha256"); }), broken([](json& r) { r["room_id"] = "../x"; }),
       broken([](json& r) { r["name"] = std::string(129, 'x'); }), broken([](json& r) { r["name"] = "a\nb"; }),
+      broken([](json& r) { r["name"] = "a\xC2\x9B" "b"; }),          // U+009B, a C1 control
+      broken([](json& r) { r["name"] = "a\xE2\x80\xAE" "b"; }),      // U+202E, right-to-left override
+      broken([](json& r) { r["name"] = "a\xE2\x81\xA6" "b"; }),      // U+2066, left-to-right isolate
+      broken([](json& r) { r["name"] = "a\xE2\x80\x8B" "b"; }),      // U+200B, zero-width space
+      broken([](json& r) { r["name"] = "a\xF3\xA0\x81\x81" "b"; }),  // U+E0041, a tag
+      broken([](json& r) { r["ruleset_summary"]["preset"] = "\xE2\x80\xAE"; }),
+      broken([](json& r) { r["ruleset_summary"]["options"][0] = "\xE2\x80\xAE"; }),
       broken([](json& r) { r["seats"]["free"] = 9; }), broken([](json& r) { r["seats"]["free"] = -1; }),
       broken([](json& r) { r["seats"]["free"] = 18'446'744'073'709'551'615u; }), broken([](json& r) { r["seats"] = 4; }),
       broken([](json& r) { r["age_s"] = 1.5; }), broken([](json& r) { r["password_required"] = true; }),

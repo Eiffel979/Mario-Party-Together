@@ -7,6 +7,7 @@
 #include <sodium.h>
 
 #include "api_call.h"
+#include "mpt/net/text.h"
 
 namespace mpt::net::rooms {
 
@@ -31,20 +32,31 @@ const json& member(const json& o, const char* key) {
   return *it;
 }
 
-// Text to show or compare: at most `max` bytes (the parser checked the UTF-8), no control characters.
+// Text to show or compare: at most `max` bytes, and only characters the service allows in a room's name
+// (§5.4). The parser checked the UTF-8.
 std::string text(const json& v, std::size_t max) {
   if (!v.is_string()) throw BadAnswer{};
   std::string s = v.get<std::string>();
   if (s.size() > max) throw BadAnswer{};
-  for (const char c : s) {
-    if (static_cast<unsigned char>(c) < 0x20 || c == 0x7F) throw BadAnswer{};
-  }
+  const std::u32string chars = decodeUtf8(s);
+  if (std::any_of(chars.begin(), chars.end(), isRefusedCodePoint)) throw BadAnswer{};
   return s;
 }
 
 std::string hexText(const json& v, std::size_t length) {
   std::string s = text(v, length);
   if (s.size() != length || !std::all_of(s.begin(), s.end(), isLowerHex)) throw BadAnswer{};
+  return s;
+}
+
+// XXXX-XXXX in Crockford's base 32 (§5.3).
+std::string inviteCode(const json& v) {
+  constexpr std::string_view kAlphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+  std::string s = text(v, 9);
+  if (s.size() != 9) throw BadAnswer{};
+  for (std::size_t i = 0; i < s.size(); ++i) {
+    if (i == 4 ? s[i] != '-' : kAlphabet.find(s[i]) == std::string_view::npos) throw BadAnswer{};
+  }
   return s;
 }
 
@@ -273,10 +285,10 @@ struct RoomHost::Impl {
     std::optional<RoomError> error = std::move(answer->error);
     if (!error) {
       try {
-        Published p = readPublished(answer->body);
-        const std::string code = text(member(answer->body, "invite_code"), 16);
-        out.push_back(EvPublished{p.id, code});
-        published = std::move(p);
+        old = readPublished(answer->body);  // to be removed, if the rest of the answer is no good
+        const std::string code = inviteCode(member(answer->body, "invite_code"));
+        published = std::exchange(old, std::nullopt);
+        out.push_back(EvPublished{published->id, code});
         accepted = offered;
         was_published = true;
         publish_retry.ok();

@@ -43,6 +43,7 @@ add_library(mpt_net_transport
   src/rate_limit.cpp
   src/stun_client.cpp
   src/candidates.cpp
+  src/text.cpp
   src/resolver.cpp
   src/upnp.cpp
   src/upnp_miniupnpc.cpp

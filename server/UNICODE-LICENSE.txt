@@ -1,5 +1,6 @@
-server/src/unicode_data.inc and server/worker/src/unicode_ranges.ts are generated from the Unicode
-Character Database, version 15.1 (server/tools/gen_unicode.py). That data is under this license
+server/src/unicode_data.inc, server/worker/src/unicode_ranges.ts and net/src/unicode_refused.inc are
+generated from the Unicode Character Database, version 15.1 (server/tools/gen_unicode.py). That data is
+under this license
 (SPDX: Unicode-3.0):
 
 UNICODE LICENSE V3
