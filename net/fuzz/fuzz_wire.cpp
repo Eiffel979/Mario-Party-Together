@@ -565,6 +565,7 @@ void fuzzLobby(std::span<const std::byte> in) {
   (void)roundTrip<lb::Ready>(in, lb::decodeReady, lb::encodeReady);
   if (const auto g = roundTrip<lb::Go>(in, lb::decodeGo, lb::encodeGo)) require(g->start_frame == 0 && g->start_id != 0);
   (void)roundTrip<lb::StartId>(in, lb::decodeStartCancelled, lb::encodeStartCancelled);
+  (void)roundTrip<lb::StartFailed>(in, lb::decodeStartFailed, lb::encodeStartFailed);
   (void)roundTrip<lb::RejoinKey>(in, lb::decodeRejoinKey, lb::encodeRejoinKey);
   // A save-media header (item 7), checked against the StartSession that would announce it.
   if (const auto h = mpt::net::lockstep::decodeTransferBegin(in)) {
