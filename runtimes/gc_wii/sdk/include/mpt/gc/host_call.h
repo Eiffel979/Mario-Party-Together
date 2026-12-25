@@ -12,6 +12,11 @@
 // - The call runs with the SDK's MXCSR, as on a game stack; the host's comes back afterwards.
 // - The function must not make SDK calls that can switch or block (every OS*/VI*/DVD* entry point that
 //   is a call boundary). That faults the runtime, as does an exception that leaves the function.
+// - A fault raised inside the call (one of those, or requireHostStack's) leaves it by a C++ exception. The
+//   extern "C" SDK functions count as functions that do not throw (/EHsc), so a frame that called one may
+//   be left without running its destructors. So hold no lock and own nothing that must be released across
+//   an SDK call in there. On a game stack requireHostStack never returns after a fault: call it before
+//   taking a lock.
 // - No state can be saved during the call: Sdk::saveState refuses inside a frame step.
 #pragma once
 
