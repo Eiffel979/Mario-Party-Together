@@ -2258,7 +2258,7 @@ Frame begin and end, buffer maps, presentation, opening the SQLite caches and th
 
 **Cost** (a small benchmark, five alternating runs of the old and new SDK; other programs were using 55 to 75 % of the CPU, so the numbers are approximate): about 3 µs per step, 0.07 µs per thread switch and 0.04 µs per host call. A frame is 16,683 µs.
 
-**Tests (public CI, synthetic code only):** `sdk/tests/test_stack_overflow.cpp` and `test_host_call.cpp`, and in the GX tests the scenes run from a game thread (`--game-thread`, null and Dawn), which must give the host-thread run's results. The six overflow cases fail on the SDK of `e3632c9`. With aurora unpatched, the new checks stop the Dawn game-thread scenes with a stack overflow fault.
+**Tests (public CI, synthetic code only):** `sdk/tests/test_stack_overflow.cpp`, `test_host_call.cpp`, `test_stack_probe.cpp` (registers, page touching and host threads of the `__chkstk`) and `test_fault_recovery.cpp` (a load after a fault in an interrupt handler), `gx/tests/test_recording.cpp`, and in the GX tests the scenes run from a game thread (`--game-thread`, null and Dawn), which must give the host-thread run's results. Two scenes cover a little-endian display list called from the game thread and off-screen frame buffers. The six overflow cases fail on the SDK of `e3632c9`. With aurora unpatched, the new checks stop the Dawn game-thread scenes with a stack overflow fault.
 
 **Evidence** (2026-12-24, recipe builds: null `mp4-58b48fc4620fdf4e`, Dawn `mp4-673852169ee7b4cb`, reference party R1 with 3,897 checkpoints):
 
@@ -2270,8 +2270,17 @@ Frame begin and end, buffer maps, presentation, opening the SQLite caches and th
 | Dawn, warm cache, saves at 5,000, 12,500 and 150,000 | 3,897 of 3,897, `stray` 0 |
 | Dawn, the frame 150,000 state in a fresh process | 1,397 of 1,397 to the end |
 
+After qa's review (`d357fc6`; recipe builds: null `mp4-d4d581794f6fac46`, Dawn `mp4-978488dfe5d8f769`):
+
+| Run | Result |
+|---|---|
+| Null, saves at frames 5,000, 12,500, 60,000 and 150,000, 32 refusals | 3,897 of 3,897, `stray` 0 |
+| Null, the frame 60,000 state in a fresh process | 2,897 of 2,897 to the end |
+| Dawn (D3D12), whole party, saves at 5,000, 12,500 and 150,000 | 3,897 of 3,897, `stray` 0 |
+| Dawn, the frame 150,000 state in a fresh process | 1,397 of 1,397 to the end |
+
 - Game behaviour did not change: every checkpoint equals the trail recorded before the change, and the null and Dawn hashes agree at the saved frames.
 - In the saved files, the 40 KiB below the stacks are zero. The Dawn and null states differ only in words that hold module addresses (fixed base, another build) and in words made from the build's stack guard constant. None is a host address.
 - GX scenes on Dawn: results identical to the ones recorded before the change.
-- Linux CI builds the module (compile only) and passes the SDK and null-backend GX tests. The SDK tests pass under ASan (128 cases; the probe tests are left out there).
+- Linux CI builds the module (compile only) and passes the SDK and null-backend GX tests. The SDK tests pass under ASan (131 cases; the probe tests are left out there).
 - Not run: the game on Linux, a full ASan build of the module, and Dawn on Vulkan.
