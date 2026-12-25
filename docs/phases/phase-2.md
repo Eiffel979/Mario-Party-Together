@@ -140,7 +140,7 @@ One owner each. "Test" says how the item is accepted. Items marked **(G2b)** wai
 | P2-34 | Handshake and lobby protocol: the §3.2 checks, sending the host's save media, seats, ready, the host's ruleset and seed, start. | P2-20, P2-31 | Refusal tests (O4). |
 | P2-38 | Host-side session recording: the host writes the ADR 0006 replay (with the ruleset and save-media hash in the header) and each peer keeps its hash trail. | P2-03, P2-33 | O8: `--verify-replay` of an O2 host replay in a separate process. |
 | P2-35 | **(G2b)** Recovery and rejoin as ADR 0014 specifies. The host ends the session cleanly when recovery is not possible. | P2-01, P2-33 | O3, O6 tests. |
-| P2-36 | **Room-listing service** in `server/`: publish, heartbeat, list (with `module_sha256`, #189), join by code, endpoint exchange, expiry and rate limits. One process self-hosted. A deploy recipe for the free host chosen in ADR 0015. | P2-30 | Server tests and a fuzz job in CI. |
+| P2-36 | **Room-listing service** in `server/`: publish, heartbeat, list (with `module_sha256`, #189), join by code, endpoint exchange, expiry and rate limits. One process self-hosted. A deploy recipe for the free host chosen in ADR 0015. | P2-30 | Server tests in CI. The CI fuzz job comes with P2-73; until then the fuzz target runs as a replay test. |
 | P2-37 | **NAT traversal client:** STUN against public servers, hole punching through the service, UPnP-IGD, and a manual port or direct address. A clear message when both NATs are symmetric (no TURN, D-3). | P2-31, P2-36 | Loopback tests. A manual internet test before O1. |
 | P2-39 | **Module bytes in the join check** (#189, ADR 0015 amendment items 4 to 6): `Hello`, the refusal reason `module` and `TransferBegin`. Before `enableRecovery` (#168) and O5. | P2-15, P2-34 | Refusal tests (O4). |
 
@@ -159,7 +159,7 @@ One owner each. "Test" says how the item is accepted. Items marked **(G2b)** wai
 ### frontend-ui (`ui/`)
 | # | Item | Depends on | Test |
 |---|---|---|---|
-| P2-60 | Room browser, host-a-room (name, visibility, ruleset), join by code, and the lobby screen. Includes the module-mismatch text and a "rebuild from scratch" action (#189, ADR 0015 amendment item 9). | P2-23, P2-34, P2-36 | Headless UI logic tests. Walkthrough. |
+| P2-60 | Room browser, host-a-room (name, visibility, ruleset), join by code, and the lobby screen. Includes the module-mismatch text and a "rebuild from scratch" action (#189, ADR 0015 amendment item 9), and clear text for `address_not_yours` (a typed address on another connection, for example behind a VPN) and for `EvPublishFailed` when the player's public address changed during play. | P2-23, P2-34, P2-36 | Headless UI logic tests. Walkthrough. |
 | P2-61 | Preset picker and ruleset editor, which show validation messages (including "unsupported"). | P2-40 | Headless tests. Walkthrough. |
 | P2-62 | Netplay overlay: input delay, ping, waiting for a peer, desync and resync progress, disconnect, and host-ends. | P2-33 | Walkthrough. |
 

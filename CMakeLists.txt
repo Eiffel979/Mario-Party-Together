@@ -72,6 +72,8 @@ add_subdirectory(input)
 add_subdirectory(ui)
 # Online play (owner: netplay, ADR 0015). The network simulator has no dependencies.
 add_subdirectory(net)
+# The room-listing service (owner: netplay, ADR 0015 section 5): the self-hosted reference server.
+add_subdirectory(server)
 # GX renderer for runtimes/gc_wii (ADR 0007 §6, P1-14 gate amendment). `null` needs no GPU
 # and no Dawn build; `dawn` needs Dawn installed at MPT_DAWN_PREFIX by
 # runtimes/gc_wii/gx/tools/build_dawn.cmake.

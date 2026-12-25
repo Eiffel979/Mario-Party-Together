@@ -251,6 +251,25 @@ jobs:
           [ -f "$exe.exe" ] && exe="$exe.exe"
           "$py" tests/net/recovery_seeds.py --exe "$exe" --seeds 0-1000
 
+      # P2-36: random requests to both room servers, which must answer alike: the C++ one built above
+      # and the Worker in workerd. Steps, not a job of their own: a second job would have to build
+      # vcpkg's ports and the server again. On one OS: it compares the logic, not the platform.
+      - name: Set up Node for the room servers' comparison
+        if: runner.os == 'Linux'
+        uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+          package-manager-cache: false
+
+      - name: Compare the C++ room server with the Worker
+        if: runner.os == 'Linux'
+        timeout-minutes: 10
+        env:
+          MPT_ROOMS_SERVER: ${{ github.workspace }}/build/${{ matrix.preset }}/server/mpt_room_test_server
+        run: |
+          (cd server/worker && npm ci --ignore-scripts)
+          node --disable-warning=ExperimentalWarning server/tests/conformance/differential.mjs
+
       # E10's record (docs/phases/phase-1.md section 4): which test and case covers each synthetic
       # SDK-layer item on this OS. The Test step above already ran the check; this prints its map.
       - name: E10 coverage map
