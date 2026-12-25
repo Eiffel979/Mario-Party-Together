@@ -59,7 +59,8 @@ struct UiHost {
   std::filesystem::path cache_dir;    // BuildCache root
   std::filesystem::path known_dumps;  // known_dumps.json next to the executable
   std::function<SessionStatus()> status;
-  // Starts an online game after the lobby's Go. Queued like IShellCommands::requestStart, and a
+  // Starts an online game after the lobby's Go. The lobby must have used SDL_GetTicksNS() / 1000 as
+  // its time (online_game.h, OnlineParts). Queued like IShellCommands::requestStart, and a
   // failure is reported the same way (SessionStatus::start_failures, last_error).
   std::function<void(std::unique_ptr<OnlineStart>)> start_online;
   // The online game of the current session, or null. Valid until the next shell loop iteration.

@@ -35,15 +35,23 @@ std::uint64_t OnlineGame::Stepper::partyDigest() {
   return session ? ls::SessionStepper(*session).partyDigest() : 0;
 }
 
-std::unique_ptr<OnlineGame> OnlineGame::create(OnlineParts parts, Session& session, LocalPads pads,
+std::unique_ptr<OnlineGame> OnlineGame::create(OnlineParts&& parts, Session& session, LocalPads pads,
                                                AfterStep after_step) {
   if (!parts.endpoint) return nullptr;
   if (parts.self != ls::kHostPeer && !parts.peers.contains(ls::kHostPeer)) return nullptr;
+  const std::uint8_t mine = ls::seatMaskOf(parts.seats, parts.self);
+  unsigned used = 0;
+  for (std::size_t seat = 0; seat < parts.local_pads.size(); ++seat) {
+    if ((mine >> seat & 1u) == 0) continue;
+    const std::uint8_t pad = parts.local_pads[seat];
+    if (pad >= kMaxPlayers || (used >> pad & 1u) != 0) return nullptr;
+    used |= 1u << pad;
+  }
   return std::unique_ptr<OnlineGame>(
       new OnlineGame(std::move(parts), session, std::move(pads), std::move(after_step)));
 }
 
-OnlineGame::OnlineGame(OnlineParts parts, Session& session, LocalPads pads, AfterStep after_step)
+OnlineGame::OnlineGame(OnlineParts&& parts, Session& session, LocalPads pads, AfterStep after_step)
     : parts_(std::move(parts)), pads_(std::move(pads)) {
   stepper_.session = &session;
   stepper_.after_step = std::move(after_step);
@@ -72,24 +80,31 @@ OnlineGame::OnlineGame(OnlineParts parts, Session& session, LocalPads pads, Afte
 void OnlineGame::abandon(OnlineParts& parts, std::uint64_t now_us) {
   if (!parts.endpoint) return;
   for (const auto& [peer, connection] : parts.peers) parts.endpoint->close(connection, net::CloseReason::normal);
+  if (parts.door) {
+    for (const auto& [connection, since] : parts.door->handoff.awaiting) {
+      parts.endpoint->close(connection, net::CloseReason::normal);
+    }
+    for (const auto& [connection, deadline] : parts.door->handoff.closing) {
+      parts.endpoint->close(connection, net::CloseReason::normal);
+    }
+  }
   (void)parts.endpoint->poll(now_us);  // sends the Closes
 }
 
 OnlineGame::~OnlineGame() = default;
 
-// The k-th seat of this PC plays with its k-th port. Mapping a player's chosen device to a seat is
-// P2-50. With a UI screen up, the seats stay connected and at rest.
+// Each seat of this PC plays with the pad the lobby agreed. Which device is which pad is P2-50.
+// With a UI screen up, the seats stay connected and at rest.
 ls::Pads OnlineGame::sample(std::uint64_t t) const {
   ls::Pads out = ls::idlePads(parts_.seats);
   if (ui_focus_ || !pads_) return out;
   const ls::Pads ports = pads_(t);
   const std::uint8_t mine = ls::seatMaskOf(parts_.seats, parts_.self);
-  std::size_t port = 0;
   for (std::size_t seat = 0; seat < out.size(); ++seat) {
     if ((mine >> seat & 1u) == 0) continue;
     // A seat's connected bit never follows the device: unplugging a pad is not a game input here.
     const auto connected = out[seat].connected;
-    out[seat] = ports[port++];
+    out[seat] = ports[parts_.local_pads[seat]];
     out[seat].connected = connected;
   }
   return out;
@@ -135,6 +150,16 @@ void OnlineGame::detach() {
 
 bool OnlineGame::ended() const {
   return (host_ ? host_->state() : peer_->state()) == ls::SessionState::ended;
+}
+
+bool OnlineGame::playing() const {
+  return (host_ ? host_->state() : peer_->state()) == ls::SessionState::running;
+}
+
+void OnlineGame::close_now(std::uint64_t now_us) {
+  stop();
+  for (const auto& [peer, connection] : parts_.peers) parts_.endpoint->close(connection, net::CloseReason::normal);
+  (void)parts_.endpoint->poll(now_us);
 }
 
 bool OnlineGame::closed() const {

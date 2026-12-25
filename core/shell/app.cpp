@@ -337,7 +337,10 @@ class Shell final : public IShellCommands {
       s.replay_path = replay_path_;
       return s;
     };
-    host.start_online = [this](std::unique_ptr<OnlineStart> start) { pending_online_ = std::move(start); };
+    host.start_online = [this](std::unique_ptr<OnlineStart> start) {
+      drop_pending_online();
+      pending_online_ = std::move(start);
+    };
     host.online_game = [this] { return online_.get(); };
     return host;
   }
@@ -398,8 +401,10 @@ class Shell final : public IShellCommands {
       tick_closing();
       // Underrun counting (P1-24 b): an iteration that does not step puts nothing, so a
       // drain is expected; so is one that ends the session (input_ended, failed, or a
-      // replay mismatch that cleared running_).
-      if (!stepped || !running_) audio_.disarm();
+      // replay mismatch that cleared running_). An online game that waits for a frame is
+      // still playing: if the queue runs dry then, that is a real underrun.
+      const bool waiting = online_ && online_->playing();
+      if ((!stepped && !waiting) || !running_) audio_.disarm();
       if (stepped) note_step_time(SDL_GetTicksNS() - t0);
 
       if (overlay_) overlay_->update(SDL_GetTicksNS());
@@ -564,7 +569,8 @@ class Shell final : public IShellCommands {
           if (current != online_minigame_) follow_minigame(online_minigame_ = current);
         });
     if (!online_) {
-      last_error_ = "the online game has no connection to the host";
+      OnlineGame::abandon(start.parts, SDL_GetTicksNS() / 1000);
+      last_error_ = "the online game could not start";
       end_session();
       return false;
     }
@@ -592,12 +598,20 @@ class Shell final : public IShellCommands {
     std::erase_if(closing_, [](const std::unique_ptr<OnlineGame>& game) { return game->closed(); });
   }
 
+  // An online start that never happens still has other PCs waiting for it.
+  void drop_pending_online() {
+    if (pending_online_) OnlineGame::abandon(pending_online_->parts, SDL_GetTicksNS() / 1000);
+    pending_online_.reset();
+  }
+
   void drain_closing() {
+    drop_pending_online();
     const std::uint64_t until = SDL_GetTicksNS() + kQuitDrainNs;
     while (!closing_.empty() && SDL_GetTicksNS() < until) {
       tick_closing();
       SDL_DelayNS(kIdleFrameNs);
     }
+    for (const auto& game : closing_) game->close_now(SDL_GetTicksNS() / 1000);
     closing_.clear();
   }
 
@@ -627,6 +641,7 @@ class Shell final : public IShellCommands {
 
   // The second half: input and pacing start now.
   void begin_play(const SessionConfig& config) {
+    audio_.resume();  // the last session's end paused the device
     // A pad plugged in mid-party must not add a player (input/ ports.h).
     input_.ports().set_auto_assign(false);
     // Whatever is held as the session starts (the launcher's confirm press) is not a press
@@ -659,6 +674,7 @@ class Shell final : public IShellCommands {
     if (online_) {
       online_->detach();  // leaves or ends the game if it still runs
       closing_.push_back(std::move(online_));
+      tick_closing();  // the goodbye goes out now: the next session's boot can block for long
     }
     session_.reset();  // the adapter dies before the runtime (Session's destructor)
     input_.ports().set_auto_assign(true);

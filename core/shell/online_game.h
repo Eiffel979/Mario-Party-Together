@@ -12,6 +12,7 @@
 // Main thread only. No SDL. The caller gives the network layer's monotonic time; nothing here
 // reaches game logic but the InputFrames that lockstep confirmed.
 
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -28,11 +29,17 @@
 namespace mpt::shell {
 
 // What the lobby agreed and hands over after Go (net::lobby::StartedSession and its lobby).
+//
+// Clock: the shell ticks the endpoint with SDL_GetTicksNS() / 1000. Whoever ran the lobby must have
+// polled it with that same clock: with another epoch, every connection times out at once.
 struct OnlineParts {
   // Whatever `endpoint` needs to stay alive, such as its socket. Destroyed last.
   std::shared_ptr<void> resources{};
   std::unique_ptr<net::Endpoint> endpoint{};
   net::lockstep::SeatTable seats{};
+  // For each seat of this PC, the local pad it plays with: SeatEntry::local_pad of the lobby's table
+  // (ADR 0015, P2-34 amendment, item 1), which need not follow the seat order. Other seats: unused.
+  std::array<std::uint8_t, kMaxPlayers> local_pads{};
   std::map<net::lockstep::PeerId, net::ConnectionId> peers{};  // a peer has one entry: the host
   net::lockstep::PeerId self = net::lockstep::kHostPeer;       // kHostPeer: this PC is the host
   std::uint8_t input_delay = 2;
@@ -64,9 +71,11 @@ class OnlineGame {
   // linger (HostDriver::kEndLingerUs) and the link timeout (10 s).
   static constexpr std::uint64_t kMaxClosingUs = 12'000'000;
 
-  // Null if `parts` cannot be a game: no endpoint, or a peer without the host's connection.
-  static std::unique_ptr<OnlineGame> create(OnlineParts parts, Session& session, LocalPads pads, AfterStep after_step);
-  // For a start that failed: tells every connected PC at once instead of leaving it to time out.
+  // Null if `parts` cannot be a game: no endpoint, a peer without the host's connection, or a seat of
+  // this PC with no such pad or with another seat's. `parts` is then as it was, for abandon().
+  static std::unique_ptr<OnlineGame> create(OnlineParts&& parts, Session& session, LocalPads pads, AfterStep after_step);
+  // For a start that failed or is not wanted any more: tells every connected PC at once instead of
+  // leaving it to time out.
   static void abandon(OnlineParts& parts, std::uint64_t now_us);
   ~OnlineGame();
   OnlineGame(const OnlineGame&) = delete;
@@ -83,6 +92,10 @@ class OnlineGame {
   bool ended() const;
   // Nothing is left to send: safe to destroy without cutting anyone off. Read after tick().
   bool closed() const;
+  // Frames are due: running, neither paused nor ended.
+  bool playing() const;
+  // Closes what is still open, now: the application ends and cannot tick on.
+  void close_now(std::uint64_t now_us);
 
   // Why a step failed (the title halted or faulted), empty otherwise.
   const std::string& step_error() const { return stepper_.error; }
@@ -111,7 +124,7 @@ class OnlineGame {
     std::string error{};
   };
 
-  OnlineGame(OnlineParts parts, Session& session, LocalPads pads, AfterStep after_step);
+  OnlineGame(OnlineParts&& parts, Session& session, LocalPads pads, AfterStep after_step);
   net::lockstep::Pads sample(std::uint64_t t) const;
 
   // Destroyed in reverse order: the gate, the drivers, the stepper, the endpoint, its socket.
