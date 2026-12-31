@@ -174,17 +174,18 @@ std::optional<ApiCall::Answer> ApiCall::poll(std::uint64_t now_us) {
     if (v4 && v6 && !four.empty() && !six.empty()) {
       // The request goes out over IPv4, so the service has to see the IPv6 address first.
       attest_over_ = six;
-      attest_deadline_us_ = now_us + 4 * kSecondUs;
       startAttest();
       step_ = Step::attest;
-    } else {
-      send();
+      return std::nullopt;
     }
+    send();
   }
 
   if (step_ == Step::attest) {
     const auto r = context_.http().poll(running_);
-    if (!r && now_us < attest_deadline_us_) return std::nullopt;
+    // Not from `now_us` of the poll that started it: a slow start must not use the time up.
+    if (!attest_deadline_us_) attest_deadline_us_ = now_us + 4 * kSecondUs;
+    if (!r && now_us < *attest_deadline_us_) return std::nullopt;
     if (!r) context_.http().cancel(running_);
     running_ = 0;
     if (r && r->failure == HttpResponse::Failure::unreachable && attest_over_.size() > 1) {
@@ -192,22 +193,27 @@ std::optional<ApiCall::Answer> ApiCall::poll(std::uint64_t now_us) {
       startAttest();
       return std::nullopt;
     }
-    // Without a token a reflexive IPv6 candidate is dropped by the service, and the IPv4 one still
-    // works. A manual one is refused, which is right if this player has no way out over IPv6, but
-    // not if the service was only too busy to look: then that is the answer.
-    if (r) {
-      Answer a = read(*r);
-      const bool manual = std::any_of(request_.candidates.begin(), request_.candidates.end(), [](const Candidate& c) {
-        return c.kind == CandidateKind::manual && c.address.family == NetAddress::Family::ipv6;
-      });
-      if (manual && a.error && a.error->kind == RoomError::Kind::refused) {
+    std::optional<Answer> a;
+    if (r) a = read(*r);
+    if (a && !a->error && a->body.is_object() && a->body.contains("attest_token") && a->body["attest_token"].is_string()) {
+      request_.body["attest_tokens"] = json::array({a->body["attest_token"]});
+    } else if (std::any_of(request_.candidates.begin(), request_.candidates.end(), [](const Candidate& c) {
+                 return c.kind == CandidateKind::manual && c.address.family == NetAddress::Family::ipv6;
+               })) {
+      // Without a token the service refuses a manual IPv6 candidate. That is right if this player has
+      // no way out over IPv6. But if the service was too busy to look, that is the answer, and if
+      // nobody knows, trying again will tell.
+      if (a && a->error && a->error->kind == RoomError::Kind::refused) {
         step_ = Step::done;
         return a;
       }
-      if (!a.error && a.body.is_object() && a.body.contains("attest_token") && a.body["attest_token"].is_string()) {
-        request_.body["attest_tokens"] = json::array({a.body["attest_token"]});
+      if (!r || r->failure != HttpResponse::Failure::unreachable) {
+        Answer unknown = finish(RoomError::Kind::unreachable);
+        unknown.offer_again = true;
+        return unknown;
       }
     }
+    // A reflexive one is only dropped, and the IPv4 one still works.
     send();
   }
 
@@ -224,8 +230,11 @@ std::optional<ApiCall::Answer> ApiCall::poll(std::uint64_t now_us) {
   // Over the other family the service could not see the address in question. That says nothing about
   // it, only that the service cannot be reached the way it takes.
   const auto& used = routes_[route_];
-  a.other_family = route_ > 0 && (!used || used->family != routes_[0]->family);
-  if (a.other_family && a.error && a.error->kind == RoomError::Kind::address_not_yours) a = failed(RoomError::Kind::unreachable);
+  if (route_ > 0 && (!used || used->family != routes_[0]->family)) {
+    const bool address = a.error && a.error->kind == RoomError::Kind::address_not_yours;
+    if (address) a = failed(RoomError::Kind::unreachable);
+    a.offer_again = address || !a.error;
+  }
   if (a.error && a.error->kind == RoomError::Kind::unreachable) context_.forgetAddresses();
   return a;
 }

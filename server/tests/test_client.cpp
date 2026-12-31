@@ -79,7 +79,9 @@ T result(RoomBrowser& b) {
     if (r.empty()) return std::nullopt;
     return r[0].value;
   });
-  if (const auto* e = std::get_if<RoomError>(&value)) CAPTURE(e->code);
+  std::string error;
+  if (const auto* e = std::get_if<RoomError>(&value)) error = std::to_string(static_cast<int>(e->kind)) + " " + e->code;
+  CAPTURE(error);
   REQUIRE(std::holds_alternative<T>(value));
   return std::get<T>(value);
 }
@@ -197,6 +199,14 @@ TEST_CASE("client: both address families are vouched for through one name") {
   REQUIRE(address);
   const auto http = makeSystemHttpClient(*address);
   if (!http) return;
+  // The system's client can take seconds to come up on a starved PC. That is not what is tested here.
+  HttpRequest warm_up;
+  warm_up.method = "GET";
+  warm_up.target = "/v1/rooms";
+  warm_up.max_body = kMaxListBytes;
+  warm_up.connect_to = parseIpLiteral("127.0.0.1");
+  const auto first = http->start(warm_up);
+  CHECK(wait([&] { return http->poll(first); }).status == 200);
   const RoomService service{http.get(), *address, [](const std::string& host, std::uint16_t) {
     CHECK(host == "rooms.invalid");
     return std::vector{*parseIpLiteral("::1"), *parseIpLiteral("127.0.0.1")};

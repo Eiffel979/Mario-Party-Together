@@ -240,7 +240,7 @@ struct RoomHost::Impl {
   std::optional<std::uint64_t> old_publishing_until_us;
   std::optional<Published> old;
   Retry publish_retry, events_retry, patch_retry;
-  std::optional<std::uint64_t> offer_again_us;  // see ApiCall::Answer::other_family
+  std::optional<std::uint64_t> offer_again_us;  // see ApiCall::Answer::offer_again
   std::uint64_t events_started_us = 0, publish_started_us = 0;
   std::vector<RoomHostEvent> out;
 
@@ -293,7 +293,7 @@ struct RoomHost::Impl {
         published = std::exchange(old, std::nullopt);
         out.push_back(EvPublished{published->id, code});
         accepted = offered;
-        if (answer->other_family) offer_again_us = now + kOfferAgainUs;
+        if (answer->offer_again) offer_again_us = now + kOfferAgainUs;
         was_published = true;
         publish_retry.ok();
         setReachable(true);
@@ -394,7 +394,7 @@ struct RoomHost::Impl {
       patch_retry.ok();
       if (sent.reachability) {
         accepted = offered;
-        if (answer->other_family) offer_again_us = now + kOfferAgainUs;
+        if (answer->offer_again) offer_again_us = now + kOfferAgainUs;
       }
       return;
     }
@@ -406,6 +406,14 @@ struct RoomHost::Impl {
       changed.seats |= sent.seats;
       changed.running |= sent.running;
       if (!changed.reachability) reachability = accepted;
+      return;
+    }
+    if (answer->offer_again) {
+      // Only the candidates are in the way: the rest is sent without them, now, and they later.
+      changed.seats |= sent.seats;
+      changed.running |= sent.running;
+      offer_again_us = now + kOfferAgainUs;
+      patch_retry.ok();
       return;
     }
     // Any other refusal would only repeat. The events request notices a lost room.

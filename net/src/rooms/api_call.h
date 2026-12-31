@@ -57,9 +57,10 @@ class ApiCall {
   struct Answer {
     std::optional<RoomError> error;
     nlohmann::json body;  // null for 204
-    // Sent over the other address family, because the one that vouches for the candidates did not
-    // work: the service may have dropped some of them.
-    bool other_family = false;
+    // The service could not see the address of some candidate, for now: the family that vouches for
+    // it did not work, or attesting it got no answer. It may have dropped candidates, or, with an
+    // error, they kept the whole request back. They are worth offering again later.
+    bool offer_again = false;
   };
 
   ApiCall(ServiceContext& context, Request request);
@@ -82,7 +83,7 @@ class ApiCall {
   Step step_ = Step::fresh;
   IHttpClient::RequestId running_ = 0;
   std::uint64_t deadline_us_ = 0;
-  std::uint64_t attest_deadline_us_ = 0;
+  std::optional<std::uint64_t> attest_deadline_us_;  // from the first poll after it was started
   std::vector<NetAddress> attest_over_;  // the first is in use, the others are left to try
   // Where to send the request, in order of preference; nullopt lets the system choose. The next one
   // is tried only if the request did not get there.
