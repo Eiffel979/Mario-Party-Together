@@ -114,7 +114,7 @@ Two facts settle most of the choice. First, a raw state can be made to load in a
 - **Saving the cookie in the state and setting it on load.** Rejected: module frames live during the load were made with the old value (ADR 0008 amendment, point 4 (i)).
 - **State transfer between peers (from any peer, not only the host).** Rejected: the host is authoritative (CLAUDE.md rule 5), and ADR 0015's star topology already routes everything through it.
 
-## Amendment for P2-15: MP4's state format 6 (drafted by runtime-gc-wii; proposed, 2026-12-30)
+## Amendment for P2-15: MP4's state format 6 (drafted by runtime-gc-wii; accepted by architect, 2026-12-31)
 Follows ADR 0015's amendment for #189, item 7. The rules above stay as they are; this records what the new format is.
 
 1. **The header is 160 bytes** instead of 128: the SHA-256 of the module file the saving process had loaded, at offset 120, then 8 reserved bytes, 0. Everything before offset 120 is where it was. The raw size of a build's states grows by 32 bytes. The module's own layout inside the body does not change.
