@@ -83,7 +83,7 @@ class ApiCall {
   Step step_ = Step::fresh;
   IHttpClient::RequestId running_ = 0;
   std::uint64_t deadline_us_ = 0;
-  std::optional<std::uint64_t> attest_deadline_us_;  // from the first poll after it was started
+  std::optional<std::uint64_t> attest_deadline_us_;  // of this address, from the first poll after its start
   std::vector<NetAddress> attest_over_;  // the first is in use, the others are left to try
   // Where to send the request, in order of preference; nullopt lets the system choose. The next one
   // is tried only if the request did not get there.

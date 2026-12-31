@@ -100,7 +100,8 @@ The service itself is in `server/`.
   that vouches for the candidates, two of the other, then the system's own choice. Over the other family the
   service may drop candidates, so a published room offers them again every 15 s until that works. If it
   refuses the whole change because of them, or attesting a manual IPv6 one gets no answer, seats and state
-  are sent without them in the meantime. A request
+  are sent without them in the meantime. Attesting may take 4 s for each of the two IPv6 addresses, and does
+  not count towards the 10 s of the request itself. A request
   the service may already have acted on is not repeated this way.
 - A manual candidate must be on the player's own public address (for IPv6: in the same /64). If not, the service refuses the request
   and the client says so with `RoomError::Kind::address_not_yours`, or `EvAddressRefused` for a room that is

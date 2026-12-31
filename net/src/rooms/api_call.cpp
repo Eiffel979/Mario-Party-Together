@@ -127,6 +127,7 @@ void ApiCall::startAttest() {
   r.max_body = kMaxAnswerBytes;
   r.connect_to = attest_over_.front();
   running_ = context_.http().start(r);
+  attest_deadline_us_.reset();
 }
 
 void ApiCall::send() {
@@ -156,7 +157,8 @@ std::optional<ApiCall::Answer> ApiCall::poll(std::uint64_t now_us) {
       send();
     }
   }
-  if (now_us >= deadline_us_) return finish(RoomError::Kind::unreachable);
+  // Attesting has a limit of its own, 4 s for each address.
+  if (step_ != Step::attest && now_us >= deadline_us_) return finish(RoomError::Kind::unreachable);
 
   if (step_ == Step::addresses) {
     if (!context_.addressesReady(now_us)) return std::nullopt;
@@ -213,7 +215,9 @@ std::optional<ApiCall::Answer> ApiCall::poll(std::uint64_t now_us) {
         return unknown;
       }
     }
-    // A reflexive one is only dropped, and the IPv4 one still works.
+    // A reflexive one is only dropped, and the IPv4 one still works. The request gets its whole time
+    // from here: two IPv6 addresses that swallow everything and a slow lookup could use it all up.
+    deadline_us_ = now_us + request_.timeout_us;
     send();
   }
 
