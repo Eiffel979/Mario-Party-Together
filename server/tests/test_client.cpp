@@ -15,6 +15,10 @@
 
 #include <httplib.h>
 
+#ifdef _WIN32
+#include <psapi.h>  // after httplib.h, which includes windows.h
+#endif
+
 #include "mpt/net/rooms/room_client.h"
 #include "mpt/server/http_front.h"
 #include "seeded_random.h"
@@ -96,6 +100,22 @@ RoomDescription description() {
   d.host_key.fill(7);
   d.password = "sesame";
   return d;
+}
+
+// What this process holds; zeros where there is no system client to test.
+struct Usage {
+  std::size_t handles = 0, bytes = 0;
+};
+Usage usage() {
+  Usage u;
+#ifdef _WIN32
+  DWORD handles = 0;
+  PROCESS_MEMORY_COUNTERS memory{};
+  REQUIRE(GetProcessHandleCount(GetCurrentProcess(), &handles));
+  REQUIRE(GetProcessMemoryInfo(GetCurrentProcess(), &memory, sizeof memory));
+  u = {handles, memory.PagefileUsage};
+#endif
+  return u;
 }
 
 Candidate reflexive(const char* ip, std::uint16_t port) {
@@ -313,6 +333,12 @@ TEST_CASE("client: a request that did not get there is told from one that was no
 TEST_CASE("client: requests are cancelled and clients destroyed at any moment") {
   httplib::Server server;
   server.Post("/", [](const httplib::Request&, httplib::Response& r) { r.set_content("ok", "text/plain"); });
+  std::atomic<int> held{0};
+  server.Post("/hold", [&](const httplib::Request& q, httplib::Response&) {  // for 10 s, or until the client goes
+    ++held;
+    for (int i = 0; i < 1000 && !q.is_connection_closed(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    --held;
+  });
   const int port = server.bind_to_any_port("127.0.0.1");
   REQUIRE(port > 0);
   std::thread thread([&] { server.listen_after_bind(); });
@@ -357,6 +383,31 @@ TEST_CASE("client: requests are cancelled and clients destroyed at any moment") 
       other.reset();
     }
     works(*http);
+    // Cancelled while they wait for an answer that does not come: the connections are closed.
+    HttpRequest hold = r;
+    hold.target = "/hold";
+    for (int i = 0; i < 100; ++i) {
+      const auto id = http->start(hold);
+      pause(i);
+      http->cancel(id);
+    }
+    const auto soon = [](auto done) {
+      const auto end = nowUs() + 3'000'000;
+      while (!done() && nowUs() < end) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+      return done();
+    };
+    works(*http);
+    CHECK(soon([&] { return held == 0; }));
+    // Everything above has settled what the client needs; dropped requests must not add to it. One
+    // that was never sent has no system handle yet, but it keeps its buffer of 8 KiB.
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    const Usage before = usage();
+    for (int i = 0; i < 3000; ++i) http->cancel(http->start(r));
+    works(*http);
+    CHECK(soon([&] { return usage().handles <= before.handles + 20; }));
+    CHECK(soon([&] { return usage().bytes <= before.bytes + 3000 * 4096; }));
+    const Usage after = usage();
+    MESSAGE("handles ", before.handles, " -> ", after.handles, ", KiB ", before.bytes / 1024, " -> ", after.bytes / 1024);
   }
   server.stop();
   thread.join();
