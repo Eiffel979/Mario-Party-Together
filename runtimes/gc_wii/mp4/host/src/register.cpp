@@ -9,6 +9,7 @@
 #include "module_loader.h"
 #include "mpt/mp4/runtime.h"
 #include "recipe_config.h"
+#include "title_module.h"
 #include "titles.h"
 
 namespace {
@@ -54,6 +55,7 @@ void mpt_register_mp4(mpt::shell::ShellTitles& titles) {
     return std::make_unique<mpt::mp4::Mp4Adapter>(*mp4);
   };
   title.recipe = &make_mp4_recipe;
+  title.load_module = &mpt::mp4::load_title_module;  // online play (ADR 0015, amendment for #189)
   // The game module stays loaded between runtimes (module_loader.h); unload it at exit. Needs no SDL.
   // It reports a failure on stderr and never throws: shutdown_titles runs it from the shell's
   // noexcept shutdown guard.

@@ -151,10 +151,13 @@ inline bool refusals(Session& session, const SaveState& s, const SaveState& live
   bool ok = true;
   ok &= expect_refusal(session, "fingerprint", with_header(s, [](mp4::StateHeader& h) { h.build_id = "mp4-ffffffffffffffff"; }),
                        "build fingerprint", live);
+  // The same build ID, other module bytes (ADR 0015, amendment for #189, item 7).
+  ok &= expect_refusal(session, "module hash", with_header(s, [](mp4::StateHeader& h) { h.module_sha256[0] ^= 1; }),
+                       "other bytes", live);
   {
-    SaveState d = with_header(s, [](mp4::StateHeader& h) { h.format = 4; });
-    d.format_version = 4;
-    ok &= expect_refusal(session, "format", d, "state format 4", live);
+    SaveState d = with_header(s, [](mp4::StateHeader& h) { h.format = 5; });
+    d.format_version = 5;
+    ok &= expect_refusal(session, "format", d, "state format 5", live);
   }
   ok &= expect_refusal(session, "guard", with_header(s, [](mp4::StateHeader& h) { h.guard ^= 0x10; }), "stack guard",
                        live);

@@ -18,11 +18,18 @@ using namespace mpt::mp4;
 
 constexpr const char* kId = "mp4-00112233445566ff";
 
+mpt::Sha256Digest moduleHash() {
+  mpt::Sha256Digest d{};
+  for (std::size_t i = 0; i < d.size(); ++i) d[i] = static_cast<std::uint8_t>(0x80 + i);
+  return d;
+}
+
 StateExpectation want() {
   StateExpectation w;
   w.build_id = kId;
-  w.format = 5;
+  w.format = 6;
   w.guard = stack_guard_constant(kId);
+  w.module_sha256 = moduleHash();
   return w;
 }
 
@@ -37,8 +44,9 @@ std::vector<std::byte> makeState(StateHeader h, std::size_t body_bytes = 4096) {
 StateHeader good() {
   StateHeader h;
   h.build_id = kId;
-  h.format = 5;
+  h.format = 6;
   h.guard = stack_guard_constant(kId);
+  h.module_sha256 = moduleHash();
   h.frame = 1234;
   return h;
 }
@@ -70,9 +78,10 @@ TEST_CASE("a state header round-trips and a good state passes every check") {
   REQUIRE(read_state_header(data, h));
   CHECK(h.build_id == kId);
   CHECK(h.platform == kThisPlatform);
-  CHECK(h.format == 5);
+  CHECK(h.format == 6);
   CHECK(h.frame == 1234);
   CHECK(h.raw_size == 4096);
+  CHECK(h.module_sha256 == moduleHash());
   std::span<const std::byte> body;
   CHECK(check_state_header(data, want(), body));
   CHECK(body.size() == 4096);
@@ -94,10 +103,29 @@ TEST_CASE("check_state_header refuses each mismatch, in ADR 0014 rule 4's order"
     h.platform = kThisPlatform == kPlatformWindowsX64 ? kPlatformLinuxX64 : kPlatformWindowsX64;
     CHECK(has(refusal(makeState(h)), "build fingerprint"));
   }
+  SUBCASE("the same build ID from a module with other bytes") {
+    for (const std::size_t i : {std::size_t{0}, std::size_t{31}}) {
+      StateHeader h = good();
+      h.module_sha256[i] ^= 1;
+      CHECK(has(refusal(makeState(h)), "build fingerprint: the state is from a game module with other bytes"));
+    }
+  }
+  SUBCASE("the order: other module bytes win over a wrong format") {
+    StateHeader h = good();
+    h.module_sha256[7] ^= 1;
+    h.format = 5;
+    h.guard = 0;
+    CHECK(has(refusal(makeState(h)), "other bytes"));
+  }
+  SUBCASE("a header of format 5, 32 bytes shorter") {
+    std::vector<std::byte> data = makeState(good());
+    data[4] = std::byte{128};
+    CHECK(has(refusal(data), "build fingerprint: not an MP4 save state with a format 6 header"));
+  }
   SUBCASE("another format, the fingerprint matching") {
     StateHeader h = good();
     h.format = 4;
-    CHECK(has(refusal(makeState(h)), "state format 4, this build reads 5"));
+    CHECK(has(refusal(makeState(h)), "state format 4, this build reads 6"));
   }
   SUBCASE("another guard constant") {
     StateHeader h = good();
@@ -125,11 +153,11 @@ TEST_CASE("check_state_header refuses each mismatch, in ADR 0014 rule 4's order"
   }
   SUBCASE("the order: a wrong format wins over the guard, the size and the digest") {
     StateHeader h = good();
-    h.format = 6;
+    h.format = 7;
     h.guard = 0;
     std::vector<std::byte> data = makeState(h);
     data[kStateHeaderBytes] ^= std::byte{1};
-    CHECK(has(refusal(data), "state format 6"));
+    CHECK(has(refusal(data), "state format 7"));
   }
 }
 

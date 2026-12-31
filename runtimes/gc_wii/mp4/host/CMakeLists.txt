@@ -8,6 +8,8 @@ add_library(mpt_mp4_runtime STATIC
   src/module_loader.cpp
   src/module_loader.h
   src/state_load.h
+  src/title_module.cpp
+  src/title_module.h
   include/mpt/mp4/runtime.h
   include/mpt/mp4/state_header.h)
 add_library(mpt::mp4_runtime ALIAS mpt_mp4_runtime)
