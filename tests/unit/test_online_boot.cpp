@@ -166,8 +166,8 @@ struct World {
     Booted out;
     out.result.start_id = p.start_id;
     out.result.room_error = ran.room_error;
-    if (auto* session = std::get_if<std::unique_ptr<Session>>(&ran.session)) {
-      out.session = std::move(*session);
+    if (auto* started = std::get_if<std::unique_ptr<Session>>(&ran.session)) {
+      out.session = std::move(*started);
       out.result.booted = true;
     } else {
       out.result.error = std::get<Result>(ran.session).error();
