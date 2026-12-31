@@ -394,8 +394,9 @@ TEST_CASE("online boot: a player who gives up ends the attempt, everyone stays, 
     lb::HostLobby& host = *w.host().host;
     REQUIRE(host.peers().size() == 1);
     CHECK_FALSE(host.isReady(host.peers()[0]));
-    CHECK(host.startProblem().has_value() == !we_host);
-    if (!we_host) CHECK(host.startProblem()->kind == lb::HostLobby::StartProblem::Kind::boot_failed);
+    const auto problem = host.startProblem();
+    REQUIRE(problem.has_value() == !we_host);
+    if (problem) CHECK(problem->kind == lb::HostLobby::StartProblem::Kind::boot_failed);
     w.start_well();
   }
 }
