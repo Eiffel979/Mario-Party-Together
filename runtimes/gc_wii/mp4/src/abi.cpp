@@ -582,7 +582,9 @@ MptMp4StepResult step(MptMp4Game* game, const MptMp4InputFrame* input) {
     mpt::mp4::copy_trap_disarm();
     violation = mpt::mp4::copy_trap_take_violation();
   }
-  game->renderer->end_frame(&game->image);
+  // A fault in the middle of a draw must not stop the process here: a state load can still bring the game
+  // back (issue #202).
+  mpt::gx::finish_frame(*game->renderer, status == mpt::gc::StepStatus::running, &game->image);
   game->audio = game->sdk->takeAudio();
   if (!violation.empty()) {
     setFault(*game, Status::faulted, violation);

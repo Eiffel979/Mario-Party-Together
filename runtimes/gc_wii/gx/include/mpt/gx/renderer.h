@@ -81,8 +81,17 @@ void set_object_id_counters(const ObjectIdCounters& counters);
 std::span<std::byte> game_visible_state();
 void reset_game_visible_state();
 
+// How a title ends every frame step: end_frame, also when the step did not end the way a frame does
+// (`completed` false: a fault, a halt or a reset in the middle of anything). An unfinished draw would then
+// stop the process in the command processor, before a state could be loaded (issue #202), so the draw of an
+// open GXBegin is cut out of the FIFO first and an open display list is left. The state commands before the
+// draw stay and are drained: the front end counts them as sent. Not covered: an open GXCreateFrameBuffer,
+// which stops Dawn's end_frame. MP4 never calls it.
+void finish_frame(Renderer& renderer, bool completed, FrameImage* out);
+
 // Drops what a step that faulted can leave half recorded: commands that were not drained, an open display
-// list, an open GXBegin. Every renderer's reset_for_load_state calls it.
+// list, an open GXBegin. Every renderer's reset_for_load_state calls it. Only there: the dropped commands
+// include state the front end counts as sent, so on its own it breaks the next draw.
 void abandon_recording();
 
 // The part of aurora's GX state that the game reads back (E4; docs/titles/mp4.md section 8): the

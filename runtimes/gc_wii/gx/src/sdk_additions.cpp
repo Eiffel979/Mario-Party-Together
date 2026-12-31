@@ -19,7 +19,9 @@
 #include "mpt/gx/renderer.h"
 
 namespace aurora::gx {
-void abandon_begin() noexcept;  // GXVert.cpp (patches/aurora/0021)
+void abandon_begin() noexcept;     // GXVert.cpp (patches/aurora/0021)
+void cut_begin() noexcept;         // GXVert.cpp (patches/aurora/0022)
+void cut_display_list() noexcept;  // GXDispList.cpp (patches/aurora/0022)
 }
 
 namespace {
@@ -129,6 +131,14 @@ void set_copy_tex_observer(CopyTexObserver observer) { aurora::gx::g_copyTexObse
 
 std::span<std::byte> game_visible_state() { return {reinterpret_cast<std::byte*>(&s_visible), sizeof s_visible}; }
 void reset_game_visible_state() { s_visible = GameVisible{}; }
+
+void finish_frame(Renderer& renderer, bool completed, FrameImage* out) {
+  if (!completed) {
+    aurora::gx::cut_begin();  // first: a draw inside a display list is not in the FIFO
+    aurora::gx::cut_display_list();
+  }
+  renderer.end_frame(out);
+}
 
 void abandon_recording() {
   aurora::gx::fifo::init();
