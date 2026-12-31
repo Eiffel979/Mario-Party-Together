@@ -185,8 +185,8 @@ Handle openSession() {
 }
 
 // The calls that make and send a request, on a thread of their own: WinHTTP is asynchronous, but on a
-// busy PC its first WinHttpOpen was seen to take from 0.2 to several seconds, and WinHttpSendRequest
-// tens of milliseconds (#206). Like Resolver's, the thread owns this state and nobody waits for it.
+// PC without spare CPU time its first WinHttpOpen was measured at 5 to 6.5 s, and WinHttpSendRequest at
+// up to 0.4 s (#206). Like Resolver's, the thread owns this state and nobody waits for it.
 struct Sender {
   std::wstring host;
   INTERNET_PORT port = 0;
