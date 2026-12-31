@@ -110,7 +110,10 @@ bool toSockaddr(const NetAddress& to, bool v6_socket, sockaddr_storage& ss, sock
 
 }  // namespace
 
-std::unique_ptr<UdpSocket> UdpSocket::open(std::uint16_t port, std::string* error) {
+std::unique_ptr<UdpSocket> UdpSocket::open(std::uint16_t port, std::string* error) { return openOn(port, false, error); }
+std::unique_ptr<UdpSocket> UdpSocket::openLoopback(std::string* error) { return openOn(0, true, error); }
+
+std::unique_ptr<UdpSocket> UdpSocket::openOn(std::uint16_t port, bool loopback, std::string* error) {
   auto fail = [&](const char* what) -> std::unique_ptr<UdpSocket> {
     if (error) *error = what;
     return nullptr;
@@ -120,7 +123,7 @@ std::unique_ptr<UdpSocket> UdpSocket::open(std::uint16_t port, std::string* erro
   std::unique_ptr<UdpSocket> sock(new UdpSocket());
   sock->buffer_.resize(2048);  // larger than any datagram we accept, so oversize ones are seen whole
 
-  NativeSocket s = ::socket(AF_INET6, SOCK_DGRAM, IPPROTO_UDP);
+  NativeSocket s = loopback ? kInvalid : ::socket(AF_INET6, SOCK_DGRAM, IPPROTO_UDP);
   if (s != kInvalid) {
     int off = 0;
     if (setsockopt(s, IPPROTO_IPV6, IPV6_V6ONLY, reinterpret_cast<const char*>(&off), sizeof off) == 0) {
@@ -143,7 +146,7 @@ std::unique_ptr<UdpSocket> UdpSocket::open(std::uint16_t port, std::string* erro
     sockaddr_in any{};
     any.sin_family = AF_INET;
     any.sin_port = htons(port);
-    any.sin_addr.s_addr = htonl(INADDR_ANY);
+    any.sin_addr.s_addr = htonl(loopback ? INADDR_LOOPBACK : INADDR_ANY);
     if (::bind(s, reinterpret_cast<const sockaddr*>(&any), sizeof any) != 0) {
       closeNative(s);
       return fail("the UDP port is in use or not allowed");

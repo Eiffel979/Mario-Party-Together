@@ -27,6 +27,7 @@ add_library(mpt_shell_core
   shell/durable_file.cpp
   shell/event_routing.cpp
   shell/frame_loop.cpp
+  shell/online_boot.cpp
   shell/online_game.cpp
   shell/save_store.cpp
   shell/session_record.cpp

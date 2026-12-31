@@ -25,13 +25,22 @@
 namespace mpt::shell {
 
 class OnlineGame;    // online_game.h
-struct OnlineStart;  // online_game.h
+struct OnlineParts;  // online_game.h
+struct OnlineBoot;   // online_boot.h
+
+// An online start before its game runs (ADR 0015, amendment for #183).
+enum class OnlineBootState : std::uint8_t {
+  none,
+  booting,  // asked for: this PC boots at the top of the next loop iteration, which blocks it
+  waiting,  // booted: waits for the other PCs, until start_online or drop_online_boot
+};
 
 // The session as the UI may see it. Read once per update, on the main thread.
 struct SessionStatus {
   bool running = false;          // a session exists (live or replay)
   bool paused = false;           // the shell's pause flag
-  std::uint64_t start_failures = 0;  // counts requestStart calls that failed
+  OnlineBootState online_boot = OnlineBootState::none;  // `running` is false until the game starts
+  std::uint64_t start_failures = 0;  // counts requestStart, boot_online and start_online calls that failed
   std::string last_error;        // why the last start failed, for the user
 
   // M4-06 (ADR 0006 amendment for M4-06). The Director's party during a session, and as
@@ -59,10 +68,17 @@ struct UiHost {
   std::filesystem::path cache_dir;    // BuildCache root
   std::filesystem::path known_dumps;  // known_dumps.json next to the executable
   std::function<SessionStatus()> status;
-  // Starts an online game after the lobby's Go. The lobby must have used SDL_GetTicksNS() / 1000 as
-  // its time (online_game.h, OnlineParts). Queued like IShellCommands::requestStart, and a
-  // failure is reported the same way (SessionStatus::start_failures, last_error).
-  std::function<void(std::unique_ptr<OnlineStart>)> start_online;
+  // Boots the game for a start attempt of the lobby, before Go, while a helper thread ticks the room
+  // (online_boot.h). Queued like IShellCommands::requestStart; a running session ends first. One frame
+  // is presented before the boot blocks, with SessionStatus::online_boot == booting.
+  std::function<void(std::unique_ptr<OnlineBoot>)> boot_online;
+  // The booted Session's attempt is over, or the queued boot is not wanted any more. At once.
+  std::function<void()> drop_online_boot;
+  // Starts the online game after the lobby's Go, on the Session booted for `start_id`. Without that
+  // Session it fails: it never boots. The lobby must have used SDL_GetTicksNS() / 1000 as its time
+  // (online_game.h, OnlineParts) and is not ticked again. Queued like IShellCommands::requestStart, and
+  // a failure is reported the same way (SessionStatus::start_failures, last_error).
+  std::function<void(std::uint16_t start_id, std::unique_ptr<OnlineParts>)> start_online;
   // The online game of the current session, or null. Valid until the next shell loop iteration.
   // It is null once the session has stopped, although the shell still ticks the game until its
   // connections are closed.

@@ -28,6 +28,7 @@
 #include "mpt/core/session.h"
 #include "mpt/core/title_registry.h"
 #include "mpt/input/sdl_input.h"
+#include "online_boot.h"
 #include "online_game.h"
 #include "overlay.h"
 #include "pacer.h"
@@ -328,6 +329,9 @@ class Shell final : public IShellCommands {
       SessionStatus s;
       s.running = session_ != nullptr;
       s.paused = loop_ && loop_->paused();
+      s.online_boot = pending_boot_ ? OnlineBootState::booting
+                      : booted_     ? OnlineBootState::waiting
+                                    : OnlineBootState::none;
       s.start_failures = start_failures_;
       s.last_error = last_error_;
       const PartySnapshot& party = session_ ? session_->director().party() : last_party_;
@@ -337,9 +341,15 @@ class Shell final : public IShellCommands {
       s.replay_path = replay_path_;
       return s;
     };
-    host.start_online = [this](std::unique_ptr<OnlineStart> start) {
+    host.boot_online = [this](std::unique_ptr<OnlineBoot> boot) { pending_boot_ = std::move(boot); };
+    host.drop_online_boot = [this] {
+      pending_boot_.reset();
+      booted_.reset();
+    };
+    host.start_online = [this](net::lobby::StartId start_id, std::unique_ptr<OnlineParts> parts) {
       drop_pending_online();
-      pending_online_ = std::move(start);
+      pending_online_ = std::move(parts);
+      pending_online_id_ = start_id;
     };
     host.online_game = [this] { return online_.get(); };
     return host;
@@ -540,41 +550,68 @@ class Shell final : public IShellCommands {
     if (!open_session(config)) return false;
     hooks.minigame_changed = [this](const std::optional<MinigameId>& id) { follow_minigame(id); };
     loop_ = std::make_unique<FrameLoop>(*session_, std::move(hooks), recorder);
-    begin_play(config);
+    begin_play(config.dump.title, config.runtime.seed);
     return true;
   }
 
-  // An online game (#183). Its save media is the host's, so nothing is loaded from or written to
-  // this PC's slot. It is not recorded yet: P2-38 adds the host's replay.
-  bool start_online(OnlineStart start) {
+  // The boot of an online game (#183), before the lobby's Go. Its save media is the host's, so nothing
+  // is loaded from or written to this PC's slot. It is not recorded yet: P2-38 adds the host's replay.
+  void boot_online(OnlineBoot boot) {
     last_error_.clear();
     reset_recording();
+    OnlineBootResult result;
+    result.start_id = boot.start_id;
     if (options_.test_unlock_all) {
       last_error_ = "--test-unlock-all changes the game, so it cannot be played online";  // titles.h
-      OnlineGame::abandon(start.parts, SDL_GetTicksNS() / 1000);
+    } else {
+      boot.config.runtime.internal_scale = options_.internal_scale;
+      boot.config.runtime.widescreen = options_.widescreen;
+      OnlineBootRun run = run_online_boot(registry_, boot.config, std::move(boot.tick_room),
+                                          [] { return SDL_GetTicksNS() / 1000; });
+      result.room_error = std::move(run.room_error);
+      std::optional<std::unique_ptr<Session>> started = take_or_print(std::move(run.session), "session", &last_error_);
+      if (started) {
+        booted_ = BootedSession{boot.start_id, boot.config.dump.title, boot.config.runtime.seed, std::move(*started)};
+        result.booted = true;
+      }
+    }
+    if (!result.booted) {
+      ++start_failures_;
+      if (last_error_.empty()) last_error_ = "the online game could not start";
+      result.error = last_error_;
+    }
+    // The helper is gone. First what the player did meanwhile, then the room (item 3 of the amendment).
+    poll_events();
+    result.quit = !running_;
+    if (boot.done) boot.done(result);
+  }
+
+  // The lobby's Go: the booted Session starts to play.
+  bool start_online(net::lobby::StartId start_id, OnlineParts parts) {
+    last_error_.clear();
+    std::optional<BootedSession> booted = std::exchange(booted_, std::nullopt);
+    end_session();
+    if (!booted || booted->start_id != start_id) {
+      last_error_ = "the game was not loaded for this start";
+      OnlineGame::abandon(parts, SDL_GetTicksNS() / 1000);
       return false;
     }
-    start.config.runtime.internal_scale = options_.internal_scale;
-    start.config.runtime.widescreen = options_.widescreen;
-    if (!open_session(start.config)) {
-      OnlineGame::abandon(start.parts, SDL_GetTicksNS() / 1000);
-      return false;
-    }
+    adopt_session(std::move(booted->session), booted->title);
     online_minigame_.reset();
     online_ = OnlineGame::create(
-        std::move(start.parts), *session_, [this](std::uint64_t t) { return input_.sample(t).pads; },
+        std::move(parts), *session_, [this](std::uint64_t t) { return input_.sample(t).pads; },
         [this](Session& session) {
           if (!options_.headless) audio_.push(session.runtime().audio(), true);
           const std::optional<MinigameId>& current = session.director().party().current_minigame;
           if (current != online_minigame_) follow_minigame(online_minigame_ = current);
         });
     if (!online_) {
-      OnlineGame::abandon(start.parts, SDL_GetTicksNS() / 1000);
+      OnlineGame::abandon(parts, SDL_GetTicksNS() / 1000);
       last_error_ = "the online game could not start";
       end_session();
       return false;
     }
-    begin_play(start.config);
+    begin_play(booted->title, booted->seed);
     return true;
   }
 
@@ -600,7 +637,7 @@ class Shell final : public IShellCommands {
 
   // An online start that never happens still has other PCs waiting for it.
   void drop_pending_online() {
-    if (pending_online_) OnlineGame::abandon(pending_online_->parts, SDL_GetTicksNS() / 1000);
+    if (pending_online_) OnlineGame::abandon(*pending_online_, SDL_GetTicksNS() / 1000);
     pending_online_.reset();
   }
 
@@ -620,14 +657,18 @@ class Shell final : public IShellCommands {
     std::optional<std::unique_ptr<Session>> started =
         take_or_print(Session::start(registry_, config), "session", &last_error_);
     if (!started) return false;
-    session_ = std::move(*started);
+    adopt_session(std::move(*started), config.dump.title);
+    return true;
+  }
+
+  void adopt_session(std::unique_ptr<Session> session, TitleId title) {
+    session_ = std::move(session);
     // The title's installed input profile (input/ title_profile.h), before the first
     // sample(). A missing or invalid file falls back to the built-in default with a
     // warning and never fails the start. Replays carry mapped InputFrames, so this does
     // not affect determinism.
-    const input::TitleProfileLoad profile = input_.load_title_profile(config.dump.title);
+    const input::TitleProfileLoad profile = input_.load_title_profile(title);
     std::printf("input: %s profile\n", profile.from_file() ? display_path(profile.source).c_str() : "built-in default");
-    return true;
   }
 
   void follow_minigame(const std::optional<MinigameId>& id) {
@@ -640,7 +681,7 @@ class Shell final : public IShellCommands {
   }
 
   // The second half: input and pacing start now.
-  void begin_play(const SessionConfig& config) {
+  void begin_play(TitleId title, std::uint64_t seed) {
     audio_.resume();  // the last session's end paused the device
     // A pad plugged in mid-party must not add a player (input/ ports.h).
     input_.ports().set_auto_assign(false);
@@ -650,11 +691,12 @@ class Shell final : public IShellCommands {
     input_.mask_held_until_release();
     input_gate_ = GameInputGate{};
     pacer_.reset(SDL_GetTicksNS());
-    std::printf("session: %s, seed %llu\n", std::string(to_string(config.dump.title)).c_str(),
-                static_cast<unsigned long long>(config.runtime.seed));
+    std::printf("session: %s, seed %llu\n", std::string(to_string(title)).c_str(),
+                static_cast<unsigned long long>(seed));
   }
 
   void end_session() {
+    booted_.reset();  // one Session per title (ADR 0002 rule 10): it would block the next start
     if (!session_) return;
     audio_.disarm();  // a stop request: nothing more will be put
     const PartyDirector& director = session_->director();
@@ -754,10 +796,14 @@ class Shell final : public IShellCommands {
         if (!overlay_) exit_code_ = 1;
       }
     }
-    if (pending_online_) {
-      const std::unique_ptr<OnlineStart> start = std::move(pending_online_);
+    if (pending_boot_) {
+      const std::unique_ptr<OnlineBoot> boot = std::move(pending_boot_);
       end_session();
-      if (!start_online(std::move(*start))) {
+      boot_online(std::move(*boot));
+    }
+    if (pending_online_) {
+      const std::unique_ptr<OnlineParts> parts = std::move(pending_online_);
+      if (!start_online(pending_online_id_, std::move(*parts))) {
         ++start_failures_;
         if (last_error_.empty()) last_error_ = "the online game could not start";
       }
@@ -856,6 +902,14 @@ class Shell final : public IShellCommands {
   std::uint64_t start_failures_ = 0;  // failed requestStart calls (ui_host.h SessionStatus)
   std::string last_error_;            // why the last start failed, for the launcher
 
+  // Booted before the lobby's Go. Not session_: it is not stepped and samples no input yet.
+  struct BootedSession {
+    net::lobby::StartId start_id = 0;
+    TitleId title{};
+    std::uint64_t seed = 0;
+    std::unique_ptr<Session> session;
+  };
+  std::optional<BootedSession> booted_;
   std::unique_ptr<Session> session_;
   std::unique_ptr<FrameLoop> loop_;       // offline sessions and replays
   std::unique_ptr<OnlineGame> online_;    // instead of loop_ in an online session
@@ -877,7 +931,9 @@ class Shell final : public IShellCommands {
   bool replay_failed_ = false;
 
   std::optional<StartRequest> pending_start_;
-  std::unique_ptr<OnlineStart> pending_online_;
+  std::unique_ptr<OnlineBoot> pending_boot_;
+  std::unique_ptr<OnlineParts> pending_online_;
+  net::lobby::StartId pending_online_id_ = 0;
   bool pending_pause_ = false;
   bool pending_resume_ = false;
   bool pending_stop_ = false;

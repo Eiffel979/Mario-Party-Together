@@ -35,10 +35,12 @@ std::array<std::uint8_t, kMaxPlayers> localPads(std::span<const SeatEntry> seats
   return pads;
 }
 
-// Takes a STUN datagram out of the events a lobby handles. True if it was one.
-bool keepStun(EndpointEvent& e, std::vector<EvStun>& kept) {
+// Takes a STUN datagram out of the events a lobby handles, and keeps it if one of `servers` sent it.
+// True if it was one.
+bool keepStun(EndpointEvent& e, const std::vector<NetAddress>& servers, std::vector<EvStun>& kept) {
   auto* s = std::get_if<EvStun>(&e);
   if (s == nullptr) return false;
+  if (std::find(servers.begin(), servers.end(), s->from) == servers.end()) return true;
   if (kept.size() < kMaxStunEvents) kept.push_back(std::move(*s));
   return true;
 }
@@ -90,6 +92,15 @@ std::vector<PeerId> HostLobby::notLoaded() const {
   if (!host_booted_) out.push_back(lockstep::kHostPeer);
   for (const auto& [id, m] : members_) {
     if (!m.loaded) out.push_back(id);
+  }
+  return out;
+}
+
+std::vector<PeerId> HostLobby::receivingMedia() const {
+  std::vector<PeerId> out;
+  if (phase_ != LobbyPhase::starting) return out;
+  for (const auto& [id, m] : members_) {
+    if (m.media_out && !m.media_out->done()) out.push_back(id);
   }
   return out;
 }
@@ -350,7 +361,7 @@ void HostLobby::tick(std::uint64_t now_us) {
 
 void HostLobby::pump(std::uint64_t now_us) {
   for (auto& e : endpoint_.poll(now_us)) {
-    if (keepStun(e, stun_)) continue;
+    if (keepStun(e, stun_servers_, stun_)) continue;
     if (phase_ == LobbyPhase::started) {
       if (leftover_.size() < kMaxLeftover) leftover_.push_back(std::move(e));
     } else if (phase_ != LobbyPhase::closed) {
@@ -735,7 +746,7 @@ void PeerLobby::tick(std::uint64_t now_us) {
       endpoint_.close(host_, CloseReason::normal);
       close_at_.reset();
     }
-    for (auto& e : endpoint_.poll(now_us)) (void)keepStun(e, stun_);
+    for (auto& e : endpoint_.poll(now_us)) (void)keepStun(e, stun_servers_, stun_);
     return;
   }
   pump(now_us);
@@ -752,7 +763,7 @@ void PeerLobby::tick(std::uint64_t now_us) {
 
 void PeerLobby::pump(std::uint64_t now_us) {
   for (auto& e : endpoint_.poll(now_us)) {
-    if (keepStun(e, stun_)) continue;
+    if (keepStun(e, stun_servers_, stun_)) continue;
     if (phase_ == LobbyPhase::started) {
       if (leftover_.size() < HostLobby::kMaxLeftover) leftover_.push_back(std::move(e));
     } else if (phase_ != LobbyPhase::closed) {

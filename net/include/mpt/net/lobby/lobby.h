@@ -72,8 +72,9 @@ struct PendingStart {
   std::optional<std::vector<std::byte>> save_media;  // the image, or nullopt for blank media
 };
 
-// STUN answers a lobby keeps for the caller (EvStun: the socket is shared). Any address can send
-// such a datagram, so they are bounded: past this, new ones are dropped until takeStun().
+// STUN answers a lobby keeps for the caller (EvStun: the socket is shared): only those from the
+// servers of setStunServers(), so a stranger cannot crowd them out. Past this many, new ones are
+// dropped until takeStun().
 inline constexpr std::size_t kMaxStunEvents = 64;
 
 // Converts the wire seat table; nullopt unless it is valid.
@@ -158,6 +159,9 @@ class HostLobby {
   std::optional<PendingStart> pendingStart() const;
   // While starting: the PCs that have not booted yet, kHostPeer (0) for this one.
   std::vector<PeerId> notLoaded() const;
+  // Those of notLoaded() that are still being sent the save data, so they cannot boot yet. This has no
+  // time limit: the host sees who it is and can cancel, kick or ban.
+  std::vector<PeerId> receivingMedia() const;
   // Why the latest attempt was cancelled, if a PC could not boot; for the UI. Cleared by start().
   struct StartProblem {
     enum class Kind : std::uint8_t {
@@ -181,7 +185,10 @@ class HostLobby {
   const std::optional<StartedSession>& started() const { return started_; }
   // Events polled after Go: hand each to HostDriver::deliver, then tick the driver, not the lobby.
   std::vector<EndpointEvent> takeLeftover() { return std::exchange(leftover_, {}); }
-  // STUN datagrams since the last call, in any phase: for StunClient::onDatagram. Take them every tick.
+  // The servers this room's STUN requests go to. Until it is called, no answer is kept.
+  void setStunServers(std::vector<NetAddress> servers) { stun_servers_ = std::move(servers); }
+  // Their datagrams since the last call, in any phase: for StunClient::onDatagram. Take them every
+  // tick. The keepalive ends with the lobby: during a game nothing passes these on.
   std::vector<EvStun> takeStun() { return std::exchange(stun_, {}); }
 
   // After Go, what SessionGate takes over: connections still waiting for Hello (and since when),
@@ -271,6 +278,7 @@ class HostLobby {
   std::uint64_t last_refresh_us_ = 0;
   std::vector<EndpointEvent> leftover_;
   std::vector<EvStun> stun_;
+  std::vector<NetAddress> stun_servers_;
   std::map<ConnectionId, std::uint64_t> closing_;  // connection -> close deadline
 };
 
@@ -318,7 +326,8 @@ class PeerLobby {
   const std::optional<StartedSession>& started() const { return started_; }
   // Events polled after Go: hand each to PeerDriver::deliver, then tick the driver, not the lobby.
   std::vector<EndpointEvent> takeLeftover() { return std::exchange(leftover_, {}); }
-  // As HostLobby::takeStun().
+  // As HostLobby's.
+  void setStunServers(std::vector<NetAddress> servers) { stun_servers_ = std::move(servers); }
   std::vector<EvStun> takeStun() { return std::exchange(stun_, {}); }
 
  private:
@@ -359,6 +368,7 @@ class PeerLobby {
   std::optional<StartedSession> started_;
   std::vector<EndpointEvent> leftover_;
   std::vector<EvStun> stun_;
+  std::vector<NetAddress> stun_servers_;
   std::optional<std::uint64_t> close_at_;  // HostRefused: close once it is acknowledged
   std::uint64_t now_us_ = 0;
 };
