@@ -5,8 +5,9 @@
 //       state to DIR/mp4-state-<N>.bin and prints its raw size, its zstd level 3 size, the /GS guard
 //       words it carries (suspended guarded functions; stack_guard.h) and the state hash. With
 //       --state-refusals it then damages copies of a state from an EARLIER frame (the previous save, or
-//       for the first one an extra save at half its frame), one per check of rule 4, plus one the
-//       module's trailer check refuses and two whose header and body frames disagree (qa's B1 cases),
+//       for the first one an extra save at half its frame), one per check of rule 4, plus two the
+//       module refuses (its trailer, a frame sum that wraps) and two whose header and body frames disagree
+//       (qa's B1 cases),
 //       loads each into the running game, and requires each to be refused with every live byte of the
 //       game (its whole saveState) unchanged. A load that slipped through would show, since the body
 //       is from another frame. The run then goes on and must still match every later checkpoint.
@@ -198,6 +199,12 @@ inline bool refusals(Session& session, const SaveState& s, const SaveState& live
       std::memcpy(d.data.data() + *at, &base, 8);
       d = with_header(d, [](mp4::StateHeader&) {});
       ok &= expect_refusal(session, "body frame", d, "the state's data is at frame", live);
+      // #186: a frame_base so large that adding the SDK's frame wraps, the header moved along with it.
+      base = ~std::uint64_t{0};
+      std::memcpy(d.data.data() + *at, &base, 8);
+      d = with_header(d, [](mp4::StateHeader& h) { h.frame -= 1; });
+      d.frame -= 1;
+      ok &= expect_refusal(session, "frame wraps", d, "frame number is out of range", live);
     }
   }
   return ok;

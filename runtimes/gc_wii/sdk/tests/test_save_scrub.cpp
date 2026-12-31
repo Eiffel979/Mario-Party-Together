@@ -221,6 +221,59 @@ TEST_CASE("the switch check faults a switch under the CRT") {
   MESSAGE(sdk->fault());
 }
 
+// Calls fn from a frame whose return address, as its unwind data describes it, is 0: what a walk meets
+// when it has lost its way. The real return address is above the two zeros. The nop keeps the unwinder
+// from taking "addq, retq" for an epilogue it should follow by hand.
+extern "C" __attribute__((naked, noinline, used)) void mpt_test_call_over_zero_return(void (*)()) {
+  __asm__(
+      ".seh_proc mpt_test_call_over_zero_return\n\t"
+      "pushq $0\n\t"
+      "pushq $0\n\t"
+      "subq $40, %rsp\n\t"
+      ".seh_stackalloc 40\n\t"
+      ".seh_endprologue\n\t"
+      "callq *%rcx\n\t"
+      "nop\n\t"
+      "addq $56, %rsp\n\t"
+      "retq\n\t"
+      ".seh_endproc\n\t");
+}
+
+namespace {
+int g_zero_waits = 0;
+__attribute__((noinline)) void waitOnce() {
+  VIWaitForRetrace();
+  ++g_zero_waits;
+}
+
+void zeroReturnGameMain(void*) {
+  VIWaitForRetrace();
+  mpt_test_call_over_zero_return(&waitOnce);
+  for (;;) VIWaitForRetrace();
+}
+}  // namespace
+
+// #186: a walk that ends at 0 has not seen the frames above it, so it cannot pass a switch.
+TEST_CASE("the switch check faults a walk that ends at a zero return address") {
+  std::unique_ptr<Sdk> sdk;
+  {
+    const SwitchCheckOn on;
+    REQUIRE(Sdk::create(SdkConfig{}, &zeroReturnGameMain, nullptr, sdk).ok());
+    REQUIRE(step(*sdk) == StepStatus::running);
+    CHECK(step(*sdk) == StepStatus::faulted);
+    CHECK(sdk->fault().find("reached a zero return address") != std::string::npos);
+    CHECK(g_zero_waits == 0);
+  }
+  // Without the check the same call runs and returns, so nothing but the check stopped it.
+  const bool was = switchCheck();
+  setSwitchCheck(false);
+  sdk.reset();
+  REQUIRE(Sdk::create(SdkConfig{}, &zeroReturnGameMain, nullptr, sdk).ok());
+  for (int i = 0; i < 4; ++i) CHECK(step(*sdk) == StepStatus::running);
+  CHECK(g_zero_waits == 1);
+  setSwitchCheck(was);
+}
+
 TEST_CASE("with the switch check off, the same switch runs") {
   setSwitchCheck(false);
   g_compares = 0;

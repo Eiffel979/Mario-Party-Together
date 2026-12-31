@@ -60,6 +60,12 @@ target_include_directories(mpt_mp4_aram_checks_tests PRIVATE "${_mp4}/src")
 target_compile_options(mpt_mp4_aram_checks_tests PRIVATE ${_warn})
 add_test(NAME mp4_aram_checks COMMAND mpt_mp4_aram_checks_tests)
 
+# A state whose frame sum wraps is refused (issue #186).
+add_executable(mpt_mp4_state_frame_tests "${_mp4}/tests/test_state_frame.cpp")
+target_include_directories(mpt_mp4_state_frame_tests PRIVATE "${_mp4}/src")
+target_compile_options(mpt_mp4_state_frame_tests PRIVATE ${_warn})
+add_test(NAME mp4_state_frame COMMAND mpt_mp4_state_frame_tests)
+
 # The copy-destination debug trap on the real GXCopyTex (null renderer), when the GX layer is built.
 # It links the null renderer even when MPT_GX_BACKEND=dawn: mpt::gx would then be the Dawn renderer, and
 # on Windows the test could not start without webgpu_dawn.dll next to it (a loader dialog blocks ctest).

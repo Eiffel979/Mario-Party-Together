@@ -30,6 +30,7 @@
 #include "mpt_mp4_port.h"
 #include "mpt_mp4_reads.h"
 #include "mpt_mp4_rel.h"
+#include "state_frame.h"
 
 #if defined(MPT_HUMEM_ASAN)
 #include <sanitizer/asan_interface.h>
@@ -1377,7 +1378,10 @@ MptMp4Status parseState(const MptMp4Game* game, const std::uint8_t* data, std::s
     setError(error, "load_state: " + result.error());
     return MPT_MP4_ERR_STATE;
   }
-  out.frame = out.frame_base + sdk_frame;
+  if (!mpt::mp4::state_frame(out.frame_base, sdk_frame, out.frame)) {
+    setError(error, "load_state: the state's frame number is out of range");
+    return MPT_MP4_ERR_STATE;
+  }
   return MPT_MP4_OK;
 }
 
