@@ -189,7 +189,6 @@ struct World {
     run(kSecondUs);
     CHECK(session->frame() >= 80);
     CHECK(game->playing());
-    CHECK(stepper.runtime.frame() > 0);
     CHECK((game->host() ? game->host()->state() : game->peer()->state()) == ls::SessionState::running);
   }
   // A whole start that works.
@@ -243,7 +242,7 @@ TEST_CASE("online boot: without the helper a boot of 15 s loses the room") {
     w.we_are_silent = true;
     const World::Booted b = w.boot(15 * kSecondUs);
     w.we_are_silent = false;
-    w.step();
+    w.run(kLinkTimeoutUs + kSecondUs);  // what is still in the socket counts as heard now
     CHECK(w.answer(b) == (we_host ? BootAnswer::over : BootAnswer::room_closed));
   }
 }

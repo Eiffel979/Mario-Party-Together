@@ -3,12 +3,11 @@
 // One PC of a room with its real lobby, over the network simulator or UDP: what the app's room object
 // will own. For tests of the online boot (ADR 0015, amendment for #183).
 
-#include <algorithm>
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
-#include <string_view>
 #include <utility>
 #include <variant>
 #include <vector>
