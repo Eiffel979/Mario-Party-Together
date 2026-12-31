@@ -2,8 +2,9 @@
 // #183). "Ours" is the shell's side: its boot runs through run_online_boot(), whose real helper thread
 // ticks both PCs, and it plays as an OnlineGame. "The other" is a bare driver (online_room.h).
 //
-// The clock is simulated: the helper's clock moves one frame per tick and the ticks follow each other
-// at once, so a boot of 15 s takes the tests a moment. A boot "takes" n s by not returning before then.
+// The clock is simulated: each of the helper's ticks is one frame and they follow each other at once, so
+// a boot of 15 s takes the tests a moment. A boot "takes" n s by not returning before then, and the
+// simulated time stands still from then on until it has returned.
 
 #include <doctest/doctest.h>
 
@@ -141,9 +142,11 @@ struct World {
     const auto main_thread = std::this_thread::get_id();
     std::atomic<std::uint64_t> clock = begin;
     std::atomic<bool> on_main = false;
+    std::atomic<bool> broken = false;  // the helper's tick threw
+    std::atomic<int> calls = 0;
     const TitleRegistry registry = registry_with([&]() -> Result {
       const auto give_up = std::chrono::steady_clock::now() + std::chrono::seconds(60);
-      while (clock < begin + us) {
+      while (clock < begin + us && !broken) {
         if (std::chrono::steady_clock::now() > give_up) return Result::failure("the helper does not tick");
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
       }
@@ -152,16 +155,24 @@ struct World {
     OnlineBootRun ran = run_online_boot(
         registry, test::LobbyPc::config_for(p),
         [&](std::uint64_t) {
+          ++calls;
           if (std::this_thread::get_id() == main_thread) on_main = true;
+          if (sim.now() >= begin + us) return;
           step();
-          if (during) during(sim.now() - begin);
+          try {
+            if (during) during(sim.now() - begin);
+          } catch (...) {
+            broken = true;
+            throw;
+          }
+          clock = sim.now();
         },
-        [&] { return clock += kFrameUs; }, std::chrono::milliseconds(0));
+        [&] { return sim.now(); }, std::chrono::milliseconds(0));
     CHECK_FALSE(on_main);
     // The helper is gone, however the boot ended.
-    const std::uint64_t after = clock;
-    std::this_thread::sleep_for(std::chrono::milliseconds(5));
-    CHECK(clock == after);
+    const int after = calls;
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    CHECK(calls == after);
 
     Booted out;
     out.result.start_id = p.start_id;
@@ -369,18 +380,12 @@ TEST_CASE("online boot: an exception on the helper closes the room after the boo
     CAPTURE(we_host);
     World w(we_host);
     w.start();
-    std::atomic<bool> threw = false;
-    const World::Booted b = w.boot(
-        0,
-        [&](std::uint64_t) {
-          CHECK_FALSE(threw);  // never called again
-          threw = true;
-          throw std::runtime_error("test: no memory");
-        },
-        [&] {
-          while (!threw) std::this_thread::sleep_for(std::chrono::milliseconds(1));
-          return Result::success();
-        });
+    int throws = 0;
+    const World::Booted b = w.boot(kSecondUs, [&](std::uint64_t) {
+      ++throws;
+      throw std::runtime_error("test: no memory");
+    });
+    CHECK(throws == 1);  // never called again
     CHECK(b.result.booted);
     CHECK(b.result.room_error == "test: no memory");
     CHECK(w.answer(b) == BootAnswer::left);
