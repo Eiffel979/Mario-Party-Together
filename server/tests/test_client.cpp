@@ -310,6 +310,58 @@ TEST_CASE("client: a request that did not get there is told from one that was no
   thread.join();
 }
 
+TEST_CASE("client: requests are cancelled and clients destroyed at any moment") {
+  httplib::Server server;
+  server.Post("/", [](const httplib::Request&, httplib::Response& r) { r.set_content("ok", "text/plain"); });
+  const int port = server.bind_to_any_port("127.0.0.1");
+  REQUIRE(port > 0);
+  std::thread thread([&] { server.listen_after_bind(); });
+  server.wait_until_ready();
+  const ServiceAddress address{false, "127.0.0.1", static_cast<std::uint16_t>(port)};
+  HttpRequest r;
+  r.method = "POST";
+  r.target = "/";
+  r.body = "{}";
+  r.max_body = 100;
+  // Shorter than any sleep: from still queued, through being sent, to answered.
+  const auto pause = [](int i) {
+    const auto end = nowUs() + static_cast<std::uint64_t>(i % 16) * 50;
+    while (nowUs() < end) std::this_thread::yield();
+  };
+  const auto works = [&](IHttpClient& http) {
+    const auto id = http.start(r);
+    CHECK(wait([&] { return http.poll(id); }).body == "ok");
+  };
+  if (const auto http = makeSystemHttpClient(address)) {
+    works(*http);
+    for (int i = 0; i < 300; ++i) {
+      const auto a = http->start(r), b = http->start(r);
+      pause(i);
+      http->cancel(a);
+      CHECK_FALSE(http->poll(a));
+      if (i % 3 == 0) {
+        CHECK(wait([&] { return http->poll(b); }).body == "ok");  // not touched by the other's end
+      } else {
+        http->cancel(b);
+      }
+      http->cancel(a);  // once more does nothing
+    }
+    for (int i = 0; i < 100; ++i) {
+      auto other = makeSystemHttpClient(address);
+      if (i % 2 == 0) works(*other);  // else its sessions may still be opening
+      const auto a = other->start(r);
+      other->start(r);
+      other->start(r);
+      pause(i / 2);
+      if (i % 3 == 0) other->cancel(a);
+      other.reset();
+    }
+    works(*http);
+  }
+  server.stop();
+  thread.join();
+}
+
 TEST_CASE("client: the system's HTTP client stops at the size limit, on refusal and on cancel") {
   httplib::Server server;
   server.Get("/big", [](const httplib::Request&, httplib::Response& r) { r.set_content(std::string(70'000, 'x'), "text/plain"); });
