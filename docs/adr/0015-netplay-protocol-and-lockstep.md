@@ -620,7 +620,7 @@ Follows architect's ruling of 2026-12-25 on #183. Changes §3.2 steps 5 and 7, a
 **Tests.**
 - `net/`, simulator: no `Go` before the host has booted, in either order; `Ready` only after the boot; each case of item 5; the 120 s limit with and without media; a second attempt during the first one's boot; `StartFailed` in the wrong state, truncated and fuzzed; `local_pad` after a seat change.
 - `core/shell`, simulated clock: a fake title whose boot returns only after the helper has advanced the room by 3 s or 15 s. At 15 s, past the link timeout, both links live and the game starts with its first frames on time. Also cancel, lost link, failed boot and a window closed during a boot, each followed by a second start that works.
-- Two real processes over loopback, with real boots of 3 s and 15 s. This is the only test of the real thread and clock. Without the helper the 15 s case must fail.
+- Two real processes over loopback, with real boots of 3 s and 15 s. This is the only test of the real thread and clock. Without the helper the 15 s case must fail. In it one PC boots for 15 s and the other for 0.5 s: two PCs that block for the same time do not notice the silence, because each wakes to the other's waiting datagrams.
 - **The two-PC run must show:** one cold (empty pipeline cache) and one warm start; each PC's boot time and the time from `Go` to its first frame; no `peer_lost` during the start; one start cancelled by the host during a boot, then a good start in the same room. A cold boot has not been measured.
 
 **Work split.**

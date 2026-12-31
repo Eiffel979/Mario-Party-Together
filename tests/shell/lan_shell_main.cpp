@@ -6,8 +6,12 @@
 // thread for as long as the scenario says. The host's exit code covers both.
 //
 //   boot3             host 0.5 s, peer 3 s: the host waits live, then the game plays
-//   boot15            both 15 s, longer than a link survives in silence (10 s)
-//   boot15_no_helper  by hand: the same without ticking the room during the boot. It must fail
+//   boot15            host 0.5 s, peer 15 s, longer than a link survives in silence (10 s)
+//   boot15_host       by hand: the other way around, host 15 s, peer 0.5 s
+//   boot15_no_helper, boot15_host_no_helper
+//                     by hand: the same without ticking the room during the boot. They must fail
+//                     The boots are unequal on purpose. Two PCs that block for the same time do not
+//                     notice: each wakes to the other's waiting datagrams, and nobody saw the silence
 //   cancel            the host cancels while the peer boots; the next start in the same room plays
 //   quit              the peer's window is closed while it boots: the host hears it right after the boot
 
@@ -73,8 +77,10 @@ struct Script {
     if (scenario == "boot3") return hosting ? 500 : 3'000;
     if (scenario == "cancel") return hosting || boots > 1 ? 300 : 2'000;
     if (scenario == "quit") return hosting ? 300 : 1'500;
-    return 15'000;
+    const bool host_is_slow = scenario.starts_with("boot15_host");
+    return hosting == host_is_slow ? 15'000 : 500;
   }
+  bool helper_idles() const { return scenario.ends_with("_no_helper"); }
 };
 
 void push_event(SDL_EventType type) {
@@ -199,7 +205,7 @@ class LanLauncher final : public mpt::shell::IOverlay {
     auto boot = std::make_unique<mpt::shell::OnlineBoot>();
     boot->start_id = booted_id_ = p.start_id;
     boot->config = mpt::test::LobbyPc::config_for(p);
-    const bool idle = s.scenario == "boot15_no_helper";
+    const bool idle = s.helper_idles();
     boot->tick_room = [this, idle](std::uint64_t now) {
       ++helper_ticks_;
       if (std::this_thread::get_id() == main_thread_) on_main_ = true;
