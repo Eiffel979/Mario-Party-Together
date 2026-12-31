@@ -2082,7 +2082,7 @@ The module code between the two differs only in the report (`abi.cpp`'s scrub li
 
 ### 31.3 Rule 10: the compressed cap
 
-The raw size is fixed per build: 148,975,217 bytes (128-byte header plus the 148,975,089-byte body). zstd level 3 of the five states above, with the scrub: 22.32 to 23.08 MB. The largest, at frame 230,000, is 23,083,582 bytes (22.0 MiB; 23,083,548 on the first build).
+The raw size is fixed per build: 148,975,217 bytes (128-byte header plus the 148,975,089-byte body). Since state format 6 (§34): 148,975,233 bytes. zstd level 3 of the five states above, with the scrub: 22.32 to 23.08 MB. The largest, at frame 230,000, is 23,083,582 bytes (22.0 MiB; 23,083,548 on the first build).
 
 OSAlloc's peak (`memory_use`) is reached at boot and stays flat: the heaps are carved at start, 110.82 of 112 MiB. So the frames are the HuMem peaks instead. In the seed 1 gate run (§30), heap 2 peaks at 92,550 and heap 3 near 230,000. The end of the party gave the largest compressed state, as in §27.3.
 
@@ -2306,4 +2306,33 @@ One rebuild of the module for everything that changes it.
 
 **Tests (public CI, synthetic code only):** `tests/mp4_loader/test_module_loader.cpp` (hash and lock), `test_runtime.cpp` (`Mp4Runtime` and the hook on a stub module with a small made-up game behind its table), `test_state_header.cpp`, `test_state_load.cpp`, `mp4/tests/test_state_frame.cpp`, `sdk/tests/test_state.cpp` (SDK state version), `sdk/tests/test_save_scrub.cpp` (zero return address), `gx/tests/test_recording.cpp`, and `gx_null_fault_recovery` and `gx_dawn_fault_recovery`: a fault in a draw, `finish_frame`, a load, and the next frame, which must equal that of a run without the fault. The dump lane's `--state-refusals` has ten refusals per save instead of eight.
 
-**Not run yet:** every local test, the Dawn test of #202, R1 with either renderer, the resumes, and `mp4_repro`. The development PC had no working compiler when this was written.
+**The new MSVC and `build_id`.** Visual Studio 18.13 (18.13.12514.329) brings MSVC toolset 14.52.37025 instead of 14.51.36231, with the same clang 22.1.3 revision. It changes these inputs of `build_id`, and only these:
+
+- the toolset version, all five toolset libraries, `crtversion.h` and `yvals_core.h`;
+- five Windows SDK import libraries (`kernel32`, `user32`, `gdi32`, `shell32`, `uuid`), whose folder is still 10.0.26100.0: the case item 7 hashes contents for.
+
+The module builds and links with it. The link check refuses nothing, because the toolset is hashed and not pinned (ADR 0009, P2-21 amendment item 7). Two players of whom one has not updated Visual Studio yet get different build IDs, so the join is refused before a game starts. They never share an ID with other bytes. The text the player sees names only the versions of the app and the game, not Visual Studio; `docs/BUILDING.md` does.
+
+**Results** (Windows, reference machine, clang 22.1.3, MSVC 14.52.37025, source tree of `a6a83f3`):
+
+- **Build IDs:** null `mp4-50b5b7a4a0a40b51`.
+- **All public tests**, fresh build folders: null 95 of 95, Dawn 122 of 122, in each the seven dump-lane tests skipped. `gx_null_fault_recovery` and `gx_dawn_fault_recovery` pass.
+- **The new tests fail without the change they test.** Each change was undone alone, and restored after:
+
+  | Undone | Fails |
+  |---|---|
+  | `finish_frame` cuts nothing (#202) | `gx_null_fault_recovery`, `gx_dawn_fault_recovery`, with the reported "draw vertex data overrun" |
+  | module hash not compared in the state header | 3 loader cases |
+  | module file opened with write and delete sharing | 2 loader cases |
+  | a state can be saved after a broken load | 1 loader case |
+  | the wrong-frame message names no frames | 1 loader case |
+  | frame sum not checked | `mp4_state_frame` |
+  | qa's mutant: boot skips the cookie check | 1 loader case |
+  | qa's mutant: a zero program counter ends the walk cleanly | 1 SDK case |
+  | qa's mutant: `loadState` ignores the fault flag | 1 loader case |
+  | qa's mutant: SDK state version not compared | 1 SDK case |
+
+- **R1, null** (`--state-save-at 5000,12500,60000,150000 --state-refusals`): 3,897 of 3,897 checkpoints, PASS. All 40 damaged loads refused by the check named for them, with the game unchanged. The states hash `bbc5b3848133b40e`, `b14d259a7213b0ba`, `27cf2fd18f74a62a` and `d5b9497e10e3fe49`, as before format 6 and the new toolset. Each is 148,975,233 bytes: 160 of header and a body of 148,975,073.
+- **Fresh-process resume, null**, from 60,000: 2,897 checkpoints, last hash `c8ab2d7b0b11e6f2`, PASS.
+
+**Not run yet:** R1 with Dawn and its resume, and the A/B build of the module.
