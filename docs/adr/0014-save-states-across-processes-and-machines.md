@@ -113,3 +113,12 @@ Two facts settle most of the choice. First, a raw state can be made to load in a
 - **Re-keying guard words on load (candidate (iv)).** Rejected: it means guessing guard slots from unwind data.
 - **Saving the cookie in the state and setting it on load.** Rejected: module frames live during the load were made with the old value (ADR 0008 amendment, point 4 (i)).
 - **State transfer between peers (from any peer, not only the host).** Rejected: the host is authoritative (CLAUDE.md rule 5), and ADR 0015's star topology already routes everything through it.
+
+## Amendment for P2-15: MP4's state format 6 (drafted by runtime-gc-wii; proposed, 2026-12-30)
+Follows ADR 0015's amendment for #189, item 7. The rules above stay as they are; this records what the new format is.
+
+1. **The header is 160 bytes** instead of 128: the SHA-256 of the module file the saving process had loaded, at offset 120, then 8 reserved bytes, 0. Everything before offset 120 is where it was. The raw size of a build's states grows by 32 bytes. The module's own layout inside the body does not change.
+2. **The format version is 6.** It is an input of `build_id`, so every MP4 module is rebuilt once. A state of format 5 or older is refused by the header's length, as part of the fingerprint.
+3. **The module hash belongs to the build fingerprint.** `loadState` compares it after `build_id` and the platform and before the format version. The value comes from the loader's own reading of the file (ADR 0015, amendment for #189, items 1 and 2), never from the header under test or a manifest.
+4. **A state whose frame number does not fit in 64 bits is refused** by `check_state` (#186): the frames before the last soft reset plus the SDK's own count. It used to load and stop with an error at its first step.
+5. **No state is saved after a load that broke halfway** (#186). If `load_state` fails after every check has passed, or the game ends on another frame than the header's, the module is wrong and the runtime is faulted. Only the host knows that: the module would write the state as running. `saveState` then returns no data until a load succeeds or the runtime boots again. The error names the frame the game is at and the state's.

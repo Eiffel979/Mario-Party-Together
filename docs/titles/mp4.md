@@ -2015,11 +2015,11 @@ Windows, MP4 only. Branch `p2-states` from `ee8862c`. A RelWithDebInfo clang-cl 
   - The stacks are the 33 SDK slots (32 threads and the interrupt coroutine; slot 0 is the root context) plus the HuPrc coroutine stacks, which `abi.cpp` finds through HuMem (`mpt_mp4_coroutine_stacks`, `game_reads.c`).
   - The saved stack pointers come from the SDK slots, from each suspended process's libco record (`mpt_co_saved_sp`, NULL for the running one, whose record is stale), and from libco's caller context while a process runs (`mpt_co_caller_saved_sp`).
   - A stack with no saved pointer in it, or with more than one, is left alone and counted (`Sdk::lastScrub().unresolved`). The live arena is never written.
-  - **State format 5.** The scrub is part of it, the trailer's fault text is a fixed 512 bytes, and every state of a build has one size.
+  - **State format 5** (now 6, §34). The scrub is part of it, the trailer's fault text is a fixed 512 bytes, and every state of a build has one size.
 - **Rule 3, the switch check** (`sdk/src/switch_check.cpp`). Before the SDK leaves a game stack for the host or the interrupt coroutine, and before every libco `co_switch`, the check walks the frames with `RtlCaptureContext`, `RtlLookupFunctionEntry` and `RtlVirtualUnwind`, return addresses only, down to the context trampoline. A return address outside the image that holds the SDK faults the runtime and names the module and offset.
   - It is on in Debug builds and with `MPT_GC_SWITCH_CHECK=ON`. The recipe option `MPT_MP4_RECIPE_SWITCH_CHECK` passes that to the module build, and the arguments hash puts it in the build ID. The check is off otherwise.
   - The CRT is `/MD`, so `ucrtbase.dll` is outside the image and counts as outside. Code that is statically linked into the module would count as inside.
-- **Rule 4, the header and its ordered refusals** (`host/include/mpt/mp4/state_header.h`). `SaveState::data` is a 128-byte header followed by the module's body. The header holds the magic, build ID, platform, format, guard constant, frame, the body's raw size and the body's SHA-256 (`mpt::Sha256` from core).
+- **Rule 4, the header and its ordered refusals** (`host/include/mpt/mp4/state_header.h`). `SaveState::data` is a 128-byte header (160 since §34) followed by the module's body. The header holds the magic, build ID, platform, format, guard constant, frame, the body's raw size and the body's SHA-256 (`mpt::Sha256` from core).
   - `Mp4Runtime::loadState` (`host/src/state_load.h`, `load_state_checked`) checks fingerprint (magic, build ID, platform), format, guard, raw size and SHA-256 in that order, then that `SaveState::frame` and `format_version` equal the header's.
   - **Then the body's frame, before any write** (qa's round 4 blocker B1). Until `e5dab9c` the host compared `frame()` with `SaveState::frame` only after `load_state` had replaced the arena: a state from another frame whose header frame, or whose trailer `frame_base` with a recomputed digest, had been changed was refused, but the running game already held the other frame's state. The first push's claim that every check ran before any live byte changed was wrong for that check. Now the module ABI has `check_state` (v1.5, `MPT_MP4_API_SIZE_V1_5`, appended after `memory_use` under the ABI's own versioning rules). It runs every check `load_state` makes and writes nothing: the trailer (now also required to be read to its end), the build and layout, and `Sdk::checkState`, which makes all of `Sdk::loadState`'s checks plus the SdkState magic and version at the arena base. It reports the frame the body holds, the trailer's `frame_base` plus the SDK frame inside the body. The host refuses unless that equals the header's frame, and only then calls `load_state`. A module without `check_state` is refused.
   - After those checks nothing can refuse: `Sdk::loadState` calls `Sdk::checkState` again on the same bytes, and the module's `load_state` parses with the same function. If either still failed, or the game were not at the header's frame afterwards, the module would be wrong; that case faults the runtime (`RuntimeStatus::faulted` in the module and the host) instead of returning a refusal that looks harmless.
@@ -2246,9 +2246,7 @@ Frame begin and end, buffer maps, presentation, opening the SQLite caches and th
 2. **A painted band.** The 4 KiB above each SDK stack's canary hold the scrub's paint (0xA5) and are checked with it after every switch. A smaller frame cannot cross both without leaving a return address there. A saved state has the same bytes as before, because the scrub already painted this part.
 3. **Below the root stack.** After every step, the unused end of the card region (40 KiB with MP4's card) must be zero. This catches a DLL, whose stack probe is its own. The save report counts such bytes (`stray`), and the dump lane fails a save on them.
 
-**Recovery.** `Sdk::loadState` also clears what a step that faulted left on the host side: the interrupted thread's return slot (a fault in an interrupt handler at a call boundary crashed the first step after a load before), the host-call request, the host context and the probe's record. The renderer drops an open display list (`mpt::gx::abandon_recording`). That function also drops undrained commands and an open `GXBegin`, but after a real step neither gets that far: `step()` in `mp4/src/abi.cpp` calls `end_frame()` after a faulted `stepFrame` too, which drains the FIFO, and a truncated draw aborts the process there, before any load.
-
-**Known open issue (#202):** a fault in the middle of a draw ends the process before a state can be loaded.
+**Recovery.** `Sdk::loadState` also clears what a step that faulted left on the host side: the interrupted thread's return slot (a fault in an interrupt handler at a call boundary crashed the first step after a load before), the host-call request, the host context and the probe's record. What such a step left half recorded in the GX front end is described in §34.
 
 **What they can still miss:**
 
@@ -2284,3 +2282,28 @@ After qa's review (`d357fc6`; recipe builds: null `mp4-d4d581794f6fac46`, Dawn `
 - GX scenes on Dawn: results identical to the ones recorded before the change.
 - Linux CI builds the module (compile only) and passes the SDK and null-backend GX tests. The SDK tests pass under ASan (131 cases; the probe tests are left out there).
 - Not run: the game on Linux, a full ASan build of the module, and Dawn on Vulkan.
+
+## 34. Module hash, state format 6 and faults in a draw (P2-15, #202, #186; 2026-12-30, `p2-mp4-online`)
+
+One rebuild of the module for everything that changes it.
+
+**The module hash** (ADR 0015, amendment for #189, items 1, 2, 3 and 7):
+
+- `load_module` (`host/src/module_loader.cpp`) opens the module file before the load, hashes it through that handle and, on Windows, keeps the handle until after the unload. The handle shares reads only. While the module is loaded nobody can write, replace, rename or delete the file, or rename a folder above it. Its time stamp can still change, and the loader still refuses a second load then. A file that another program is writing is refused with a message that says so.
+- `loaded_module_sha256()` returns that hash, the same for every later load, and nothing when no module is loaded.
+- `ShellTitle::load_module` is `load_title_module` (`host/src/title_module.cpp`). It shares one function with `Mp4Runtime::boot`, so both refuse the same modules: a wrong build ID, a wrong base, a missing stack guard. It leaves the module loaded without a hold.
+- A module needs its folder to be free: an MP4 build in another process fails to replace a module that is loaded, as before.
+- **State format 6:** see ADR 0014, amendment for P2-15.
+- On Linux the file is hashed right before `dlopen` and not locked; the rule for that comes with the Linux track.
+
+**A fault in the middle of a draw** (#202). A fault between `GXBegin` and `GXEnd` leaves half a draw in the FIFO. `step()` calls `end_frame()` after a faulted step too, and the command processor then ended the process: "draw vertex data overrun".
+
+- `mpt::gx::finish_frame` ends every step now. After a step that did not complete it first cuts the FIFO back to where the open draw began (`cut_begin`, aurora patch 0022) and leaves an open display list (`cut_display_list`), with the front end's state from before the list, as `GXEndDisplayList` restores it. It writes nothing to the list.
+- The state commands before the draw stay and are drained, because the front end counts them as sent. That is why `abandon_recording()`, which drops them, is only right at a load.
+- Not covered: an open `GXCreateFrameBuffer`, which stops Dawn's `end_frame` in the same way. MP4's sources never call it.
+
+**Follow-ups of #181** (#186): a state whose frame number does not fit in 64 bits is refused, a load that ends on the wrong frame names both frames, and no state is saved after such a load.
+
+**Tests (public CI, synthetic code only):** `tests/mp4_loader/test_module_loader.cpp` (hash and lock), `test_runtime.cpp` (`Mp4Runtime` and the hook on a stub module with a small made-up game behind its table), `test_state_header.cpp`, `test_state_load.cpp`, `mp4/tests/test_state_frame.cpp`, `sdk/tests/test_state.cpp` (SDK state version), `sdk/tests/test_save_scrub.cpp` (zero return address), `gx/tests/test_recording.cpp`, and `gx_null_fault_recovery` and `gx_dawn_fault_recovery`: a fault in a draw, `finish_frame`, a load, and the next frame, which must equal that of a run without the fault. The dump lane's `--state-refusals` has ten refusals per save instead of eight.
+
+**Not run yet:** every local test, the Dawn test of #202, R1 with either renderer, the resumes, and `mp4_repro`. The development PC had no working compiler when this was written.
