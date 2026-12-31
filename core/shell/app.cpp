@@ -583,19 +583,27 @@ class Shell final : public IShellCommands {
     // The helper is gone. First what the player did meanwhile, then the room (item 3 of the amendment).
     poll_events();
     result.quit = !running_;
+    // Each of these takes the Session away, now or at the top of the next iteration. To say `booted`
+    // would let the others start a game that this PC no longer has.
+    if (result.booted && (!booted_ || pending_stop_ || pending_start_ || pending_boot_)) {
+      booted_.reset();
+      result.booted = false;
+      result.given_up = true;
+    }
     if (boot.done) boot.done(result);
   }
 
   // The lobby's Go: the booted Session starts to play.
   bool start_online(net::lobby::StartId start_id, OnlineParts parts) {
     last_error_.clear();
-    std::optional<BootedSession> booted = std::exchange(booted_, std::nullopt);
-    end_session();
-    if (!booted || booted->start_id != start_id) {
+    // First of all: a Go that comes too late must end neither an offline game nor another attempt.
+    if (!booted_ || booted_->start_id != start_id) {
       last_error_ = "the game was not loaded for this start";
       OnlineGame::abandon(parts, SDL_GetTicksNS() / 1000);
       return false;
     }
+    std::optional<BootedSession> booted = std::exchange(booted_, std::nullopt);
+    end_session();
     adopt_session(std::move(booted->session), booted->title);
     online_minigame_.reset();
     online_ = OnlineGame::create(

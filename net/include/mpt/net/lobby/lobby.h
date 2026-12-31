@@ -160,7 +160,8 @@ class HostLobby {
   // While starting: the PCs that have not booted yet, kHostPeer (0) for this one.
   std::vector<PeerId> notLoaded() const;
   // Those of notLoaded() that are still being sent the save data, so they cannot boot yet. This has no
-  // time limit: the host sees who it is and can cancel, kick or ban.
+  // time limit: the host sees who it is and can cancel, kick or ban. A peer leaves the list when its last
+  // chunk is queued, not when it has arrived; from then on the boot limit counts.
   std::vector<PeerId> receivingMedia() const;
   // Why the latest attempt was cancelled, if a PC could not boot; for the UI. Cleared by start().
   struct StartProblem {
@@ -302,7 +303,7 @@ class PeerLobby {
   // This PC's game is booted for attempt `id`: sends Ready. False if that attempt is over, its
   // media is not here yet, or it was answered already.
   bool booted(StartId id);
-  // It did not boot: sends StartFailed. The host cancels the attempt, and this peer stays in the
+  // It did not boot, or its player gave the start up: sends StartFailed. The host cancels the attempt, and this peer stays in the
   // room, not ready. False as for booted().
   bool bootFailed(StartId id);
   void leave();

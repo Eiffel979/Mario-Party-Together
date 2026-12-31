@@ -28,6 +28,10 @@ struct OnlineBootResult {
   net::lobby::StartId start_id = 0;
   // The Session waits in the shell, until UiHost::start_online or drop_online_boot.
   bool booted = false;
+  // It booted, but the player gave the start up while the boot blocked: an event that waited for it
+  // called drop_online_boot(), requestStop() or requestStart(), or asked for another boot. The Session
+  // is gone, `booted` is false, and nothing counts as a failed start.
+  bool given_up = false;
   std::string error;       // why not, for this player only: it can hold a path
   bool quit = false;       // the player closed the application meanwhile
   std::string room_error;  // tick_room threw, and the room was not ticked from then on
@@ -44,8 +48,8 @@ struct OnlineBoot {
   // nothing in `config` may refer to.
   std::function<void(std::uint64_t now_us)> tick_room{};
   // Gets the result on the main thread, once the helper is gone and the events that waited for the
-  // boot are handled. It usually calls answer_boot(). Not called if the application ends, or
-  // drop_online_boot() is called, before the boot has begun.
+  // boot are handled. It usually calls answer_boot(). Not called if the boot never begins: the
+  // application ends, drop_online_boot() is called, or a second boot_online() replaces this one first.
   std::function<void(const OnlineBootResult&)> done{};
 };
 
@@ -93,6 +97,7 @@ enum class BootAnswer : std::uint8_t {
   left,         // the application is closing or the room broke: left (a host closed it)
   room_closed,  // the room had ended during the boot
   over,         // that attempt is over; if the lobby has a pendingStart(), boot again for it
+  given_up,     // the player gave this start up: the attempt is cancelled, everyone stays in the room
   failed,       // the boot failed: the attempt is cancelled, this PC stays in the room
   booted,       // the others know. A host can have sent Go: look at started() now
 };

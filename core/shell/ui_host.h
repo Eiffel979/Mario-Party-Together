@@ -70,14 +70,25 @@ struct UiHost {
   std::function<SessionStatus()> status;
   // Boots the game for a start attempt of the lobby, before Go, while a helper thread ticks the room
   // (online_boot.h). Queued like IShellCommands::requestStart; a running session ends first. One frame
-  // is presented before the boot blocks, with SessionStatus::online_boot == booting.
+  // is presented before the boot blocks, with SessionStatus::online_boot == booting. Until then only
+  // drop_online_boot() takes it back: requestStop() ends what runs, and then the boot goes on.
+  //
+  // Afterwards the booted Session waits for the others (`waiting`). requestStop(), requestStart() and
+  // drop_online_boot() drop it, and the shell knows no room to tell. So the room's owner has a duty:
+  // when online_boot turns to `none` without its own start_online(), and the lobby is still in that
+  // attempt, it must end the attempt at once. Otherwise the others get their Go and the game breaks off.
+  //   - A host calls HostLobby::cancelStart(). Everyone stays in the room.
+  //   - A peer has sent its Ready and can only leave the room (PeerLobby::leave()): an attempt takes one
+  //     answer, and a StartFailed after the Ready would be a protocol fault. It can join again.
+  // While the boot itself blocks there is no such duty: OnlineBootResult::given_up says it.
   std::function<void(std::unique_ptr<OnlineBoot>)> boot_online;
   // The booted Session's attempt is over, or the queued boot is not wanted any more. At once.
   std::function<void()> drop_online_boot;
   // Starts the online game after the lobby's Go, on the Session booted for `start_id`. Without that
-  // Session it fails: it never boots. The lobby must have used SDL_GetTicksNS() / 1000 as its time
-  // (online_game.h, OnlineParts) and is not ticked again. Queued like IShellCommands::requestStart, and
-  // a failure is reported the same way (SessionStatus::start_failures, last_error).
+  // Session it fails and changes nothing else: it never boots, and what runs or waits here
+  // goes on. The lobby must have used SDL_GetTicksNS() / 1000 as its time (online_game.h, OnlineParts)
+  // and is not ticked again. Queued like IShellCommands::requestStart, and a failure is reported the
+  // same way (SessionStatus::start_failures, last_error).
   std::function<void(std::uint16_t start_id, std::unique_ptr<OnlineParts>)> start_online;
   // The online game of the current session, or null. Valid until the next shell loop iteration.
   // It is null once the session has stopped, although the shell still ticks the game until its

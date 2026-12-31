@@ -13,6 +13,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -52,6 +53,30 @@ class HookedRuntime final : public test::DelegatingRuntime {
   BootHook hook_;
 };
 
+// Works until it is told to throw, like a PC that runs out of memory.
+class BreakableSocket final : public net::IDatagramSocket {
+ public:
+  explicit BreakableSocket(std::shared_ptr<net::IDatagramSocket> inner) : inner_(std::move(inner)) {}
+  bool send(const net::NetAddress& to, std::span<const std::byte> payload) override {
+    check();
+    return inner_->send(to, payload);
+  }
+  std::optional<net::ReceivedDatagram> receive() override {
+    check();
+    return inner_->receive();
+  }
+  std::atomic<bool> broken = false;
+  std::atomic<int> throws = 0;
+
+ private:
+  void check() {
+    if (!broken) return;
+    ++throws;
+    throw std::runtime_error("test: broken socket");
+  }
+  std::shared_ptr<net::IDatagramSocket> inner_;
+};
+
 TitleRegistry registry_with(BootHook hook) {
   TitleRegistry registry;
   const auto adapter = [](ITitleRuntime& runtime) -> std::unique_ptr<ITitleAdapter> {
@@ -75,7 +100,8 @@ struct World {
     sim.setDefaultProfile(*net::sim::profileByName("lan"));
     const auto host_socket = std::make_shared<net::SimSocket>(sim, sim.addEndpoint());
     const auto peer_socket = std::make_shared<net::SimSocket>(sim, sim.addEndpoint());
-    ours = std::make_unique<test::LobbyPc>(we_host ? host_socket : peer_socket);
+    our_socket = std::make_shared<BreakableSocket>(we_host ? host_socket : peer_socket);
+    ours = std::make_unique<test::LobbyPc>(our_socket);
     other = std::make_unique<test::LobbyPc>(we_host ? peer_socket : host_socket);
     const auto keys = net::crypto::generateKeyPair();
     host().open_room(keys, test::kRoomSeed);
@@ -158,8 +184,8 @@ struct World {
           ++calls;
           if (std::this_thread::get_id() == main_thread) on_main = true;
           if (sim.now() >= begin + us) return;
-          step();
           try {
+            step();
             if (during) during(sim.now() - begin);
           } catch (...) {
             broken = true;
@@ -215,6 +241,7 @@ struct World {
   bool we_host;
   bool we_are_silent = false;  // our room is not ticked
   bool other_is_gone = false;  // the other PC is off
+  std::shared_ptr<BreakableSocket> our_socket;
   std::unique_ptr<test::LobbyPc> ours;
   std::unique_ptr<test::LobbyPc> other;
   test::RecordingStepper stepper;  // the other's game
@@ -346,6 +373,58 @@ TEST_CASE("online boot: a boot that fails cancels the attempt, and the next star
       }
       w.start_well();
     }
+  }
+}
+
+TEST_CASE("online boot: a player who gives up ends the attempt, everyone stays, and the next start works") {
+  for (const bool we_host : {false, true}) {
+    CAPTURE(we_host);
+    World w(we_host);
+    w.start();
+    World::Booted b = w.boot(kSecondUs);
+    REQUIRE(b.result.booted);
+    // As the shell says it (app.cpp; the shell_online and shell_lan tests cover that side).
+    b.session.reset();
+    b.result.booted = false;
+    b.result.given_up = true;
+    CHECK(w.answer(b) == BootAnswer::given_up);
+    w.run(kSecondUs / 2);
+    CHECK(w.ours->phase() == lb::LobbyPhase::lobby);
+    CHECK(w.other->phase() == lb::LobbyPhase::lobby);
+    lb::HostLobby& host = *w.host().host;
+    REQUIRE(host.peers().size() == 1);
+    CHECK_FALSE(host.isReady(host.peers()[0]));
+    CHECK(host.startProblem().has_value() == !we_host);
+    if (!we_host) CHECK(host.startProblem()->kind == lb::HostLobby::StartProblem::Kind::boot_failed);
+    w.start_well();
+  }
+}
+
+TEST_CASE("online boot: giving up says nothing about an attempt that is over already") {
+  World w(false);
+  w.start();
+  World::Booted b = w.boot(kSecondUs, [&](std::uint64_t) { (void)w.other->host->cancelStart(); });
+  b.session.reset();
+  b.result.booted = false;
+  b.result.given_up = true;
+  CHECK(w.answer(b) == BootAnswer::over);
+  b.result.quit = true;
+  CHECK(w.answer(b) == BootAnswer::left);
+}
+
+TEST_CASE("online boot: a room that throws on the helper and again at the goodbye is left all the same") {
+  for (const bool we_host : {false, true}) {
+    CAPTURE(we_host);
+    World w(we_host);
+    w.start();
+    const World::Booted b = w.boot(kSecondUs, [&](std::uint64_t) { w.our_socket->broken = true; });
+    CHECK(b.result.room_error == "test: broken socket");
+    CHECK(w.our_socket->throws == 1);
+    BootAnswer answer{};
+    CHECK_NOTHROW(answer = w.answer(b));
+    CHECK(w.our_socket->throws == 2);  // it was tried
+    CHECK(answer == BootAnswer::left);
+    CHECK(w.ours->phase() == lb::LobbyPhase::closed);
   }
 }
 

@@ -59,21 +59,25 @@ namespace {
 
 void leave_room(net::lobby::HostLobby& lobby) { lobby.close(); }
 void leave_room(net::lobby::PeerLobby& lobby) { lobby.leave(); }
-void report_failure(net::lobby::HostLobby& lobby, net::lobby::StartId) { (void)lobby.cancelStart(); }
-void report_failure(net::lobby::PeerLobby& lobby, net::lobby::StartId id) { (void)lobby.bootFailed(id); }
+// Nobody is removed: all are back in the lobby, and a peer that did this is not ready.
+void end_attempt(net::lobby::HostLobby& lobby, net::lobby::StartId) { (void)lobby.cancelStart(); }
+void end_attempt(net::lobby::PeerLobby& lobby, net::lobby::StartId id) { (void)lobby.bootFailed(id); }
 
 template <typename Lobby>
 BootAnswer answer(Lobby& lobby, const OnlineBootResult& result, std::uint64_t now_us) {
   if (result.quit || !result.room_error.empty()) {
-    leave_room(lobby);
-    lobby.tick(now_us);  // the goodbye goes out now: a closing application may not tick again
+    try {
+      leave_room(lobby);
+      lobby.tick(now_us);  // the goodbye goes out now: a closing application may not tick again
+    } catch (...) {  // it threw on the helper already: then the others notice by the link timeout
+    }
     return BootAnswer::left;
   }
   if (lobby.phase() == net::lobby::LobbyPhase::closed) return BootAnswer::room_closed;
   if (lobby.attempt() != result.start_id) return BootAnswer::over;
   if (!result.booted) {
-    report_failure(lobby, result.start_id);
-    return BootAnswer::failed;
+    end_attempt(lobby, result.start_id);
+    return result.given_up ? BootAnswer::given_up : BootAnswer::failed;
   }
   return lobby.booted(result.start_id) ? BootAnswer::booted : BootAnswer::over;
 }

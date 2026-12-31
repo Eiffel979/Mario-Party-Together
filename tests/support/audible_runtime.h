@@ -10,7 +10,7 @@ namespace mpt::test {
 // FakeRuntime has no audio. Here each frame produces one frame's worth of silent 48 kHz stereo
 // samples, so the shell opens a device and has something to queue. Audio is presentation only
 // (ADR 0003 rule 4): no state changes.
-class AudibleRuntime final : public DelegatingRuntime {
+class AudibleRuntime : public DelegatingRuntime {
  public:
   AudioChunk audio() override {
     const FrameRate rate = inner_.frameRate();

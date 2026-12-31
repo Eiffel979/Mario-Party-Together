@@ -13,6 +13,9 @@
 //                     The boots are unequal on purpose. Two PCs that block for the same time do not
 //                     notice: each wakes to the other's waiting datagrams, and nobody saw the silence
 //   cancel            the host cancels while the peer boots; the next start in the same room plays
+//   give_up           during a boot the player drops it, stops it or starts an offline game: first the
+//                     host, then the peer, in each of the three ways. Nobody gets a Go, everyone stays,
+//                     and the seventh start in the same room plays
 //   quit              the peer's window is closed while it boots: the host hears it right after the boot
 
 #define SDL_MAIN_HANDLED
@@ -51,6 +54,7 @@ using mpt::shell::OnlineBootState;
 constexpr std::uint64_t kSecondUs = 1'000'000;
 constexpr std::uint64_t kGiveUpUs = 70 * kSecondUs;
 constexpr std::uint64_t kFrames = 120;
+constexpr int kLastAttempt = 7;  // give_up
 
 std::uint64_t shell_now_us() { return SDL_GetTicksNS() / 1000; }
 
@@ -63,6 +67,7 @@ struct Script {
   mpt::net::crypto::KeyPair keys{};
   std::unique_ptr<mpt::test::LobbyPc> pc;
   int boots = 0;
+  int attempts = 0;
   bool passed = false;
   bool failed = false;
 
@@ -76,9 +81,14 @@ struct Script {
   std::uint32_t boot_ms() const {
     if (scenario == "boot3") return hosting ? 500 : 3'000;
     if (scenario == "cancel") return hosting || boots > 1 ? 300 : 2'000;
+    if (scenario == "give_up") return 300;
     if (scenario == "quit") return hosting ? 300 : 1'500;
     const bool host_is_slow = scenario.starts_with("boot15_host");
     return hosting == host_is_slow ? 15'000 : 500;
+  }
+  // give_up: this PC gives up the current attempt.
+  bool gives_up() const {
+    return scenario == "give_up" && attempts < kLastAttempt && hosting == (attempts <= 3);
   }
   bool helper_idles() const { return scenario.ends_with("_no_helper"); }
 };
@@ -125,6 +135,7 @@ class LanLauncher final : public mpt::shell::IOverlay {
     if (e.type == SDL_EVENT_KEY_DOWN && booting_) {
       key_came_first_ = true;
       expect_no_helper("while events are handled");
+      if (script_->gives_up()) give_up();
     }
     return true;
   }
@@ -155,9 +166,26 @@ class LanLauncher final : public mpt::shell::IOverlay {
     if (child_ == nullptr) script_->fail(std::string("the other process did not start: ") + SDL_GetError());
   }
 
+  void give_up() {
+    switch (script_->attempts % 3) {
+      case 1:
+        return host_.drop_online_boot();
+      case 2:
+        return host_.commands->requestStop();
+      default: {
+        mpt::shell::StartRequest request;
+        request.dump = mpt::test::fake_shell_dump();
+        request.seed = 11;
+        host_.commands->requestStart(request);
+      }
+    }
+  }
+
   void run_room(std::uint64_t now) {
     Script& s = *script_;
     mpt::test::LobbyPc& pc = *s.pc;
+    if (host_.status().start_failures != 0) return s.fail("a start failed: " + host_.status().last_error);
+    if (host_.status().running) played_offline_ = true;
     switch (pc.phase()) {
       case lb::LobbyPhase::joining:
         return;
@@ -180,6 +208,10 @@ class LanLauncher final : public mpt::shell::IOverlay {
           return finish();
         }
         if (pc.host->peers().size() == 1 && pc.host->isReady(pc.host->peers()[0])) {
+          if (s.scenario == "give_up" && s.attempts > 0) {
+            const auto problem = pc.host->startProblem();
+            if (problem.has_value() != (s.attempts > 3)) return s.fail("the host was told the wrong thing");
+          }
           if (!pc.host->start()) return s.fail("no start");
           started_at_ = now;
         }
@@ -212,6 +244,7 @@ class LanLauncher final : public mpt::shell::IOverlay {
       if (!idle) script_->pc->tick(now);
     };
     boot->done = [this](const mpt::shell::OnlineBootResult& r) { boot_done(r); };
+    ++s.attempts;
     booting_ = true;
     key_came_first_ = false;
     loading_frame_ = false;
@@ -233,7 +266,15 @@ class LanLauncher final : public mpt::shell::IOverlay {
       return;
     }
     if (r.quit) return s.fail("nobody closed the window");
+    if (s.gives_up()) {
+      if (!r.given_up || r.booted || answer != BootAnswer::given_up) return s.fail("giving up was not noticed");
+      if (host_.status().online_boot != OnlineBootState::none) return s.fail("the Session outlived giving up");
+      return;
+    }
+    if (r.given_up) return s.fail("nobody gave up");
     if (answer != BootAnswer::booted) host_.drop_online_boot();
+    // The other PC's giving up can be here already, or not.
+    if (s.scenario == "give_up" && s.attempts < kLastAttempt && answer == BootAnswer::over) return;
     const bool cancelled = s.scenario == "cancel" && !s.hosting && s.boots == 1;
     if (cancelled ? answer != BootAnswer::over : answer != BootAnswer::booted) {
       return s.fail("the boot ended with answer " + std::to_string(static_cast<int>(answer)) + " " + r.error + r.room_error);
@@ -249,6 +290,9 @@ class LanLauncher final : public mpt::shell::IOverlay {
   }
 
   void hand_over(std::uint64_t now) {
+    if (script_->scenario == "give_up" && (script_->attempts != kLastAttempt || !played_offline_)) {
+      return script_->fail("a Go in attempt " + std::to_string(script_->attempts));
+    }
     auto parts = std::make_unique<mpt::shell::OnlineParts>(script_->pc->hand_over());
     go_at_ = now;
     playing_ = true;
@@ -308,6 +352,7 @@ class LanLauncher final : public mpt::shell::IOverlay {
   bool playing_ = false;
   bool first_frame_ = false;
   bool leaving_ = false;
+  bool played_offline_ = false;  // give_up
   std::uint64_t began_ = 0;
   std::uint64_t started_at_ = 0;
   std::uint64_t go_at_ = 0;

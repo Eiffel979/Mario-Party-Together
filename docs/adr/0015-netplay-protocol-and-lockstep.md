@@ -589,7 +589,11 @@ Follows architect's ruling of 2026-12-25 on #183. Changes §3.2 steps 5 and 7, a
    1. The player closed the window meanwhile: leave the room (a host closes it). No `Ready`.
    2. The room is closed: drop the `Session` and show the reason.
    3. The attempt is over, or its `start_id` is not the one this boot was for: drop the `Session`. If a newer attempt is waiting, boot again for it. A peer can get one during a boot through the crossed `SetReady` of item 14.
-   4. Otherwise the peer sends `Ready`, and the host marks itself booted, which can send `Go`.
+   4. The player gave the start up: one of those events cancelled it, stopped the session or started another one. The `Session` is dropped, and the attempt ends without removing anyone. A peer sends `StartFailed`, with the same `boot_failed` as a failed boot (no reason code of its own), and stays in the room, not ready. A host cancels the attempt. `OnlineBootResult::given_up` and `BootAnswer::given_up` keep it apart from a failure on this PC.
+   5. The boot failed: item 5.
+   6. Otherwise the peer sends `Ready`, and the host marks itself booted, which can send `Go`.
+
+   **Giving up later,** while a booted PC waits for the others: a stop or an offline start drops the `Session`, and the shell knows no room to tell. The room's owner must then end the attempt when `online_boot` turns to `none`. A host cancels it. A peer has already sent its `Ready` and can only leave the room: an attempt takes one answer, so a `StartFailed` after it is malformed (item 5).
 4. **Handover after `Go`.** Lobby and driver use the same endpoint and the same main thread, so nothing moves between threads. In the loop iteration in which `started()` appears, the room's owner takes `takeLeftover()` and, on the host, `handOff()`, moves the endpoint into `OnlineParts`, destroys the lobby without ticking it again and calls `start_online`. The shell creates the `OnlineGame` and ticks it at the top of the next iteration. The gap is about a frame, where it used to be a boot. Item 13's rules for leftover and early `ConfirmedInputs` stay.
    - The STUN keepalive stops here. The game's own traffic keeps the NAT mapping open, and during a game nothing passes on STUN answers.
 5. **Failure and cancel.** `Session::start` cannot be interrupted, so everything below takes effect when it returns.
@@ -598,6 +602,7 @@ Follows architect's ruling of 2026-12-25 on #183. Changes §3.2 steps 5 and 7, a
    |---|---|
    | A peer's boot fails | It sends `StartFailed` and stays in the room, not ready. The host cancels the attempt. |
    | The host's boot fails | It cancels the attempt and shows the reason locally. |
+   | The player gives up during the boot | As for a failed boot, but without an error on that PC (item 3). |
    | `StartCancelled` or a lost link during a boot | The helper's lobby takes it at once; the `Session` is dropped after the join (item 3). |
    | A window closed during a boot | Handled right after the boot. The others wait until then. If the player ends the process instead, the link is lost after 10 s and the attempt is cancelled, as for any lost member. |
    | One PC takes too long | 120 s after `StartSession`, or after the last media chunk was queued for that peer, the host cancels the attempt. The host's own boot has the same limit. Nobody is removed: the slow PC is back in the lobby, not ready, once its boot returns. |
@@ -610,7 +615,7 @@ Follows architect's ruling of 2026-12-25 on #183. Changes §3.2 steps 5 and 7, a
 7. **Interfaces.** `core/include` does not change: `ITitleRuntime`, `ITitleAdapter`, `Session` and `kCoreContractVersion` stay. Changes in `core/shell`:
    - `UiHost::boot_online(OnlineBoot)`, new. `OnlineBoot` holds the `SessionConfig`, the `start_id`, the function the helper calls with the time, and one that gets the result on the main thread after the join. `answer_boot` applies item 3's order to a lobby.
    - `UiHost::drop_online_boot()`, new: drops a booted `Session` whose attempt is over.
-   - `UiHost::start_online` takes the `start_id` and `OnlineParts` without a `SessionConfig`, and uses the booted `Session`. `OnlineStart` goes away. A missing or different boot fails and calls `OnlineGame::abandon`.
+   - `UiHost::start_online` takes the `start_id` and `OnlineParts` without a `SessionConfig`, and uses the booted `Session`. `OnlineStart` goes away. A missing or different boot fails and calls `OnlineGame::abandon`; a running offline game, or a `Session` that waits for another attempt, stays.
    - `SessionStatus::online_boot` says `booting` or `waiting` (for the others), apart from `running`.
 
    In `net/`: both lobbies expose the pending start (id, seed, ruleset, media); `PeerLobby` sends `Ready` when told that the boot is done instead of by itself; `HostLobby` waits for its own boot; and `StartedSession` keeps each seat's `local_pad` (#183).
