@@ -15,6 +15,10 @@
 
 #include <httplib.h>
 
+#ifdef _WIN32
+#include <psapi.h>  // after httplib.h, which includes windows.h
+#endif
+
 #include "mpt/net/rooms/room_client.h"
 #include "mpt/server/http_front.h"
 #include "seeded_random.h"
@@ -51,8 +55,8 @@ struct Server {
 };
 
 template <class F>
-auto wait(F f) {
-  const auto end = nowUs() + 10'000'000;
+auto wait(F f, std::uint64_t seconds = 10) {
+  const auto end = nowUs() + seconds * 1'000'000;
   auto r = f();
   while (!r && nowUs() < end) {
     std::this_thread::sleep_for(std::chrono::milliseconds(2));
@@ -79,7 +83,9 @@ T result(RoomBrowser& b) {
     if (r.empty()) return std::nullopt;
     return r[0].value;
   });
-  if (const auto* e = std::get_if<RoomError>(&value)) CAPTURE(e->code);
+  std::string error;
+  if (const auto* e = std::get_if<RoomError>(&value)) error = std::to_string(static_cast<int>(e->kind)) + " " + e->code;
+  CAPTURE(error);
   REQUIRE(std::holds_alternative<T>(value));
   return std::get<T>(value);
 }
@@ -94,6 +100,22 @@ RoomDescription description() {
   d.host_key.fill(7);
   d.password = "sesame";
   return d;
+}
+
+// What this process holds; zeros where there is no system client to test.
+struct Usage {
+  std::size_t handles = 0, bytes = 0;
+};
+Usage usage() {
+  Usage u;
+#ifdef _WIN32
+  DWORD handles = 0;
+  PROCESS_MEMORY_COUNTERS memory{};
+  REQUIRE(GetProcessHandleCount(GetCurrentProcess(), &handles));
+  REQUIRE(GetProcessMemoryInfo(GetCurrentProcess(), &memory, sizeof memory));
+  u = {handles, memory.PagefileUsage};
+#endif
+  return u;
 }
 
 Candidate reflexive(const char* ip, std::uint16_t port) {
@@ -197,6 +219,14 @@ TEST_CASE("client: both address families are vouched for through one name") {
   REQUIRE(address);
   const auto http = makeSystemHttpClient(*address);
   if (!http) return;
+  // The system's client can take 10 s to come up on a starved PC. That is not what is tested here.
+  HttpRequest warm_up;
+  warm_up.method = "GET";
+  warm_up.target = "/v1/rooms";
+  warm_up.max_body = kMaxListBytes;
+  warm_up.connect_to = parseIpLiteral("127.0.0.1");
+  const auto first = http->start(warm_up);
+  CHECK(wait([&] { return http->poll(first); }, 30).status == 200);
   const RoomService service{http.get(), *address, [](const std::string& host, std::uint16_t) {
     CHECK(host == "rooms.invalid");
     return std::vector{*parseIpLiteral("::1"), *parseIpLiteral("127.0.0.1")};
@@ -295,6 +325,91 @@ TEST_CASE("client: a request that did not get there is told from one that was no
     // More than the connection's buffers hold: the server is gone before all of it is sent.
     CHECK(post(false, 32u << 20)->failure == HttpResponse::Failure::cut_off);
     CHECK(server.requests > 0);
+  }
+  server.stop();
+  thread.join();
+}
+
+TEST_CASE("client: requests are cancelled and clients destroyed at any moment") {
+  httplib::Server server;
+  server.Post("/", [](const httplib::Request&, httplib::Response& r) { r.set_content("ok", "text/plain"); });
+  std::atomic<int> held{0};
+  server.Post("/hold", [&](const httplib::Request& q, httplib::Response&) {  // for 10 s, or until the client goes
+    ++held;
+    for (int i = 0; i < 1000 && !q.is_connection_closed(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    --held;
+  });
+  const int port = server.bind_to_any_port("127.0.0.1");
+  REQUIRE(port > 0);
+  std::thread thread([&] { server.listen_after_bind(); });
+  server.wait_until_ready();
+  const ServiceAddress address{false, "127.0.0.1", static_cast<std::uint16_t>(port)};
+  HttpRequest r;
+  r.method = "POST";
+  r.target = "/";
+  r.body = "{}";
+  r.max_body = 100;
+  // Shorter than any sleep: from still queued, through being sent, to answered.
+  const auto pause = [](int i) {
+    const auto end = nowUs() + static_cast<std::uint64_t>(i % 16) * 50;
+    while (nowUs() < end) std::this_thread::yield();
+  };
+  const auto works = [&](IHttpClient& http) {
+    const auto id = http.start(r);
+    CHECK(wait([&] { return http.poll(id); }).body == "ok");
+  };
+  if (const auto http = makeSystemHttpClient(address)) {
+    works(*http);
+    for (int i = 0; i < 300; ++i) {
+      const auto a = http->start(r), b = http->start(r);
+      pause(i);
+      http->cancel(a);
+      CHECK_FALSE(http->poll(a));
+      if (i % 3 == 0) {
+        CHECK(wait([&] { return http->poll(b); }).body == "ok");  // not touched by the other's end
+      } else {
+        http->cancel(b);
+      }
+      http->cancel(a);  // once more does nothing
+    }
+    const auto soon = [](auto done) {
+      const auto end = nowUs() + 3'000'000;
+      while (!done() && nowUs() < end) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+      return done();
+    };
+    // Dropped requests and clients must not add up. A leaked request costs a system handle if it was sent,
+    // and always its buffer of 8 KiB; a worker that does not stop costs 9 handles. Short of CPU time
+    // WinHTTP itself holds up to 300 handles more for some seconds, however many requests there were. So
+    // the limits are about half of what 200 workers or 3000 requests would leave, or less.
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    const Usage before = usage();
+    for (int i = 0; i < 200; ++i) {
+      auto other = makeSystemHttpClient(address);
+      if (i % 2 == 0) works(*other);  // else its sessions may still be opening
+      const auto a = other->start(r);
+      other->start(r);
+      other->start(r);
+      pause(i / 2);
+      if (i % 3 == 0) other->cancel(a);
+      other.reset();
+    }
+    works(*http);
+    // Cancelled while they wait for an answer that does not come: the connections are closed.
+    HttpRequest hold = r;
+    hold.target = "/hold";
+    for (int i = 0; i < 100; ++i) {
+      const auto id = http->start(hold);
+      pause(i);
+      http->cancel(id);
+    }
+    works(*http);
+    CHECK(soon([&] { return held == 0; }));
+    for (int i = 0; i < 3000; ++i) http->cancel(http->start(r));
+    works(*http);
+    CHECK(soon([&] { return usage().handles <= before.handles + 1000; }));
+    CHECK(soon([&] { return usage().bytes <= before.bytes + 3000 * 4096; }));
+    const Usage after = usage();
+    MESSAGE("handles ", before.handles, " -> ", after.handles, ", KiB ", before.bytes / 1024, " -> ", after.bytes / 1024);
   }
   server.stop();
   thread.join();

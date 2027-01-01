@@ -98,7 +98,12 @@ The service itself is in `server/`.
   if it is a manual one.
 - An address of the service that cannot be reached is followed by the next one: at most two of the family
   that vouches for the candidates, two of the other, then the system's own choice. Over the other family the
-  service may drop candidates, so a published room offers them again every 15 s until that works. A request
+  service may drop candidates, and it drops a reflexive or UPnP IPv6 one if attesting it got no answer. A
+  published room offers them again: 4 times after 15 s each, then every 2 minutes until that works. If they
+  hold the whole request back (the service refuses it because of them, or attesting a manual IPv6 one gets no
+  answer), seats and state, or the room itself, are sent without them in the meantime. A join request is not
+  repeated: its dropped candidates stay out. Attesting may take 4 s for each of the two IPv6 addresses, and
+  does not count towards the 10 s of the request itself. A request
   the service may already have acted on is not repeated this way.
 - A manual candidate must be on the player's own public address (for IPv6: in the same /64). If not, the service refuses the request
   and the client says so with `RoomError::Kind::address_not_yours`, or `EvAddressRefused` for a room that is
