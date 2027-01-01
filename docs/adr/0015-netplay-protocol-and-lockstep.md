@@ -639,3 +639,24 @@ Follows architect's ruling of 2026-12-25 on #183. Changes §3.2 steps 5 and 7, a
 
 - **#183:** steps 1 and 2 close its points 1 to 3. The "who is late" message and the transfer progress stay open there.
 - **#168:** not touched. A player whose app is still running has its `Session` already. One that has to boot again should boot before it connects. The 600 frames per tick of re-simulation block the network in the same way, but the helper cannot cover them, because the driver itself is stepping the game.
+
+## Amendment for P2-60: the room screens and the room owner (accepted by architect, 2027-01-01)
+**Why.** P2-60 is built in two halves: the screens (`ui/`) and the code behind them, the room owner (`core/shell`). Their boundary is `ui/model/include/mpt/ui/model/online_room.h`. Writing it showed gaps in this ADR. Nothing has shipped, so `protocol_version` does not change.
+
+1. **The room owner** lives in `core/shell` and is built inside the shell, which has the titles and the save store. It alone owns the endpoint, the room service client, the STUN and UPnP clients, the lobby, the boot and the handover. The shell ticks it in every loop iteration, whatever screen is up. While a room exists it is also the only writer of the seat and controller assignment.
+2. **Direct invite (changes §4.5 and the long form in §5.3).** Noise NK needs the host's whole static key before the first packet, so an 80-bit fingerprint is not enough to join. The direct invite is one text to copy and paste, with a version, the port, one or two addresses and the full 32-byte key, and a checksum for typing and pasting mistakes. Its text form is netplay's, and the screens treat it as opaque.
+   - Its addresses are the public one, if a port is open there (UPnP or manual), and this PC's LAN address. With the LAN address alone it works on the same network only, and the screen says so. So two PCs in one home need neither the service nor an open port.
+   - It is shown and copied only when the host asks, because it holds their address. It never goes into a log.
+   - The code with a fingerprint (`ABCD-EFGH-<fingerprint>`) is not built in Phase 2. Someone who does not trust the service for the key uses the direct invite.
+3. **LAN candidates** (§4.1) need the PC's own LAN addresses, which nothing lists yet. Netplay adds that. Only addresses of interfaces that are up, and no loopback or link-local ones.
+4. **`StartFailed` while the save data is still arriving** is valid. A guest who calls the start off then stays in the room, not ready, as in item 3 of the amendment for #183. The host stops sending that data.
+5. **The host's own seats** can change in the lobby, as a guest's can: at least one, and one seat stays open for somebody else. A change takes back every `Ready`, as any seat change does.
+6. **Seats are counted, not chosen.** A PC gets the first open seat and gives back the one it claimed last.
+7. **Passwords** are 1 to 32 printable ASCII characters in Phase 2, for hosts and guests. They are their own NFC form, so the app needs no normalizer. Anything else is refused at the text field.
+8. **At `Go` the host removes the room from the service,** as long as rejoining is off (#168). `setRunning` comes back with it.
+9. **After a game the room is over.** Its endpoint went into the game. The screen for a new room is filled in with the last settings.
+10. **Starts a player blocked** are counted by `peer_tag`, so leaving and coming back does not reset the count.
+11. **Closing the app** waits at most 2 s for goodbyes, the removal from the list and the router's port. What is not done then expires by itself: 45 s for the listing, the lease time for the port.
+12. **Service address.** A build setting. Empty means no room service: the screens say so, and direct invites work.
+13. **Not offered in Phase 2:** the host's own save data (`use_own_save`), until the save slot is read for it, and switching a room between public and private.
+14. **Privacy text (§7).** "Online play" says in one line that checking the connection shows the player's public address to the address-check servers.
