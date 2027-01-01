@@ -1050,6 +1050,65 @@ TEST_CASE("room host: candidates that cannot be vouched for now do not hold seat
   offer();
 }
 
+TEST_CASE("room host: a candidate dropped because attesting got no answer is offered again") {
+  FakeHttp http;
+  const NetAddress four = ip("203.0.113.8", 443), six = ip("2001:db8::8", 443);
+  RoomHost host(RoomService{&http, {true, "rooms.example", 443}, [&](const std::string&, std::uint16_t) {
+    return std::vector<NetAddress>{four, six};
+  }});
+  std::uint64_t now = kSecond;
+  const auto until = [&](const char* start) {  // the lookup runs on its own thread
+    for (int i = 0; i < 2000 && http.find(start) == nullptr; ++i) {
+      host.poll(now);
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    REQUIRE(http.find(start) != nullptr);
+  };
+  host.open(description(), {4, 1, 2, 1}, {NatMapping::unknown, {{CandidateKind::server_reflexive, ip("192.0.2.1", 1)},
+                                                                {CandidateKind::server_reflexive, ip("2001:db8:1::1", 2)}}});
+  until("POST /v1/attest");
+  host.poll(now);
+  now += 4 * kSecond;  // as when the system's HTTP client is still starting
+  until("POST /v1/rooms");
+  CHECK_FALSE(http.body("POST /v1/rooms").contains("attest_tokens"));
+  http.answer("POST /v1/rooms", 201, published());
+  host.poll(now);
+  now += 15 * kSecond - 1;
+  host.poll(now);
+  CHECK(http.find("POST") == nullptr);
+  now += 1;
+  until("POST /v1/attest");
+  SUBCASE("it works the second time") {
+    http.answer("POST /v1/attest", 200, {{"attest_token", std::string(64, 'f')}, {"ttl_s", 60}});
+    until("PATCH");
+    CHECK(http.body("PATCH")["candidates"].size() == 2);
+    CHECK(http.body("PATCH")["attest_tokens"] == json::array({std::string(64, 'f')}));
+    http.answer("PATCH", 204);
+    for (int i = 0; i < 30; ++i) {
+      host.poll(now);
+      CHECK(http.find("POST") == nullptr);
+      CHECK(http.find("PATCH") == nullptr);
+      now += 10 * kSecond;
+    }
+  }
+  SUBCASE("it never works: 4 offers after 15 s each, then one every 2 minutes") {
+    for (const std::uint64_t wait : {15, 15, 15, 120, 120, 120}) {
+      http.fail("POST /v1/attest");
+      until("PATCH");
+      http.answer("PATCH", 204);
+      host.poll(now);
+      now += wait * kSecond - 1;
+      for (int i = 0; i < 20; ++i) {  // time for a lookup
+        host.poll(now);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      }
+      CHECK(http.find("POST") == nullptr);
+      now += 1;
+      until("POST /v1/attest");
+    }
+  }
+}
+
 TEST_CASE("room client: an attest is given 4 s from when it was started") {
   FakeHttp http;
   RoomBrowser b(RoomService{&http, {true, "rooms.example", 443}, [](const std::string&, std::uint16_t) {

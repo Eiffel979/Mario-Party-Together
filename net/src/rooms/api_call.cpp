@@ -120,6 +120,8 @@ ApiCall::Answer ApiCall::finish(RoomError::Kind kind) {
   return failed(kind);
 }
 
+// Its 4 s count from the first poll after start(), which only queues the request: where the system's
+// HTTP client takes seconds to start, they can run out before anything is sent.
 void ApiCall::startAttest() {
   HttpRequest r;
   r.method = "POST";
@@ -185,7 +187,7 @@ std::optional<ApiCall::Answer> ApiCall::poll(std::uint64_t now_us) {
 
   if (step_ == Step::attest) {
     const auto r = context_.http().poll(running_);
-    // Not from `now_us` of the poll that started it: a slow start must not use the time up.
+    // Not from `now_us` of the poll that started it: that poll may have come back late.
     if (!attest_deadline_us_) attest_deadline_us_ = now_us + 4 * kSecondUs;
     if (!r && now_us < *attest_deadline_us_) return std::nullopt;
     if (!r) context_.http().cancel(running_);
@@ -215,8 +217,11 @@ std::optional<ApiCall::Answer> ApiCall::poll(std::uint64_t now_us) {
         return unknown;
       }
     }
-    // A reflexive one is only dropped, and the IPv4 one still works. The request gets its whole time
-    // from here: two IPv6 addresses that swallow everything and a slow lookup could use it all up.
+    // A reflexive one is only dropped, and the IPv4 one still works. If there was no answer, it is
+    // worth offering again.
+    unattested_ = !a || (a->error && a->error->kind == RoomError::Kind::unreachable);
+    // The request gets its whole time from here: two IPv6 addresses that swallow everything and a slow
+    // lookup could use it all up.
     deadline_us_ = now_us + request_.timeout_us;
     send();
   }
@@ -239,6 +244,7 @@ std::optional<ApiCall::Answer> ApiCall::poll(std::uint64_t now_us) {
     if (address) a = failed(RoomError::Kind::unreachable);
     a.offer_again = address || !a.error;
   }
+  if (unattested_ && !a.error) a.offer_again = true;
   if (a.error && a.error->kind == RoomError::Kind::unreachable) context_.forgetAddresses();
   return a;
 }
