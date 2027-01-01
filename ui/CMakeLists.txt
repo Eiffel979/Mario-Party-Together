@@ -79,6 +79,7 @@ if(MPT_BUILD_TESTS)
     tests/test_nav_repeat.cpp
     tests/test_net_overlay.cpp
     tests/test_net_status.cpp
+    tests/test_online_pages.cpp
     tests/test_online_room.cpp
     tests/test_ruleset_editor.cpp
     tests/test_ruleset_store.cpp
@@ -97,6 +98,7 @@ if(MPT_BUILD_TESTS)
   add_executable(mpt_ui_overlay_tests
     tests/main.cpp
     tests/test_net_screens.cpp
+    tests/test_online_screens.cpp
     tests/test_overlay_replay.cpp
     tests/test_ruleset_screens.cpp
   )
