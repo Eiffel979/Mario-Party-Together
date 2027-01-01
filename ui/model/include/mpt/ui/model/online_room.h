@@ -269,9 +269,11 @@ struct InviteView {
   InviteState state = InviteState::none;
   InviteProblem problem = InviteProblem::none;
   std::string code{};    // "ABCD-EFGH". It can change while `retrying`, so always show this one
-  // The text another player pastes to join without the room service. It holds this PC's public
-  // address, so it is shown and copied only when the host asks. Empty without a manual port.
+  // The text another player pastes to join without the room service. It holds this PC's addresses,
+  // so it is shown and copied only when the host asks. Empty while this PC has no address to offer.
   std::string direct{};
+  // No port is open, so `direct` works only for PCs in the same home network.
+  bool direct_same_network_only = false;
 };
 
 enum class StartBlock : std::uint8_t {  // why the host cannot start; the first that applies
@@ -356,7 +358,7 @@ struct RoomSettings {
   bool listed = false;         // in the public list. Otherwise by invite only
   Region region = Region::europe;
   std::optional<rules::Ruleset> ruleset{};  // none: the game's own rules
-  std::string password{};      // empty: none
+  std::string password{};      // 1 to 32 printable ASCII characters; empty: none
   bool use_own_save = false;   // ignored for a listed room (ADR 0015, R15-21)
   std::uint8_t seats_here = 1;  // 1 to 3: one seat stays for somebody else
 };
@@ -367,7 +369,8 @@ class IOnlineRoom {
   virtual const OnlineSnapshot& snapshot() const = 0;
 
   // Online play with this game: loads its module, which then stays in use until the app closes, and
-  // checks the connection. off -> menu; `game` says whether it can be played.
+  // checks the connection. off -> menu; `game` says whether it can be played. May follow close() at
+  // once.
   virtual void open(const VerifiedDump& dump) = 0;
   // Leaves whatever there is. -> off. Goodbyes and the removal from the list go on by themselves.
   virtual void close() = 0;
@@ -381,7 +384,7 @@ class IOnlineRoom {
   virtual void join_listed(const std::string& room_id) = 0;
   virtual void join_code(const std::string& code) = 0;      // as typed
   virtual void join_direct(const std::string& invite) = 0;  // as typed or pasted: InviteView::direct
-  virtual void enter_password(const std::string& password) = 0;
+  virtual void enter_password(const std::string& password) = 0;  // as RoomSettings::password
 
   // menu -> lobby, before the room has a code.
   virtual void host(const RoomSettings& settings) = 0;
@@ -390,7 +393,7 @@ class IOnlineRoom {
   virtual void leave() = 0;
   virtual void dismiss_end() = 0;  // ended -> menu
 
-  // 0: none. `address` is as typed, for a PC whose public address is not found by itself; empty: use
+  // In the menu, and in the lobby while manual_port_changeable. 0: none. `address` is as typed, for a PC whose public address is not found by itself; empty: use
   // the one that was found. Kept until the app closes; the screens store it.
   virtual void set_manual_port(std::uint16_t port, const std::string& address) = 0;
 

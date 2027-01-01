@@ -73,6 +73,8 @@ inline std::string contract_violation(const OnlineSnapshot& s) {
   if (l.invite.state == InviteState::open && l.invite.code.empty()) return "an open invite without a code";
   if (!l.host && (l.invite.state != InviteState::none || !l.invite.direct.empty() || l.start_block != StartBlock::none)) return "host data for a guest";
 
+  if (l.invite.direct_same_network_only && l.invite.direct.empty()) return "a limit on a direct invite that is not there";
+
   const StartView& st = l.start;
   if (starting && (st.number == 0 || st.problem != StartProblem::none)) return "a running start without a number, or with a problem";
   if (l.host && st.cancel_leaves_room) return "a host never has to leave to call a start off";

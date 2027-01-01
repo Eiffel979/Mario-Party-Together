@@ -88,6 +88,7 @@ class FakeOnlineRoom final : public IOnlineRoom {
     if (!next_.connection.manual_port_changeable) return;
     next_.connection.manual_port = port;
     if (port != 0) next_.connection.reach = Reach::open;
+    next_.lobby.invite.direct_same_network_only = !next_.lobby.invite.direct.empty() && port == 0;
   }
   void claim_seat() override {
     calls.push_back("claim_seat");
@@ -176,6 +177,9 @@ class FakeOnlineRoom final : public IOnlineRoom {
   void connection_checked(Reach reach) {
     next_.connection.reach = reach;
     if (next_.lobby.invite.state == InviteState::checking) next_.lobby.invite.state = InviteState::publishing;
+    if (next_.phase != OnlinePhase::lobby || !next_.lobby.host) return;
+    next_.lobby.invite.direct = "SYNTHETIC-DIRECT-INVITE-0123456789";
+    next_.lobby.invite.direct_same_network_only = next_.connection.manual_port == 0;
   }
   void list_arrives(std::vector<RoomRow> rooms) {
     next_.browse = {.state = BrowseState::ready, .can_refresh = true, .rooms = std::move(rooms)};
@@ -225,7 +229,10 @@ class FakeOnlineRoom final : public IOnlineRoom {
     next_.lobby.invite.code = std::move(code);
   }
   void publish_refused(InviteProblem why) {
-    next_.lobby.invite = {.state = InviteState::refused, .problem = why, .direct = next_.lobby.invite.direct};
+    InviteView& invite = next_.lobby.invite;
+    invite.state = InviteState::refused;
+    invite.problem = why;
+    invite.code.clear();
   }
   void player_joins(PlayerId id) {
     const auto free = std::find_if(next_.lobby.seats.begin(), next_.lobby.seats.end(), [](const SeatView& s) { return s.kind == SeatKind::open; });
@@ -278,7 +285,12 @@ class FakeOnlineRoom final : public IOnlineRoom {
     next_.phase = OnlinePhase::joining;
     next_.join = {.way = way};
   }
-  void publish_again_() { next_.lobby.invite = {.state = InviteState::publishing, .direct = next_.lobby.invite.direct}; }
+  void publish_again_() {
+    InviteView& invite = next_.lobby.invite;
+    invite.state = InviteState::publishing;
+    invite.problem = InviteProblem::none;
+    invite.code.clear();
+  }
   void take_out(input::DeviceId device) {
     for (SeatView& s : next_.lobby.seats) std::erase(s.devices, device);
   }
@@ -316,7 +328,8 @@ class FakeOnlineRoom final : public IOnlineRoom {
       ++own;
       if (s.devices.empty()) ++no_device;
     }
-    l.can_claim = !l.seats_locked && open > 0;
+    // A host alone keeps one seat open for somebody else.
+    l.can_claim = !l.seats_locked && open > (l.host && l.players.size() == 1 ? 1u : 0u);
     l.can_release = !l.seats_locked && own > 1;
     if (!l.host) return;
     const bool all_ready = std::all_of(l.players.begin(), l.players.end(), [](const PlayerView& p) { return p.ready; });
