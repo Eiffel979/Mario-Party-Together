@@ -1173,6 +1173,17 @@ TEST_CASE("room host: a lost room comes back without the candidates nobody can v
   }
   until("PATCH");
   CHECK(http.body("PATCH")["candidates"].size() == mine.candidates.size());
+  http.answer("PATCH", 204);
+  // Lost once more: all of them are in the first request again.
+  http.answer("GET", 404, {{"error", "no_such_room"}});
+  host.poll(now);
+  now += 5 * kSecond;
+  if (attests) {
+    until("POST /v1/attest");
+    http.answer("POST /v1/attest", 200, {{"attest_token", std::string(64, 'f')}, {"ttl_s", 60}});
+  }
+  until("POST /v1/rooms");
+  CHECK(http.body("POST /v1/rooms")["candidates"].size() == mine.candidates.size());
 }
 
 TEST_CASE("room client: an attest is given 4 s from when it was started") {
