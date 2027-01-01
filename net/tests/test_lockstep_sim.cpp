@@ -82,6 +82,22 @@ struct HaltingStepper final : IStepper {
   std::uint64_t halt_at;
 };
 
+// Saves like a runtime that is not running: a SaveState without data.
+struct EmptySaveStepper final : IStepper {
+  explicit EmptySaveStepper(test::FakeRuntime& r) : runtime(r) {}
+  bool step(const InputFrame& in) override {
+    runtime.stepFrame(in);
+    return true;
+  }
+  std::uint64_t stateHash() override { return runtime.stateHash(); }
+  std::optional<SaveState> saveState() override {
+    SaveState s = runtime.saveState();
+    s.data.clear();
+    return s;
+  }
+  test::FakeRuntime& runtime;
+};
+
 // Steps like RuntimeStepper but reports a Director digest that differs from frame `from` on, as
 // a peer whose party logic diverged while the game state did not would.
 struct DigestStepper final : IStepper {
@@ -129,6 +145,7 @@ struct PartyOptions {
   // This peer steps like everyone else but reports a different hash once it has loaded a state.
   std::optional<std::size_t> lies_after_load;
   std::uint64_t max_transfer_frame = kMaxTransferFrame;  // HostRecovery's (A8)
+  bool host_saves_nothing = false;  // the host's saveState() gives an empty state (#212)
 };
 
 struct Party {
@@ -211,6 +228,7 @@ struct Party {
       p.custom = std::make_unique<DivergingStepper>(p.runtime, UINT64_MAX, UINT64_MAX, true);
     }
     if (options.host_halts_at) host->custom = std::make_unique<HaltingStepper>(host->runtime, *options.host_halts_at);
+    if (options.host_saves_nothing) host->custom = std::make_unique<EmptySaveStepper>(host->runtime);
     seats[0] = Seat{SeatKind::human, kHostPeer};
     for (std::size_t i = 0; i < kMaxPlayers - 1; ++i) {
       seats[i + 1] = i < peer_count ? Seat{SeatKind::human, static_cast<PeerId>(i + 1)} : Seat{SeatKind::cpu, kHostPeer};
@@ -1391,6 +1409,36 @@ TEST_CASE("net_sim_fake lan (#189): a returning player refuses another module's 
       CHECK(r.driver->state() == SessionState::ended);
       CHECK(r.driver->endReason() == (change == 1 ? EndReason::host_values : EndReason::malformed));
     }
+  }
+}
+
+TEST_CASE("net_sim_fake lan (#212): a host whose saveState() gives no data ends on a desync and refuses a rejoin") {
+  {
+    PartyOptions opts;
+    opts.recovery = true;
+    opts.host_saves_nothing = true;
+    opts.diverge = std::pair<std::size_t, std::uint64_t>{1, 150};
+    opts.diverge_until = 155;  // one that a recovery would fix
+    Party party(105, "lan", 2, opts);
+    REQUIRE(runUntil(party, 3000, [&] { return party.host_driver->state() == SessionState::ended; }));
+    CHECK(party.host_driver->endReason() == EndReason::desync);
+    CHECK(party.host_driver->recoveries() == 0);
+    CHECK(party.host_driver->syncing() == 0);
+  }
+  {
+    PartyOptions opts;
+    opts.recovery = true;
+    opts.host_saves_nothing = true;
+    Party party(107, "lan", 2, opts);
+    party.runFrames(300);
+    party.peer_drivers[0]->leave();
+    REQUIRE(runUntil(party, 120, [&] { return party.host_driver->state() == SessionState::paused; }));
+    CHECK_FALSE(party.rejoin(0, JoinKind::private_room));
+    CHECK(party.host_driver->syncing() == 0);
+    // A public player needs no state, so it still comes back.
+    CHECK(party.rejoin(0, JoinKind::public_room));
+    REQUIRE(runUntil(party, 600, [&] { return party.host_driver->lastResume().has_value(); }));
+    CHECK(party.host_driver->state() == SessionState::running);
   }
 }
 
