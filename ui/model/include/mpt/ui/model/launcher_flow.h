@@ -31,6 +31,18 @@ enum class Screen {
   text_entry,         // a name or description, with an on-screen keyboard
   confirm,            // a question before something is lost
   online_error,       // why online play is not available on this PC (P2-62)
+  // Online rooms (P2-60), driven by OnlinePages. online_menu is below all the others.
+  online_menu,
+  online_rooms,         // the public list
+  online_host,          // a new room's settings
+  online_connection,    // this PC's own connection, the manual port, the direct invite
+  online_joining,
+  online_lobby,
+  online_player,        // host: kick or ban one player
+  online_starting,
+  online_start_failed,
+  online_over,          // a join failed, or the room is over
+  online_rebuild,       // rebuild the game from scratch
 };
 
 // What the launcher sees of the shell's session (a copy of shell::SessionStatus, so the
@@ -86,6 +98,8 @@ class LauncherFlow {
   void to_library();
   // Pops down to `screen`, or to the library when it is not on the way back.
   void back_to(Screen screen);
+  // Whether `screen` is up or on the way back.
+  bool has(Screen screen) const;
   // How many screens back() can still leave.
   std::size_t depth() const { return stack_.size(); }
 

@@ -19,6 +19,9 @@ add_library(mpt_ui_model
   model/src/nav_repeat.cpp
   model/src/net_overlay.cpp
   model/src/net_status.cpp
+  model/src/online_pages.cpp
+  model/src/online_settings.cpp
+  model/src/online_text.cpp
   model/src/path_text.cpp
   model/src/ruleset_editor.cpp
   model/src/ruleset_store.cpp
@@ -39,6 +42,7 @@ add_library(mpt_ui
   backend/render_sdl.cpp
   backend/system_sdl.cpp
   screens/launcher.cpp
+  screens/online_screens.cpp
   screens/ruleset_screens.cpp
 )
 add_library(mpt::ui ALIAS mpt_ui)
