@@ -63,6 +63,8 @@ struct Operation {
   bool unwanted = false;
 
   // The worker has made the request handle and is about to send. False: nobody wants it any more.
+  // Sent all the same, a publish request that timed out in the queue would make a room whose token
+  // nobody has: it stays for up to 45 s and counts towards this player's 3 open rooms.
   bool begin(HINTERNET h) {
     const std::lock_guard lock(mutex);
     if (unwanted) return false;
