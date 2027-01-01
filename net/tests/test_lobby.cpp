@@ -2235,6 +2235,12 @@ TEST_CASE("boot: a slow media transfer is not a slow boot") {
   REQUIRE(room.a->lobby->waitingForMedia());
   CHECK(room.host->phase() == LobbyPhase::starting);
   CHECK(room.host->notLoaded() == std::vector<PeerId>{room.idOf(room.a)});
+  CHECK(room.host->receivingMedia() == std::vector<PeerId>{room.idOf(room.a)});  // not "loading"
+  while (room.a->lobby->waitingForMedia()) room.run(kTickUs);
+  CHECK(room.host->receivingMedia().empty());
+  CHECK(room.host->notLoaded() == std::vector<PeerId>{room.idOf(room.a)});  // it loads now
+  REQUIRE(room.host->cancelStart());
+  CHECK(room.host->receivingMedia().empty());
 }
 
 TEST_CASE("boot: an attempt that ends during a boot takes no answer from it") {
@@ -2365,6 +2371,7 @@ TEST_CASE("the start keeps each seat's local pad, also when it does not follow t
 TEST_CASE("both lobbies pass STUN answers on, in every phase and bounded (P2-37)") {
   Room room({});
   Node server(room.net);
+  Node stranger(room.net);
   std::vector<std::byte> answer(20);  // a Binding success header, no attributes
   answer[0] = std::byte{0x01};
   answer[1] = std::byte{0x01};
@@ -2376,11 +2383,16 @@ TEST_CASE("both lobbies pass STUN answers on, in every phase and bounded (P2-37)
   Joiner& a = room.join(1);
   room.net.setLink(server.ep, room.host_node.ep, *profileByName("perfect"));
   room.net.setLink(server.ep, a.node.ep, *profileByName("perfect"));
-  auto sendBoth = [&](int n) {
+  room.net.setLink(stranger.ep, room.host_node.ep, *profileByName("perfect"));
+  room.net.setLink(stranger.ep, a.node.ep, *profileByName("perfect"));
+  auto sendFrom = [&](Node& from, int n) {
     for (int i = 0; i < n; ++i) {
-      REQUIRE(server.socket.send(room.host_node.socket.address(), answer));
-      REQUIRE(server.socket.send(a.node.socket.address(), answer));
+      REQUIRE(from.socket.send(room.host_node.socket.address(), answer));
+      REQUIRE(from.socket.send(a.node.socket.address(), answer));
     }
+  };
+  auto sendBoth = [&](int n) {
+    sendFrom(server, n);
     room.run(200 * kMillisecond);
   };
   auto check = [&](std::size_t n) {
@@ -2393,7 +2405,15 @@ TEST_CASE("both lobbies pass STUN answers on, in every phase and bounded (P2-37)
     }
     CHECK(room.host->takeStun().empty());  // once
   };
+  sendBoth(1);  // no server is named yet
+  check(0);
+  room.host->setStunServers({server.socket.address()});
+  a.lobby->setStunServers({server.socket.address()});
   sendBoth(1);  // the peer is still connecting
+  check(1);
+  // A stranger's datagrams neither come through nor crowd out the server's (qa on #208).
+  sendFrom(stranger, static_cast<int>(kMaxStunEvents) + 10);
+  sendBoth(1);
   check(1);
   room.run(2 * kSecond);
   REQUIRE(a.lobby->phase() == LobbyPhase::lobby);
@@ -2415,6 +2435,7 @@ TEST_CASE("both lobbies pass STUN answers on, in every phase and bounded (P2-37)
   ScriptedHost h;
   Node server2(h.net);
   h.net.setLink(server2.ep, h.joiner->node.ep, *profileByName("perfect"));
+  h.joiner->lobby->setStunServers({server2.socket.address()});
   h.start(std::pair{std::uint64_t{0}, Sha256{}});  // no image has size 0: refused
   auto joinerOnly = [&] {  // the host reads nothing, so nothing is acknowledged
     for (std::uint64_t t = 0; t < 200 * kMillisecond; t += kTickUs) {

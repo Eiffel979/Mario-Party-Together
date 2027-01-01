@@ -36,6 +36,9 @@ class UdpSocket final : public IDatagramSocket {
  public:
   // port 0 lets the OS pick. Returns nullptr and sets `error` if the socket cannot be opened.
   static std::unique_ptr<UdpSocket> open(std::uint16_t port, std::string* error = nullptr);
+  // On 127.0.0.1 only, any port: for tests with two processes. Other PCs cannot reach it, so the
+  // system's firewall does not ask about it.
+  static std::unique_ptr<UdpSocket> openLoopback(std::string* error = nullptr);
   ~UdpSocket() override;
   UdpSocket(const UdpSocket&) = delete;
   UdpSocket& operator=(const UdpSocket&) = delete;
@@ -47,6 +50,7 @@ class UdpSocket final : public IDatagramSocket {
 
  private:
   UdpSocket() = default;
+  static std::unique_ptr<UdpSocket> openOn(std::uint16_t port, bool loopback, std::string* error);
   std::uintptr_t handle_ = 0;
   std::uint16_t port_ = 0;
   bool dual_stack_ = false;

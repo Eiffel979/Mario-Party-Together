@@ -72,6 +72,7 @@ TEST_CASE("audio queue: only an online game refills a queue that ran dry while a
   CHECK_FALSE(keeps(0, true, true));
   CHECK_FALSE(keeps(held_back, true, true));
   CHECK(keeps(drained(aq::kDryMs), true, true));  // still playing: no silence in the middle
+  CHECK(keeps(drained(2), true, true));           // so kDryMs is at most 2
   CHECK_FALSE(keeps(drained(aq::kDryMs), false, true));
   CHECK_FALSE(keeps(drained(aq::kDryMs), false, false));
 }

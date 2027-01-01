@@ -32,6 +32,9 @@ namespace mpt::shell {
 //
 // Clock: the shell ticks the endpoint with SDL_GetTicksNS() / 1000. Whoever ran the lobby must have
 // polled it with that same clock: with another epoch, every connection times out at once.
+//
+// A host's STUN keepalive stops here: the game's own traffic keeps the mapping open, and nothing passes
+// on STUN answers during a game.
 struct OnlineParts {
   // Whatever `endpoint` needs to stay alive, such as its socket. Destroyed last.
   std::shared_ptr<void> resources{};
@@ -51,13 +54,6 @@ struct OnlineParts {
     net::lobby::HostLobby::Handoff handoff;
   };
   std::optional<Door> door{};
-};
-
-// What the shell needs to start one. `config` is complete: the dump, and the host's seed, ruleset
-// and save media.
-struct OnlineStart {
-  SessionConfig config{};
-  OnlineParts parts{};
 };
 
 class OnlineGame {

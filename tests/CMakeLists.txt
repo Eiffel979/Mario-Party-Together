@@ -22,6 +22,7 @@ add_executable(mpt_unit_tests
   unit/test_fake_runtime_v1.cpp
   unit/test_frame_stats.cpp
   unit/test_golden_trail.cpp
+  unit/test_online_boot.cpp
   unit/test_online_game.cpp
   unit/test_replay.cpp
   unit/test_runtime_status.cpp
@@ -410,10 +411,23 @@ add_test(NAME shell_fake_test_unlock_all
 add_executable(mpt_shell_online shell/online_shell_main.cpp)
 target_link_libraries(mpt_shell_online PRIVATE mpt::shell_app mpt::net_lobby)
 mpt_set_warnings(mpt_shell_online)
-foreach(scenario menu peer fail replace twice quit quit_pending)
+foreach(scenario menu peer fail stale dropped late unqueued again offline reboot replace twice quit quit_pending)
   add_test(NAME shell_online_${scenario}
     COMMAND mpt_shell_online ${scenario} --stats --user-dir "${CMAKE_CURRENT_BINARY_DIR}/shell_online/${scenario}")
   set_tests_properties(shell_online_${scenario} PROPERTIES
+    ENVIRONMENT "SDL_VIDEO_DRIVER=dummy;SDL_AUDIO_DRIVER=dummy;SDL_RENDER_DRIVER=software"
+    TIMEOUT 120)
+endforeach()
+# Two processes over 127.0.0.1, each the real shell with a real lobby and a boot that really takes its
+# time: the only test of the room helper with the real clock. lan_shell_main.cpp says what each scenario
+# checks. boot15 is the only one that boots for longer than a link lives in silence.
+add_executable(mpt_shell_lan shell/lan_shell_main.cpp)
+target_link_libraries(mpt_shell_lan PRIVATE mpt::shell_app mpt::net_lobby)
+mpt_set_warnings(mpt_shell_lan)
+foreach(scenario boot3 boot15 cancel give_up quit)
+  add_test(NAME shell_lan_${scenario}
+    COMMAND mpt_shell_lan ${scenario} --user-dir "${CMAKE_CURRENT_BINARY_DIR}/shell_lan/${scenario}")
+  set_tests_properties(shell_lan_${scenario} PROPERTIES
     ENVIRONMENT "SDL_VIDEO_DRIVER=dummy;SDL_AUDIO_DRIVER=dummy;SDL_RENDER_DRIVER=software"
     TIMEOUT 120)
 endforeach()

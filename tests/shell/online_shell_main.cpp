@@ -1,13 +1,22 @@
 // mpt_shell_online <scenario> [shell options]: online games in the real shell loop.
 //
-// The overlay stands in for the launcher after the lobby's Go: it gives the shell one side of a
-// simulated room (support/online_room.h) and plays the other side in update(). The simulator follows
+// The overlay stands in for the launcher from a start attempt on: it lets the shell boot, gives it one
+// side of a simulated room (support/online_room.h) and plays the other side in update(). The lobby
+// itself is left out: lan_shell_main.cpp has it. The simulator follows
 // the shell's clock. The other PC must always hear at once how the game ended; its 10 s timeout
 // would mean the shell went away without a word.
 //
 //   menu          an open menu does not stop the game; requestStop ends it for the other PC
 //   peer          the shell is the joining PC; requestStop leaves, and the host notices
 //   fail          the title does not boot
+//   stale         the start is for another attempt than the boot: refused, and the other PC is told
+//                 The Session booted for the right one still waits
+//   dropped       the same after drop_online_boot: no Session is left
+//   late          the start comes when an offline game runs: refused, and that game goes on
+//   unqueued      drop_online_boot before the boot has begun: nothing boots and `done` is not called
+//   again         an event that waited for the boot asks for another one: the first is given up
+//   offline       an offline start while the booted Session waits for the others takes its place
+//   reboot        boot_online during a game: the goodbye is out before the next boot
 //   replace       an offline session replaces the game: the goodbye is out before that title boots,
 //                 and the new session has sound (checked by CTest on --stats)
 //   twice         a second start replaces one that is still queued
@@ -20,13 +29,16 @@
 //                 alone do not tell: a queue that is exactly empty at a push is refilled without one
 
 #define SDL_MAIN_HANDLED
+#include <SDL3/SDL_events.h>
 #include <SDL3/SDL_main.h>
 #include <SDL3/SDL_timer.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -35,6 +47,7 @@
 #include "../support/online_room.h"
 #include "app.h"
 #include "fake_title.h"
+#include "online_boot.h"
 #include "overlay.h"
 #include "ui_host.h"
 
@@ -80,14 +93,26 @@ struct OtherPc {
   std::unique_ptr<ls::PeerDriver> peer;
 };
 
+// Counts itself, so that two Sessions at a time are noticed.
+class CountedRuntime final : public mpt::test::AudibleRuntime {
+ public:
+  explicit CountedRuntime(int& count) : count_(count) { ++count_; }
+  ~CountedRuntime() override { --count_; }
+
+ private:
+  int& count_;
+};
+
 // Everything outlives the shell, so that the end can be checked after it has quit.
 struct Script {
   std::string scenario;
   std::unique_ptr<OtherPc> other;
   std::unique_ptr<OtherPc> second;  // twice
   std::uint64_t goodbye_at = 0;     // when the shell was told to stop, in simulated time
-  bool told_before_boot = false;    // replace
+  bool told_before_boot = false;    // replace, reboot
   int boots = 0;
+  int sessions = 0;          // runtimes that exist now
+  int sessions_at_boot = 0;  // the most that existed when another one was made
   bool failed = false;
 
   void fail(const std::string& why) {
@@ -103,12 +128,11 @@ struct Script {
   }
 };
 
-std::unique_ptr<mpt::shell::OnlineStart> online_start(OtherPc& pc) {
-  auto start = std::make_unique<mpt::shell::OnlineStart>();
-  start->config.dump = mpt::test::fake_shell_dump();
-  start->config.runtime.seed = mpt::test::kRoomSeed;
-  start->parts = pc.host ? pc.room.peer_parts() : pc.room.host_parts();
-  return start;
+constexpr std::uint16_t kStartId = 7;
+constexpr std::uint16_t kOtherStartId = 8;
+
+std::unique_ptr<mpt::shell::OnlineParts> parts_of(OtherPc& pc) {
+  return std::make_unique<mpt::shell::OnlineParts>(pc.host ? pc.room.peer_parts() : pc.room.host_parts());
 }
 
 class OnlineLauncher final : public mpt::shell::IOverlay {
@@ -116,8 +140,12 @@ class OnlineLauncher final : public mpt::shell::IOverlay {
   OnlineLauncher(mpt::shell::UiHost host, std::shared_ptr<Script> script)
       : host_(std::move(host)), script_(std::move(script)) {}
 
-  bool hasFocus() const override { return focus_; }
-  bool handleEvent(const SDL_Event&) override { return false; }
+  bool hasFocus() const override { return focus_ || script_->scenario == "again"; }
+  bool handleEvent(const SDL_Event& e) override {
+    if (script_->scenario != "again" || e.type != SDL_EVENT_KEY_DOWN) return false;
+    host_.boot_online(boot());
+    return true;
+  }
   void render(SDL_Renderer*, int, int) override {}
 
   void update(std::uint64_t) override {
@@ -156,14 +184,66 @@ class OnlineLauncher final : public mpt::shell::IOverlay {
     const mpt::shell::SessionStatus status = host_.status();
     switch (step_) {
       case 0:
-        s.goodbye_at = now;  // for the scenarios that never play
-        host_.start_online(start());
-        if (s.scenario == "twice") host_.start_online(online_start(*s.second));
-        if (s.scenario == "quit_pending") return quit();
+        if (s.scenario == "late") {
+          start_offline();
+          step_ = 30;
+          return;
+        }
+        host_.boot_online(boot());
+        if (host_.status().online_boot != mpt::shell::OnlineBootState::booting) return s.fail("not booting");
+        if (s.scenario == "unqueued") {
+          host_.drop_online_boot();
+          if (host_.status().online_boot != mpt::shell::OnlineBootState::none) return s.fail("still queued");
+          abandon(other, now);
+          step_ = 40;
+          return;
+        }
         return next();
-      case 1:
+      case 1: {
+        if (!result_) return;
+        if (s.scenario == "again" && s.boots == 1) {
+          if (!result_->given_up || result_->booted) return s.fail("the first boot was not given up");
+          if (status.online_boot != mpt::shell::OnlineBootState::booting) return s.fail("no second boot");
+          result_.reset();
+          return;
+        }
+        s.goodbye_at = now;  // for the scenarios that never play
+        auto parts = parts_of(other);
         if (s.scenario == "fail") {
+          if (result_->booted || result_->error.empty()) return s.fail("it booted");
+          if (result_->given_up) return s.fail("a failed boot counts as given up");
+          mpt::shell::OnlineGame::abandon(*parts, now);
+          step_ = 20;
+          return;
+        }
+        if (!result_->booted) return s.fail("boot failed: " + result_->error);
+        if (status.running || status.online_boot != mpt::shell::OnlineBootState::waiting) return s.fail("not waiting");
+        if (s.scenario == "dropped") {
+          host_.drop_online_boot();
+          if (host_.status().online_boot != mpt::shell::OnlineBootState::none) return s.fail("still booted");
+        }
+        if (s.scenario == "again") {
+          if (result_->given_up || s.sessions_at_boot != 0) return s.fail("the first Session was left");
+          mpt::shell::OnlineGame::abandon(*parts, now);
+          return quit();
+        }
+        if (s.scenario == "offline") {
+          start_offline();
+          mpt::shell::OnlineGame::abandon(*parts, now);
+          step_ = 50;
+          return;
+        }
+        host_.start_online(s.scenario == "stale" ? kOtherStartId : kStartId, std::move(parts));
+        if (s.scenario == "twice") host_.start_online(kStartId, parts_of(*s.second));
+        if (s.scenario == "quit_pending") return quit();
+        step_ = 20;
+        return;
+      }
+      case 20:
+        if (s.scenario == "fail" || s.scenario == "stale" || s.scenario == "dropped") {
           if (status.start_failures == 0) return;
+          const bool waits = status.online_boot == mpt::shell::OnlineBootState::waiting;
+          if (waits != (s.scenario == "stale")) s.fail(waits ? "a Session is left" : "the Session is gone");
           if (status.running || status.last_error.empty()) s.fail("the failed start was not reported");
           return quit();
         }
@@ -182,7 +262,8 @@ class OnlineLauncher final : public mpt::shell::IOverlay {
           step_ = 10;
           return;
         }
-        return next();
+        step_ = 2;
+        return;
       case 2:
         // One more second of play, in "menu" with the menu open. An offline game would stand still.
         if (other.frames() < frames_ + (s.scenario == "freeze" ? 300 : 60)) return;
@@ -190,10 +271,12 @@ class OnlineLauncher final : public mpt::shell::IOverlay {
         s.goodbye_at = now;
         if (s.scenario == "quit") return quit();
         if (s.scenario == "replace") {
-          mpt::shell::StartRequest request;
-          request.dump = mpt::test::fake_shell_dump();
-          request.seed = 11;
-          host_.commands->requestStart(request);
+          start_offline();
+        } else if (s.scenario == "reboot") {
+          result_.reset();
+          host_.boot_online(boot());
+          step_ = 60;
+          return;
         } else {
           host_.commands->requestStop();
         }
@@ -221,20 +304,67 @@ class OnlineLauncher final : public mpt::shell::IOverlay {
         wanted_waits_ = waits() + 2;
         next_wait_ = now + 7 * kSecondUs / 2;
         return;
+      case 30:  // late
+        if (!status.running) return;
+        s.goodbye_at = now;
+        host_.start_online(kOtherStartId, parts_of(other));
+        return next();
+      case 31:
+        if (status.start_failures == 0) return;
+        if (!status.running) return s.fail("the offline game was ended");
+        if (s.boots != 1 || status.last_error.empty()) return s.fail("the late start was not just refused");
+        return quit();
+      case 40:  // unqueued
+        if (++updates_ < 20) return;
+        if (result_ || s.boots != 0) return s.fail("it booted");
+        if (status.start_failures != 0) return s.fail("a dropped boot counts as failed");
+        return quit();
+      case 50:  // offline
+        if (status.start_failures != 0) return s.fail("start failed: " + status.last_error);
+        if (!status.running) return;
+        if (status.online_boot != mpt::shell::OnlineBootState::none) return s.fail("the booted Session is left");
+        if (s.sessions_at_boot != 0) return s.fail("two Sessions of one title");
+        return quit();
+      case 60:  // reboot
+        if (status.start_failures != 0) return s.fail("boot failed: " + status.last_error);
+        if (!result_) return;
+        if (!result_->booted) return s.fail("no second boot");
+        if (status.running || host_.online_game()) return s.fail("the old game still runs");
+        if (status.online_boot != mpt::shell::OnlineBootState::waiting) return s.fail("not waiting");
+        if (s.sessions_at_boot != 0) return s.fail("two Sessions of one title");
+        return quit();
       default:
         return;
     }
   }
 
-  std::unique_ptr<mpt::shell::OnlineStart> start() {
-    auto out = online_start(*script_->other);
+  void start_offline() {
+    mpt::shell::StartRequest request;
+    request.dump = mpt::test::fake_shell_dump();
+    request.seed = 11;
+    host_.commands->requestStart(request);
+  }
+  // This room's game never starts.
+  void abandon(OtherPc& other, std::uint64_t now) {
+    script_->goodbye_at = now;
+    mpt::shell::OnlineGame::abandon(*parts_of(other), now);
+  }
+
+  std::unique_ptr<mpt::shell::OnlineBoot> boot() {
+    auto out = std::make_unique<mpt::shell::OnlineBoot>();
+    out->start_id = kStartId;
+    out->config.dump = mpt::test::fake_shell_dump();
+    out->config.runtime.seed = mpt::test::kRoomSeed;
     // FakeRuntime refuses to boot with save media of an unknown format.
     if (script_->scenario == "fail") out->config.runtime.save_media = mpt::SaveMedia{99, {}};
+    out->tick_room = [](std::uint64_t) {};  // no lobby here
+    out->done = [this](const mpt::shell::OnlineBootResult& r) { result_ = r; };
     return out;
   }
 
   mpt::shell::UiHost host_;
   std::shared_ptr<Script> script_;
+  std::optional<mpt::shell::OnlineBootResult> result_;
   int step_ = 0;
   bool focus_ = false;
   std::size_t frames_ = 0;
@@ -243,6 +373,7 @@ class OnlineLauncher final : public mpt::shell::IOverlay {
   std::uint64_t wanted_waits_ = 0;  // waits
   std::uint64_t next_wait_ = 0;
   int rounds_ = 0;
+  int updates_ = 0;  // unqueued
 };
 
 }  // namespace
@@ -264,12 +395,18 @@ int main(int argc, char** argv) {
 
   mpt::shell::ShellTitle title = mpt::test::fake_shell_title();
   title.runtime = [script]() -> std::unique_ptr<mpt::ITitleRuntime> {
-    if (++script->boots == 2 && script->scenario == "replace") {
+    if (script->scenario == "again" && script->boots == 0) {
+      SDL_Event e{};
+      e.type = SDL_EVENT_KEY_DOWN;
+      (void)SDL_PushEvent(&e);
+    }
+    script->sessions_at_boot = std::max(script->sessions_at_boot, script->sessions);
+    if (++script->boots == 2 && (script->scenario == "replace" || script->scenario == "reboot")) {
       // A real title can boot for longer than the others wait: what they get, they got before this.
       script->other->advance_to(script->other->room.sim.now() + kSecondUs);
       script->told_before_boot = script->other->alone();
     }
-    return std::make_unique<mpt::test::AudibleRuntime>();
+    return std::make_unique<CountedRuntime>(script->sessions);
   };
   title.adapter = [](mpt::ITitleRuntime& runtime) -> std::unique_ptr<mpt::ITitleAdapter> {
     const auto* audible = dynamic_cast<const mpt::test::AudibleRuntime*>(&runtime);
@@ -287,9 +424,14 @@ int main(int argc, char** argv) {
 
   if (!script->failed) {
     const bool never_played =
-        script->scenario == "fail" || script->scenario == "twice" || script->scenario == "quit_pending";
+        script->scenario == "fail" || script->scenario == "stale" || script->scenario == "dropped" ||
+        script->scenario == "late" || script->scenario == "again" || script->scenario == "unqueued" ||
+        script->scenario == "offline" ||
+        script->scenario == "twice" || script->scenario == "quit_pending";
     script->expect_told(*script->other, never_played ? ls::EndReason::host_lost : ls::EndReason::host_ended);
-    if (script->scenario == "replace" && !script->told_before_boot) script->fail("the goodbye waited for the boot");
+    if ((script->scenario == "replace" || script->scenario == "reboot") && !script->told_before_boot) {
+      script->fail("the goodbye waited for the boot");
+    }
   }
   if (script->failed) return 1;
   if (code != 0 && script->scenario != "fail") {
