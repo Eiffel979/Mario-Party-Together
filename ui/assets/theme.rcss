@@ -268,13 +268,15 @@ body.strip { background-color: transparent; padding: 12dp 16dp; text-align: righ
 
 /* Online rooms (P2-60). */
 .toned[tone=muted]   { color: #a9b0bf; }
-.toned[tone=heading] { color: #ffb86b; margin-top: 10dp; }
+.toned[tone=heading] { color: #ffb86b; }
 .toned[tone=good]    { color: #5ee0b5; }
 .toned[tone=notice]  { color: #ffd479; }
 .toned[tone=error]   { color: #ff9a8a; }
+span.toned { display: block; }
 .toned, .seat p, .btn p { word-break: break-word; }
 .seats.online { margin: 6dp 0; }
-.seats.online .seat { flex: 1; height: 88dp; padding: 6dp 14dp; overflow: hidden; }
+.seats.online .place { flex: 1; }
+.seats.online .seat { width: auto; height: 88dp; padding: 6dp 14dp; overflow: hidden; }
 .columns.online .menu { width: 440dp; max-height: 430dp; }
 .columns.online .menu .btn { margin-right: 10dp; }
 .columns.online .menu .detail { color: #a9b0bf; }

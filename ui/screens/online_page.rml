@@ -5,13 +5,15 @@
 </head>
 <body class="dense" data-model="ui">
   <h1>{{op_title}}</h1>
-  <p class="toned" data-for="l : op_lines" data-attr-tone="l.tone">{{l.text}}</p>
+  <p data-for="l : op_lines"><span class="toned" data-attr-tone="l.tone">{{l.text}}</span></p>
 
   <div class="seats online" data-if="op_seated">
-    <div class="seat" data-for="s : op_seats" data-class-seated="s.taken">
-      <p class="label">{{s.label}}</p>
-      <p>{{s.who}}</p>
-      <p class="muted small">{{s.note}}</p>
+    <div class="place" data-for="s : op_seats">
+      <div class="seat" data-class-seated="s.taken">
+        <p class="label">{{s.label}}</p>
+        <p>{{s.who}}</p>
+        <p class="muted small">{{s.note}}</p>
+      </div>
     </div>
   </div>
 
@@ -25,7 +27,7 @@
     </div>
     <div class="side" id="read">
       <div class="panel" data-if="op_has_side">
-        <p class="toned" data-for="l : op_side" data-attr-tone="l.tone">{{l.text}}</p>
+        <p data-for="l : op_side"><span class="toned" data-attr-tone="l.tone">{{l.text}}</span></p>
       </div>
       <div class="tail"></div>
     </div>

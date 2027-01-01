@@ -8,7 +8,7 @@
   <div class="actions">
     <div class="btn" data-for="it, i : op_items" data-event-click="op_press(i)" data-attr-item="i" autofocus="">{{it.label}}</div>
   </div>
-  <p class="toned" data-for="l : op_lines" data-attr-tone="l.tone">{{l.text}}</p>
+  <p data-for="l : op_lines"><span class="toned" data-attr-tone="l.tone">{{l.text}}</span></p>
 
   <div class="list tall snap">
     <div class="btn card" data-for="r, i : op_cards" data-event-click="op_card(i)" data-attr-card="i">
