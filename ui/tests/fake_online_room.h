@@ -20,7 +20,7 @@ namespace mpt::ui::test {
 class FakeOnlineRoom final : public IOnlineRoom {
  public:
   std::vector<std::string> calls{};  // every command, in order, also an ignored one
-  RoomSettings settings{};           // the last host()
+  RoomSettings settings{};           // the last host(), with the ruleset of the last set_ruleset()
 
   void tick() { shown_ = next_; }
   const OnlineSnapshot& snapshot() const override { return shown_; }
@@ -136,9 +136,10 @@ class FakeOnlineRoom final : public IOnlineRoom {
     calls.push_back("publish_again");
     if (hosting()) publish_again_();
   }
-  void set_ruleset(const std::optional<rules::Ruleset>&) override {
+  void set_ruleset(const std::optional<rules::Ruleset>& ruleset) override {
     calls.push_back("set_ruleset");
     if (!hosting()) return;
+    settings.ruleset = ruleset;
     ++next_.lobby.rules_number;
     clear_ready();
     settle();

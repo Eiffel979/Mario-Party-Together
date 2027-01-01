@@ -181,7 +181,7 @@ class OnlinePages {
   std::optional<std::uint64_t> password_sent_us_;
   bool address_shown_ = false;
   bool direct_shown_ = false;
-  std::string sent_ruleset_;        // the id of the ruleset the room has; empty: the game's own
+  std::string sent_ruleset_;        // the content of the ruleset the room has; empty: the game's own
   std::uint32_t rules_seen_ = 0;
   bool rules_changed_ = false;      // guest: since it last said "ready"
   std::uint32_t problem_seen_ = 0;  // the start whose problem was shown

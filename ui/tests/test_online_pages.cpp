@@ -3,13 +3,20 @@
 
 #include <doctest/doctest.h>
 
+#include <algorithm>
+#include <filesystem>
+#include <fstream>
 #include <set>
 #include <string>
 
+#include "fake_online_room.h"
+#include "mpt/ui/model/online_pages.h"
 #include "mpt/ui/model/online_settings.h"
 #include "mpt/ui/model/online_text.h"
 #include "mpt/ui/model/text_entry.h"
+#include "mpt/ui/model/ruleset_store.h"
 #include "net_words.h"
+#include "ruleset_fixture.h"
 
 using namespace mpt;
 using namespace mpt::ui;
@@ -117,4 +124,97 @@ TEST_CASE("online settings: kept as they are, and a damaged file gives the defau
                           R"({"seats_here":18446744073709551615,"manual_port":1e99})"})
     CHECK(OnlineSettings::parse(bad) == OnlineSettings{});
   CHECK(utf8_length(OnlineSettings::parse("{\"name\":\"" + std::string(500, 'x') + "\"}").name) <= kMaxRoomName);
+}
+
+// On a made-up title, because no real one applies rulesets yet.
+TEST_CASE("online pages: a ruleset edited under the same id reaches the room, once") {
+  namespace fs = std::filesystem;
+  const fs::path base = fs::temp_directory_path() / "mpt_ui_online_pages_tests";
+  fs::remove_all(base);
+  fs::create_directories(base / "rulesets");
+  {
+    const std::vector<rules::TitleRules> titles = {test::made_up_title("mp5")};
+    RulesetStore store(base / "rulesets", base / "choice.json", titles, {}, [](const fs::path& file, std::string_view text) {
+      std::ofstream(file, std::ios::binary) << text;
+      return Result::success();
+    });
+    store.set_installed({TitleId::mp5});
+    std::string id;
+    REQUIRE(store.create(test::parsed(test::file_text("Mine", R"(,"stars":{"cost":20})")), id));
+    REQUIRE(store.choose(id));
+
+    struct NoPrompts final : Prompts {
+      void prompt(TextPrompt) override {}
+      void question(Question) override {}
+    } prompts;
+    test::FakeOnlineRoom room;
+    LauncherFlow flow;
+    const input::PortAssigner ports;
+    OnlinePages pages(&room, flow, store, prompts, ports, titles,
+                      {.open_rulesets = [&] { flow.go(Screen::rulesets); }, .copy = [](const std::string&) {}, .save = [](const std::string&) { return Result::success(); }, .quit = [] {}},
+                      {});
+    std::uint64_t now = 0;
+    const auto pass = [&] {
+      for (int i = 0; i < 60; ++i) {
+        room.tick();
+        pages.update(now += 16'667, false);
+      }
+    };
+    const auto press = [&](const std::string& key) {
+      const auto& items = pages.view().items;
+      const auto at = std::find_if(items.begin(), items.end(), [&](const OnlinePages::Item& i) { return i.key == key; });
+      REQUIRE(at != items.end());
+      pages.press(static_cast<std::size_t>(at - items.begin()));
+      pass();
+    };
+    const auto sent = [&] { return std::count(room.calls.begin(), room.calls.end(), "set_ruleset"); };
+    const auto visit_rulesets = [&](const auto& change) {
+      press("rules");
+      REQUIRE(flow.screen() == Screen::rulesets);
+      change();
+      flow.back();
+      pass();
+      REQUIRE(flow.screen() == Screen::online_lobby);
+    };
+    const auto star_cost = [](const rules::Ruleset& r) { return rules::to_json(r).find("\"cost\":25") != std::string::npos; };
+
+    VerifiedDump dump;
+    dump.title = TitleId::mp5;
+    pages.open(dump);
+    pass();
+    press("host");
+    press("create");
+    REQUIRE(flow.screen() == Screen::online_lobby);
+    REQUIRE(room.settings.ruleset);
+    CHECK_FALSE(star_cost(*room.settings.ruleset));
+
+    visit_rulesets([] {});
+    visit_rulesets([&] { store.reload(); });
+    CHECK(sent() == 0);
+
+    visit_rulesets([&] { REQUIRE(store.save(id, test::parsed(test::file_text("Mine", R"(,"stars":{"cost":25})")))); });
+    REQUIRE(store.chosen());
+    CHECK(store.chosen()->id == id);
+    CHECK(sent() == 1);
+    REQUIRE(room.settings.ruleset);
+    CHECK(star_cost(*room.settings.ruleset));
+    visit_rulesets([] {});
+    CHECK(sent() == 1);
+
+    // The next room gets what the ruleset says now, and nothing twice.
+    room.leave();
+    pass();
+    press("host");
+    press("create");
+    REQUIRE(flow.screen() == Screen::online_lobby);
+    CHECK(star_cost(*room.settings.ruleset));
+    visit_rulesets([] {});
+    CHECK(sent() == 1);
+
+    visit_rulesets([&] { store.clear_choice(); });
+    CHECK(sent() == 2);
+    CHECK_FALSE(room.settings.ruleset);
+  }
+  std::error_code ec;
+  fs::remove_all(base, ec);
 }

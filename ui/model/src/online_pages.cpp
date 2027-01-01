@@ -32,6 +32,9 @@ bool looks_like_code(std::string_view text) {
 
 std::string seat_name(std::size_t seat) { return "Player " + std::to_string(seat + 1); }
 
+// By content: an edited ruleset keeps its id.
+std::string content_of(const std::optional<ChosenRuleset>& chosen) { return chosen ? rules::to_json(chosen->ruleset) : std::string(); }
+
 void wipe(std::string& text) {
   std::fill(text.begin(), text.end(), '\0');
   text.clear();
@@ -152,7 +155,8 @@ void OnlinePages::update(std::uint64_t now_us, bool running) {
       flow_.back_to(Screen::online_lobby);
       guard();
     }
-    if (flow_.screen() == Screen::online_lobby && l.host) send_ruleset();
+    // The choice changes only on other screens.
+    if (flow_.screen() == Screen::online_lobby && shown_ != Screen::online_lobby && l.host) send_ruleset();
   }
 
   const bool browse = flow_.screen() == Screen::online_rooms && s.phase == OnlinePhase::menu;
@@ -406,16 +410,16 @@ std::string OnlinePages::ruleset_notice() const {
 
 void OnlinePages::send_ruleset() {
   const std::optional<ChosenRuleset> chosen = usable_ruleset();
-  const std::string id = chosen ? chosen->id : std::string();
-  if (id == sent_ruleset_) return;
-  sent_ruleset_ = id;
+  std::string content = content_of(chosen);
+  if (content == sent_ruleset_) return;
+  sent_ruleset_ = std::move(content);
   room_->set_ruleset(chosen ? std::optional(chosen->ruleset) : std::nullopt);
 }
 
 void OnlinePages::create_room() {
   keep_settings();
   const std::optional<ChosenRuleset> chosen = usable_ruleset();
-  sent_ruleset_ = chosen ? chosen->id : std::string();
+  sent_ruleset_ = content_of(chosen);
   RoomSettings r;
   r.name = settings_.name;
   r.listed = settings_.listed;
