@@ -75,6 +75,7 @@ if(MPT_BUILD_TESTS)
     tests/test_nav_repeat.cpp
     tests/test_net_overlay.cpp
     tests/test_net_status.cpp
+    tests/test_online_room.cpp
     tests/test_ruleset_editor.cpp
     tests/test_ruleset_store.cpp
     tests/test_seating.cpp
