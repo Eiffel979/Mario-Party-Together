@@ -19,12 +19,6 @@ const char* kindName(CandidateKind kind) {
   return "manual";
 }
 
-// The service drops these candidates (or refuses the request, for a manual one) unless it saw or
-// attested their address.
-bool needsVouching(const Candidate& c, NetAddress::Family family) {
-  return c.address.family == family && c.kind != CandidateKind::lan;
-}
-
 bool isCode(const std::string& s) {
   return !s.empty() && s.size() <= 32 &&
          std::all_of(s.begin(), s.end(), [](char c) { return (c >= 'a' && c <= 'z') || c == '_'; });
@@ -58,6 +52,10 @@ ApiCall::Answer read(const HttpResponse& r) {
 }
 
 }  // namespace
+
+bool needsVouching(const Candidate& c, NetAddress::Family family) {
+  return c.address.family == family && c.kind != CandidateKind::lan;
+}
 
 std::string formatIp(const NetAddress& a) {
   std::string s = formatAddress(a);
@@ -214,6 +212,7 @@ std::optional<ApiCall::Answer> ApiCall::poll(std::uint64_t now_us) {
       if (!r || r->failure != HttpResponse::Failure::unreachable) {
         Answer unknown = finish(RoomError::Kind::unreachable);
         unknown.offer_again = true;
+        unknown.unseen = NetAddress::Family::ipv6;
         return unknown;
       }
     }
@@ -243,6 +242,7 @@ std::optional<ApiCall::Answer> ApiCall::poll(std::uint64_t now_us) {
     const bool address = a.error && a.error->kind == RoomError::Kind::address_not_yours;
     if (address) a = failed(RoomError::Kind::unreachable);
     a.offer_again = address || !a.error;
+    a.unseen = routes_[0]->family;
   }
   if (unattested_ && !a.error) a.offer_again = true;
   if (a.error && a.error->kind == RoomError::Kind::unreachable) context_.forgetAddresses();

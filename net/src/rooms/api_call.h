@@ -20,6 +20,9 @@ inline constexpr std::uint64_t kSecondUs = 1'000'000;
 // "192.0.2.1" or "2001:db8::1", without the port.
 std::string formatIp(const NetAddress& a);
 nlohmann::json candidatesToJson(const std::vector<Candidate>& candidates);
+// The service drops such a candidate (or refuses the request, for a manual one) unless it saw or
+// attested an address of this family that vouches for it.
+bool needsVouching(const Candidate& c, NetAddress::Family family);
 
 // The service's addresses, looked up when a request has to pick a family. Kept for 5 minutes.
 class ServiceContext {
@@ -62,6 +65,7 @@ class ApiCall {
     // client was still starting. It may have dropped candidates, or, with an error, they kept the
     // whole request back. They are worth offering again later.
     bool offer_again = false;
+    NetAddress::Family unseen = NetAddress::Family::ipv4;  // with offer_again and an error: whose
   };
 
   ApiCall(ServiceContext& context, Request request);
