@@ -188,7 +188,7 @@ std::string invite_problem_text(InviteProblem problem) {
 
 OnlineText start_problem_text(const StartView& start) {
   const std::string who = start.problem_seats ? seat_names(start.problem_seats) : std::string("Another player");
-  const char* const again = "Everybody is back in the room. Say that you are ready to try again.";
+  const char* const again = "Everybody is back in the room. To try again, all guests have to say that they are ready.";
   switch (start.problem) {
     case StartProblem::none: return {};
     case StartProblem::player_failed: return {"The game did not start", {"It could not be loaded on the PC of " + who + ".", again}};

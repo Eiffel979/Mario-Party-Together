@@ -21,6 +21,7 @@
 
   <div class="hints">
     <span class="hint"><span class="glyph south"><span class="d n"></span><span class="d w"></span><span class="d e"></span><span class="d s"></span></span>Select</span>
+    <span class="hint"><span class="glyph west"><span class="d n"></span><span class="d w"></span><span class="d e"></span><span class="d s"></span></span>Refresh</span>
     <span class="hint"><span class="glyph east"><span class="d n"></span><span class="d w"></span><span class="d e"></span><span class="d s"></span></span>Back</span>
   </div>
 </body>

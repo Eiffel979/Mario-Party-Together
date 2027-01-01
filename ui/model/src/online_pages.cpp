@@ -116,7 +116,7 @@ void OnlinePages::update(std::uint64_t now_us, bool running) {
     return;
   }
   if (!flow_.has(Screen::online_menu)) {
-    // The game has run, or the player is back in the library. The owner says goodbye by itself.
+    // The game has run, or the player went back to the library. The owner says goodbye by itself.
     if (s.phase == OnlinePhase::in_game) return;
     room_->close();
     opened_ = false;
@@ -296,7 +296,6 @@ void OnlinePages::on_back() {
     case Screen::online_lobby:
       if (!pressed_ && now_us_ >= guard_until_us_) leave_room();
       return;
-    case Screen::online_menu: room_->close(); break;
     default: break;
   }
   message_.clear();
@@ -305,7 +304,7 @@ void OnlinePages::on_back() {
 }
 
 void OnlinePages::refresh() {
-  if (flow_.screen() == Screen::online_rooms && now().browse.can_refresh) room_->refresh();
+  if (room_ && flow_.screen() == Screen::online_rooms && now().browse.can_refresh) room_->refresh();
 }
 
 bool OnlinePages::on_device(input::DeviceId device) {

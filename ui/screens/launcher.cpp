@@ -448,6 +448,10 @@ class Launcher final : public shell::IOverlay {
       paste();
       return;
     }
+    if (down && !key.repeat && key.key == SDLK_F5) {
+      pages_.refresh();
+      return;
+    }
     // Held since the page before, or while a game loaded.
     if (down && key.repeat && is_press_key(key.key) && data_screen(flow_.screen())) return;
     if (down && !key.repeat && (key.key == SDLK_RETURN || key.key == SDLK_SPACE) && pages_.on_device(input::kKeyboardDevice)) return;
@@ -532,6 +536,7 @@ class Launcher final : public shell::IOverlay {
         // resuming on it would hand the Start that follows to the game.
         if (flow_.screen() != Screen::pause && !net_panel_up()) on_back();
         break;
+      case SDL_GAMEPAD_BUTTON_WEST: pages_.refresh(); break;  // the list of rooms
       case SDL_GAMEPAD_BUTTON_EAST:  // back, by position
       case SDL_GAMEPAD_BUTTON_GUIDE: on_back(); break;
       default: break;

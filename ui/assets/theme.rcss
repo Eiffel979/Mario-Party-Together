@@ -151,7 +151,7 @@ scrollbarvertical sliderbar { background-color: #5a6280; border-radius: 5dp; }
 .glyph .s { left: 7.5dp; top: 15dp; }
 .glyph .w { left: 0dp; top: 7.5dp; }
 .glyph .e { left: 15dp; top: 7.5dp; }
-.glyph.south .s, .glyph.east .e { background-color: #5ee0b5; }
+.glyph.south .s, .glyph.east .e, .glyph.west .w { background-color: #5ee0b5; }
 
 /* Rulesets (P2-61): denser screens, with one long list each. */
 body.dense { padding: 24dp 56dp; font-size: 20dp; }
