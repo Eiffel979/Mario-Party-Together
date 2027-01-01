@@ -244,6 +244,7 @@ struct Party {
     for (std::size_t i = 0; i < peer_count; ++i) peer_drivers.push_back(makePeerDriver(i, *peers[i], peer_conn[i]));
 
     identity.build_id.fill(0x42);
+    identity.module_sha256.fill(0x43);
     identity.platform = 1;
     identity.title = TitleId::mp4;
     identity.state_format_version = host->runtime.saveState().format_version;
@@ -1337,6 +1338,58 @@ TEST_CASE("net_sim_fake lan (#167 A7): a Resume for another frame than the pause
     } else {
       CHECK(peer.state() == SessionState::ended);
       CHECK(peer.endReason() == EndReason::malformed);
+    }
+  }
+}
+
+TEST_CASE("net_sim_fake lan (#189): a state from another module is refused with the runtime unchanged") {
+  PartyOptions opts;
+  opts.recovery = true;
+  opts.diverge = std::pair<std::size_t, std::uint64_t>{1, 150};
+  opts.diverge_until = 155;  // one that the host's state would fix
+  Party party(101, "lan", 2, opts);
+  StateIdentity other = party.identity;
+  other.module_sha256[31] ^= 1;
+  PeerDriver& peer = *party.peer_drivers[1];
+  peer.enableRecovery(PeerRecovery{other, &party.compressor, JoinKind::private_room, false, 600, {}});
+  Process& proc = *party.peers[1];
+  REQUIRE(runUntil(party, 3000, [&] { return peer.state() == SessionState::ended; }));
+  CHECK(peer.endReason() == EndReason::host_values);
+  // Still at the last frame it stepped, with its own diverged state.
+  REQUIRE(peer.trail().size() > 155);
+  CHECK(proc.runtime.stateHash() == peer.trail().back());
+  CHECK(peer.trail().back() != party.host_driver->trail()[peer.trail().size() - 1]);
+  CHECK_FALSE(static_cast<DivergingStepper&>(*proc.custom).loaded);
+  // It left; the peers with the host's module took the state.
+  party.ticks(60);
+  CHECK(party.host_driver->recoveries() == 1);
+  CHECK(party.host_driver->syncing() == 0);
+  CHECK(party.peer_drivers[0]->awaitingResume().has_value());
+  CHECK(party.peer_drivers[2]->awaitingResume().has_value());
+}
+
+TEST_CASE("net_sim_fake lan (#189): a returning player refuses another module's state on its header alone") {
+  for (const int change : {0, 1, 2}) {  // the host's module, another one, none
+    CAPTURE(change);
+    PartyOptions opts;
+    opts.recovery = true;
+    Party party(103, "lan", 2, opts);
+    party.runFrames(100);
+    HostileRejoin r(party, JoinKind::private_room);
+    const std::uint64_t before = r.proc->runtime.stateHash();
+    TransferBegin h = stateFor(party, 1, 50).header;
+    h.purpose = TransferPurpose::rejoin;
+    if (change == 1) h.module_sha256[0] ^= 1;
+    if (change == 2) h.module_sha256 = {};
+    // No chunk ever follows: the peer that takes the header waits for them.
+    REQUIRE(party.host->endpoint.sendReliable(r.host_side, type(RecoveryMsg::transfer_begin), encodeTransferBegin(h), true));
+    r.ticks(30);
+    CHECK(r.proc->runtime.stateHash() == before);
+    if (change == 0) {
+      CHECK(r.driver->state() != SessionState::ended);
+    } else {
+      CHECK(r.driver->state() == SessionState::ended);
+      CHECK(r.driver->endReason() == (change == 1 ? EndReason::host_values : EndReason::malformed));
     }
   }
 }

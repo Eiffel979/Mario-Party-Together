@@ -526,6 +526,7 @@ void fuzzLobby(std::span<const std::byte> in) {
   namespace lb = mpt::net::lobby;
   if (const auto h = roundTrip<lb::Hello>(in, lb::decodeHello, lb::encodeHello)) {
     require(h->app_version.size() <= lb::kMaxAppVersion && h->platform.size() <= lb::kMaxPlatform);
+    require(h->module_sha256 != lb::Sha256{});  // #189
     lb::HostIdentity host;
     host.app_version = "1.0.0";
     host.platform = "windows-x64";
@@ -588,6 +589,7 @@ void fuzzLobby(std::span<const std::byte> in) {
 void fuzzTransfer(std::span<const std::byte> in) {
   namespace ls = mpt::net::lockstep;
   if (const auto h = ls::decodeTransferBegin(in)) {
+    require((h->kind == ls::TransferKind::state) == (h->module_sha256 != ls::Sha256{}));  // #189
     const auto again = ls::encodeTransferBegin(*h);
     require(again.size() == in.size() && std::equal(again.begin(), again.end(), in.begin()));
   }
