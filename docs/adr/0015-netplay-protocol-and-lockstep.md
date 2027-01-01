@@ -650,7 +650,7 @@ Follows architect's ruling of 2026-12-25 on #183. Changes §3.2 steps 5 and 7, a
    - The code with a fingerprint (`ABCD-EFGH-<fingerprint>`) is not built in Phase 2. Someone who does not trust the service for the key uses the direct invite.
 3. **LAN candidates** (§4.1) need the PC's own LAN addresses, which nothing lists yet. Netplay adds that. Only addresses of interfaces that are up, and no loopback or link-local ones.
 4. **`StartFailed` while the save data is still arriving** is valid. A guest who calls the start off then stays in the room, not ready, as in item 3 of the amendment for #183. The host stops sending that data.
-5. **The host's own seats** can change in the lobby, as a guest's can: at least one, and one seat stays open for somebody else. A change takes back every `Ready`, as any seat change does.
+5. **The host's own seats** can change in the lobby, as a guest's can: at least one, and one seat stays open for somebody else. It clears nobody's ready: a seat change does that only for the PC whose seats changed (amendment for P2-34), and the host has none.
 6. **Seats are counted, not chosen.** A PC gets the first open seat and gives back the one it claimed last.
 7. **Passwords** are 1 to 32 printable ASCII characters in Phase 2, for hosts and guests. They are their own NFC form, so the app needs no normalizer. Anything else is refused at the text field.
 8. **At `Go` the host removes the room from the service,** as long as rejoining is off (#168). `setRunning` comes back with it.
