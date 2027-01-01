@@ -2,7 +2,8 @@
 // owner, driven by keyboard, mouse and gamepads, on the dummy video driver.
 //
 // For a look at the design: MPT_UI_ROOM_SHOTS=<folder> writes <folder>/<state>.bmp at 1280x720. No
-// window opens for it.
+// window opens for it. With MPT_UI_ROOM_SHOTS_REAL set too, the first test uses the real renderer, as a
+// player sees it, on a window that stays hidden. The others never do: they write to the clipboard.
 
 #include <doctest/doctest.h>
 
@@ -116,9 +117,9 @@ struct App {
   bool encryption = true;
   bool with_room = true;
 
-  explicit App(bool encryption_works = true, bool has_room = true) : encryption(encryption_works), with_room(has_room) {
-    SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "dummy");
-    SDL_SetHint(SDL_HINT_RENDER_DRIVER, "software");
+  explicit App(bool encryption_works = true, bool has_room = true, bool real = false) : encryption(encryption_works), with_room(has_room) {
+    SDL_SetHint(SDL_HINT_VIDEO_DRIVER, real ? nullptr : "dummy");
+    SDL_SetHint(SDL_HINT_RENDER_DRIVER, real ? nullptr : "software");
     REQUIRE(SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD));
     REQUIRE(SDL_CreateWindowAndRenderer("online ui test", 1280, 720, SDL_WINDOW_HIDDEN, &window, &renderer));
     input = std::make_unique<input::SdlInput>();
@@ -407,8 +408,10 @@ RoomRow row(const std::string& id, const std::string& name, RowBlock block = Row
 TEST_CASE("online screens: every screen by gamepad alone, and by keyboard alone") {
   for (const bool keyboard : {false, true}) {
     INFO("keyboard: " << keyboard);
-    App app;
+    App app(true, true, SDL_getenv("MPT_UI_ROOM_SHOTS") && SDL_getenv("MPT_UI_ROOM_SHOTS_REAL"));
+    if (SDL_getenv("MPT_UI_ROOM_SHOTS")) MESSAGE("renderer: " << std::string(SDL_GetRendererName(app.renderer)));
     app.by_keyboard = keyboard;
+    app.shot("00-library");
     app.check_all_reachable();
     app.open_menu();
     CHECK(app.shows("address-check servers"));
@@ -503,6 +506,7 @@ TEST_CASE("online screens: every screen by gamepad alone, and by keyboard alone"
     app.confirm();
     app.choose("Rules: ");
     CHECK(app.heading() == "Rulesets");
+    app.shot("08a-rulesets");
     app.back();
     CHECK(app.on("Rules: "));
     app.shot("08-host");
