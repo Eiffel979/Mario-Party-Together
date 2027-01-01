@@ -55,8 +55,8 @@ struct Server {
 };
 
 template <class F>
-auto wait(F f) {
-  const auto end = nowUs() + 10'000'000;
+auto wait(F f, std::uint64_t seconds = 10) {
+  const auto end = nowUs() + seconds * 1'000'000;
   auto r = f();
   while (!r && nowUs() < end) {
     std::this_thread::sleep_for(std::chrono::milliseconds(2));
@@ -219,14 +219,14 @@ TEST_CASE("client: both address families are vouched for through one name") {
   REQUIRE(address);
   const auto http = makeSystemHttpClient(*address);
   if (!http) return;
-  // The system's client can take seconds to come up on a starved PC. That is not what is tested here.
+  // The system's client can take 10 s to come up on a starved PC. That is not what is tested here.
   HttpRequest warm_up;
   warm_up.method = "GET";
   warm_up.target = "/v1/rooms";
   warm_up.max_body = kMaxListBytes;
   warm_up.connect_to = parseIpLiteral("127.0.0.1");
   const auto first = http->start(warm_up);
-  CHECK(wait([&] { return http->poll(first); }).status == 200);
+  CHECK(wait([&] { return http->poll(first); }, 30).status == 200);
   const RoomService service{http.get(), *address, [](const std::string& host, std::uint16_t) {
     CHECK(host == "rooms.invalid");
     return std::vector{*parseIpLiteral("::1"), *parseIpLiteral("127.0.0.1")};
@@ -372,7 +372,18 @@ TEST_CASE("client: requests are cancelled and clients destroyed at any moment") 
       }
       http->cancel(a);  // once more does nothing
     }
-    for (int i = 0; i < 100; ++i) {
+    const auto soon = [](auto done) {
+      const auto end = nowUs() + 3'000'000;
+      while (!done() && nowUs() < end) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+      return done();
+    };
+    // Dropped requests and clients must not add up. A leaked request costs a system handle if it was sent,
+    // and always its buffer of 8 KiB; a worker that does not stop costs 9 handles. Short of CPU time
+    // WinHTTP itself holds up to 300 handles more for some seconds, however many requests there were. So
+    // the limits are about half of what 200 workers or 3000 requests would leave, or less.
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    const Usage before = usage();
+    for (int i = 0; i < 200; ++i) {
       auto other = makeSystemHttpClient(address);
       if (i % 2 == 0) works(*other);  // else its sessions may still be opening
       const auto a = other->start(r);
@@ -391,18 +402,8 @@ TEST_CASE("client: requests are cancelled and clients destroyed at any moment") 
       pause(i);
       http->cancel(id);
     }
-    const auto soon = [](auto done) {
-      const auto end = nowUs() + 3'000'000;
-      while (!done() && nowUs() < end) std::this_thread::sleep_for(std::chrono::milliseconds(10));
-      return done();
-    };
     works(*http);
     CHECK(soon([&] { return held == 0; }));
-    // Dropped requests must not add up. A leaked one costs a system handle if it was sent, and always
-    // its buffer of 8 KiB. Short of CPU time WinHTTP itself holds up to 300 handles more for some
-    // seconds, however many requests there were, so the limits are a third and half of a full leak.
-    std::this_thread::sleep_for(std::chrono::milliseconds(500));
-    const Usage before = usage();
     for (int i = 0; i < 3000; ++i) http->cancel(http->start(r));
     works(*http);
     CHECK(soon([&] { return usage().handles <= before.handles + 1000; }));
