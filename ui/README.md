@@ -17,6 +17,7 @@ shell's presenter (ADR 0010). Its screens:
 | Text entry, Please confirm | A name or description, typed or picked from on-screen keys; a question before something is lost. |
 | Party over | After a session stops (Quit to library, or by itself): "Party finished" when the Director reported `finished`, else the phase it ended in. The replay path relative to the user dir, and no other path (ruling M4-C). Back to library. |
 | Online game | Over a running online game: one small line with ping and button delay, and who everybody waits for. Its menu (the pause action), pauses, and why it ended. (P2-62) |
+| Online play, Find a room, Host a room, Lobby, ... | See "Online rooms" below. (P2-60) |
 | Online play is not available | When encryption could not start. Reached from the library, which then has a button for it. (P2-62) |
 
 ## Controller and keyboard navigation
@@ -102,31 +103,43 @@ the next choice, and Start or Ctrl+S saves.
   ignore presses for their first 0.7 seconds. A press counts only for the panel that is drawn. A
   key held on a panel does nothing there or on the next screen until it is pressed anew.
 - **Encryption** is started once by `make_launcher` (`net::crypto::initialize()`). The room
-  screens (P2-60) must go to `Screen::online_error` instead when it failed.
+  screens (P2-60) get no room owner when it failed, and the library leads to `Screen::online_error`.
 
-## Online rooms (P2-60): planned screens
+## Online rooms (P2-60)
 
-Not built yet. The boundary is `model/` `online_room.h`: the screens read `OnlineSnapshot` and call
-`IOnlineRoom`. The room owner behind it, in `core/shell`, has the network, the boot and the handover.
-`tests/fake_online_room.h` is a scripted stand-in, and `tests/online_room_check.h` holds the rules
-that every snapshot keeps, also those of the real owner.
+- **The boundary** is `model/` `online_room.h`: the screens read `OnlineSnapshot` and call
+  `IOnlineRoom`. The room owner behind it, in `core/shell`, has the network, the boot and the
+  handover. It is not built yet. Until the shell passes one as `LauncherOptions::room`, the library
+  does not offer online rooms. Tick it before every update of the launcher.
+- **`OnlinePages`** (`model/`) decides what each screen shows and does, and follows the phase;
+  `screens/online_screens.cpp` only binds it to three documents (`online_page`, `online_rooms`,
+  `online_panel`). `online_text` has the words for every enum value.
+- **For tests**: `tests/fake_online_room.h` is a scripted owner, and `tests/online_room_check.h` holds
+  the rules that every snapshot keeps, also those of the real owner. `MPT_UI_ROOM_SHOTS=<folder>`
+  writes pictures of the screens, without a window.
+- **Kept between runs** in `<user data>/online.json`: the last room's name, kind, region and seats, the
+  manual port and address, and the games to rebuild. Never a password.
+- **The focus follows its button**, by key, when others come and go. When the button itself is gone,
+  presses do nothing for 0.7 seconds, as on a page that came up by itself.
+- **Rebuild from scratch** ends at `AssetImportBackend::rebuild()`, which says that it is not
+  possible yet (P2-23). The wish stays until a rebuild worked.
 
 "Back" is East, Select, Esc or Backspace (in a text field Backspace erases). Everything else
 works as on the other screens: arrows, D-pad or stick move, South or Enter selects.
 
 | Screen | Reached from | Back goes to | Controller and keyboard | While something is pending |
 |---|---|---|---|---|
-| Online play | Library, a title's "Play online" (the file is checked first, as for Play). Without encryption: "Online play is not available". | Library (`close`) | Find a room, Join with an invite, Host a room, My connection | "Checking your connection"; every button works meanwhile. A game that cannot be played online says why and leaves only Back. |
+| Online play | Library, a title's "Play online" (the file is checked first, as for Play). Without encryption: "Online play is not available". | Library (`close`) | Find a room, Join with an invite, Host a room, My connection | "Checking your connection"; every button works once the game is ready. A game that cannot be played online says why and leaves only Back. |
 | Find a room | Online play | Online play | The list; a row that cannot be joined has the focus too and says why. Refresh: West or F5. Filters: region, only rooms I can join. | First list: "Looking for rooms". Later: the old list stays and "Updating" shows. Not reachable: the old list, the reason, and "Join with an invite". |
 | Join with an invite | Online play | Online play | One text field for a code or a direct invite, on-screen keys, Paste (also Ctrl+V) | - |
 | Joining | Find a room, Join with an invite | Where it came from (`leave`) | Cancel only | The step: asking, connecting (up to about 20 s), entering. `needs_password` opens the password field; Back there gives up the join. |
-| Host a room | Online play | Online play | Name, public or invite only, region, rules (opens Rulesets), password, own save data (invite only), seats on this PC, Create | - |
-| Lobby | Joining, Host a room | Asks "Leave the room?" (a host: "Close the room for everyone?") | Seats with their controllers, ready or Start, rules. A device's own press on a free own seat takes that seat. Host: a player opens Kick and Ban; an open seat becomes a computer player; rename; button delay. | Invite: "Getting a code", "Trying again". "Waiting for the host" after ready. Refused: the reason and what to do (another name, the port). |
+| Host a room | Online play | Online play | Name, public or invite only, region, rules (opens Rulesets), password, players on this PC, Create | - |
+| Lobby | Joining, Host a room | Asks "Leave the room?" (a host: "Close the room?") | Seats with their controllers, ready or Start, rules. A device's own press on a free own seat takes that seat. Host: a player opens Kick and Ban; an open seat becomes a computer player; rename; button delay. | Invite: "Getting a code", "Trying again". "Waiting for the host" after ready. Refused: the reason and what to do (another name, the port). |
 | My connection | Online play, Lobby (host) | Where it came from | Port number, "Show my address", copy the direct invite | "Checking your connection" |
 | Starting | Lobby | Nothing leaves it. Back moves the focus to Cancel. | See below | Per player: receiving save data, loading, ready. "Loading the game", then "Waiting for ...". |
-| The start failed | Starting, as a panel on the Lobby | Closes the panel | OK. Host: Kick for the player it names, and Ban from the second time on | - |
-| Room over | Joining, Lobby, Starting | Online play, or the list (`dismiss_end`) | OK, and what helps: try again, another password, My connection, rebuild the game | - |
-| Rebuild the game | Room over (`other_build_files`) | Room over | Asks first. The game's files are in use, so the choice is kept, the app is closed, and the rebuild runs before the next online play. | Import's progress screen |
+| The start failed | Starting | Lobby | Back to the room. Host: Kick for the player it names, and Ban from the second time on | - |
+| Room over | Joining, Lobby, Starting | Online play, or the list (`dismiss_end`) | Continue; for another build, Rebuild the game | - |
+| Rebuild the game | Room over (`other_build`, `other_build_files`) | Room over | Asks first. The game's files are in use, so the choice is kept, the app is closed, and the rebuild runs before the next online play. | Import's progress screen |
 
 - **No start is called off by accident.** While the game loads, the window does not answer, and presses
   wait until it is done. So Cancel never has the focus by itself, and South or Enter without it does
@@ -140,9 +153,9 @@ works as on the other screens: arrows, D-pad or stick move, South or Enter selec
 
 | Path | Contents | Depends on |
 |---|---|---|
-| `model/` | View models and flow state machines: `ImportFlow`, `Library`, `FileBrowser`, `Seating`, `LauncherFlow`, `RulesetStore`, `RulesetEditor`, `TextEntry`, `NavRepeat`, `next_focus`, `NetOverlay`, and the contract `IOnlineRoom`. | `core/`, `asset-import/`, `rules/`, `net/`, `input/` (pure core). **No RmlUi, no SDL.** |
+| `model/` | View models and flow state machines: `ImportFlow`, `Library`, `FileBrowser`, `Seating`, `LauncherFlow`, `RulesetStore`, `RulesetEditor`, `TextEntry`, `NavRepeat`, `next_focus`, `NetOverlay`, `OnlinePages`, and the contract `IOnlineRoom`. | `core/`, `asset-import/`, `rules/`, `net/`, `input/` (pure core). **No RmlUi, no SDL.** |
 | `backend/` | RmlUi render interface on `SDL_Renderer`, host-time system interface, UTF-8 file interface, SDL key mapping, directional focus on RmlUi documents. | RmlUi, SDL3 |
-| `screens/` | `launcher.cpp` (the `IOverlay`), `ruleset_screens.cpp` (the ruleset screens' bindings) and one RML document per screen. | RmlUi, SDL3 |
+| `screens/` | `launcher.cpp` (the `IOverlay`), `ruleset_screens.cpp` and `online_screens.cpp` (bindings) and the RML documents. | RmlUi, SDL3 |
 | `assets/` | `theme.rcss` (every colour and size) and the one font, `fonts/LatoLatin-Regular.ttf`, with `fonts/OFL.txt`. | - |
 | `include/mpt/ui/launcher.h` | `make_launcher(UiHost)`, which `core/shell/main.cpp` hands to `run()`. | |
 
@@ -192,7 +205,7 @@ asset-import (identify, then a build-cache hit) to get a fresh `VerifiedDump`.
 
 ## Not yet
 
-Lobby, room browser, chat, settings and rebinding, replay
+The room owner behind the online rooms, chat, settings and rebinding, replay
 export. When replay export arrives it must warn before exporting a replay that embeds
 save media (ADR 0006).
 
