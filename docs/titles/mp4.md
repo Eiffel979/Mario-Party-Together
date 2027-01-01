@@ -2082,7 +2082,7 @@ The module code between the two differs only in the report (`abi.cpp`'s scrub li
 
 ### 31.3 Rule 10: the compressed cap
 
-The raw size is fixed per build: 148,975,217 bytes (128-byte header plus the 148,975,089-byte body). Since state format 6 (§34): 148,975,233 bytes. zstd level 3 of the five states above, with the scrub: 22.32 to 23.08 MB. The largest, at frame 230,000, is 23,083,582 bytes (22.0 MiB; 23,083,548 on the first build).
+The raw size is fixed per build: 148,975,217 bytes (128-byte header plus the 148,975,089-byte body). Since state format 6 (§34): 148,975,233 bytes with the null module, 148,975,249 with the Dawn module. zstd level 3 of the five states above, with the scrub: 22.32 to 23.08 MB. The largest, at frame 230,000, is 23,083,582 bytes (22.0 MiB; 23,083,548 on the first build).
 
 OSAlloc's peak (`memory_use`) is reached at boot and stays flat: the heaps are carved at start, 110.82 of 112 MiB. So the frames are the HuMem peaks instead. In the seed 1 gate run (§30), heap 2 peaks at 92,550 and heap 3 near 230,000. The end of the party gave the largest compressed state, as in §27.3.
 
@@ -2315,8 +2315,14 @@ The module builds and links with it. The link check refuses nothing, because the
 
 **Results** (Windows, reference machine, clang 22.1.3, MSVC 14.52.37025, source tree of `a6a83f3`):
 
-- **Build IDs:** null `mp4-50b5b7a4a0a40b51`.
-- **All public tests**, fresh build folders: null 95 of 95, Dawn 122 of 122, in each the seven dump-lane tests skipped. `gx_null_fault_recovery` and `gx_dawn_fault_recovery` pass.
+- **Build IDs and module files:**
+
+  | Backend | `build_id` | SHA-256 of `mp4_game.dll` |
+  |---|---|---|
+  | null | `mp4-50b5b7a4a0a40b51` | `11754b49d3ea298e368b59d486e34ca5283a58de23320f1652503031b6097284` |
+  | Dawn | `mp4-f265c43c7f66d5f0` | `8fba88fe2622e9be59f6463b22a808cf503fb4c0f981a5c026f769157ec83b5e` |
+
+- **All public tests**, fresh build folders: null 95 tests, 88 passed, 7 skipped; Dawn 122 tests, 115 passed, 7 skipped; none failed. The 7 need a dump (below). `gx_null_fault_recovery` and `gx_dawn_fault_recovery` pass.
 - **The new tests fail without the change they test.** Each change was undone alone, and restored after:
 
   | Undone | Fails |
@@ -2335,4 +2341,9 @@ The module builds and links with it. The link check refuses nothing, because the
 - **R1, null** (`--state-save-at 5000,12500,60000,150000 --state-refusals`): 3,897 of 3,897 checkpoints, PASS. All 40 damaged loads refused by the check named for them, with the game unchanged. The states hash `bbc5b3848133b40e`, `b14d259a7213b0ba`, `27cf2fd18f74a62a` and `d5b9497e10e3fe49`, as before format 6 and the new toolset. Each is 148,975,233 bytes: 160 of header and a body of 148,975,073.
 - **Fresh-process resume, null**, from 60,000: 2,897 checkpoints, last hash `c8ab2d7b0b11e6f2`, PASS.
 
-**Not run yet:** R1 with Dawn and its resume, and the A/B build of the module.
+- **R1, Dawn** (`--state-save-at 5000,12500,150000`): 3,897 of 3,897 checkpoints, PASS. The states have the null run's hashes; each is 148,975,249 bytes.
+- **Fresh-process resume, Dawn**, from 150,000: 1,397 checkpoints, last hash `c8ab2d7b0b11e6f2`, PASS.
+- **A/B, byte for byte** (`compare_module_dirs.cmake`; B from an exported tree under another path with spaces, with its own source cache, vcpkg and Dawn prefixes, `TEMP` and `USERNAME`, all on the same PC): null 2 files and Dawn 3 files identical, no host path in either module. Module B with null also played R1: 233,820 of 233,820 frames, 3,897 of 3,897 checkpoints, PASS.
+- **The tests that need a dump**, on null: `dump_lane_mp4_reboot_dirty` and `mp4_hash_perturbation_coverage`, `_seed` and `_input` pass. `--party-events` recorded its replay and then verified it in a fresh process: 3,897 of 3,897 checkpoints, PASS.
+
+**Not run:** `dump_lane_replays` (skipped: no replay set on this PC), `dump_lane_import_e2e` (it writes a changed copy of the dump), the dump tests and the refusals with Dawn, and a build with the old toolset next to the new one.
