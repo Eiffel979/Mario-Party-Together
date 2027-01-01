@@ -43,7 +43,9 @@ class IHttpClient {
  public:
   using RequestId = std::uint32_t;
   virtual ~IHttpClient() = default;
-  virtual RequestId start(const HttpRequest& request) = 0;  // never 0
+  // Never 0. Never blocks either: whatever may take time, opening the system's client included, is
+  // done on another thread. What goes wrong there is an answer (unreachable).
+  virtual RequestId start(const HttpRequest& request) = 0;
   // The answer, once. nullopt while the request runs. Never blocks.
   virtual std::optional<HttpResponse> poll(RequestId id) = 0;
   // Drops a request and its answer. Finished and unknown ids are ignored.

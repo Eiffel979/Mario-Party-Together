@@ -1,6 +1,7 @@
 #include "mpt/net/rooms/room_client.h"
 
 #include <algorithm>
+#include <set>
 #include <span>
 #include <utility>
 
@@ -20,6 +21,8 @@ constexpr std::uint64_t kEventsSpacingUs = kSecondUs;       // however fast the 
 constexpr std::uint64_t kPublishSpacingUs = 5 * kSecondUs;  // when the service keeps losing the room
 constexpr std::uint64_t kLeaveUs = 3 * kSecondUs;           // for each step of removing a room
 constexpr std::uint64_t kOfferAgainUs = 15 * kSecondUs;     // candidates the service may have dropped
+constexpr int kQuickOffers = 4;                             // after these, where it may never work:
+constexpr std::uint64_t kSlowOfferUs = 120 * kSecondUs;
 constexpr std::uint64_t kMaxRetryUs = 15 * kSecondUs;       // well inside the room's 45 s
 
 struct BadAnswer {};
@@ -240,13 +243,19 @@ struct RoomHost::Impl {
   std::optional<std::uint64_t> old_publishing_until_us;
   std::optional<Published> old;
   Retry publish_retry, events_retry, patch_retry;
-  std::optional<std::uint64_t> offer_again_us;  // see ApiCall::Answer::other_family
+  std::optional<std::uint64_t> offer_again_us;  // see ApiCall::Answer::offer_again
+  std::set<NetAddress::Family> held_back;  // left out of the next publish request; offered later
+  int offers = 0;  // planned for these candidates since they last got through
   std::uint64_t events_started_us = 0, publish_started_us = 0;
   std::vector<RoomHostEvent> out;
 
   void setReachable(bool now) {
     if (std::exchange(reachable, now) != now) out.push_back(EvServiceReachable{now});
   }
+
+  // Each offer is a PATCH and attests over at most two addresses, which can hold a change of seats
+  // back for 8 s. So they become rare if it does not help.
+  void offerAgain(std::uint64_t now) { offer_again_us = now + (offers++ < kQuickOffers ? kOfferAgainUs : kSlowOfferUs); }
 
   // The service no longer has the room: publish it again.
   void lost() {
@@ -266,6 +275,10 @@ struct RoomHost::Impl {
     if (!publishing) {
       if (now < publish_retry.at_us) return;
       const RoomIdentity& id = room.identity;
+      offered = reachability;
+      std::erase_if(offered.candidates, [&](const Candidate& c) {
+        return std::any_of(held_back.begin(), held_back.end(), [&](auto family) { return needsVouching(c, family); });
+      });
       ApiCall::Request r;
       r.method = "POST";
       r.target = "/v1/rooms";
@@ -275,9 +288,8 @@ struct RoomHost::Impl {
                 {"protocol_version", id.protocol_version}, {"platform", id.platform},
                 {"dump_sha256", id.dump_sha256}, {"build_id", id.build_id}, {"module_sha256", id.module_sha256},
                 {"region", room.region}, {"nat", natName(reachability.nat)}, {"host_key", hex(room.host_key)},
-                {"password", password}, {"candidates", candidatesToJson(reachability.candidates)}};
-      r.candidates = reachability.candidates;
-      offered = reachability;
+                {"password", password}, {"candidates", candidatesToJson(offered.candidates)}};
+      r.candidates = offered.candidates;
       changed = {false, running, false};  // a new room starts in the lobby
       publishing = std::make_unique<ApiCall>(context, std::move(r));
       publish_started_us = now;
@@ -285,6 +297,11 @@ struct RoomHost::Impl {
     auto answer = publishing->poll(now);
     if (!answer) return;
     publishing.reset();
+    if (answer->error && answer->offer_again && held_back.insert(answer->unseen).second) {
+      // Only these candidates are in the way: a room without them, now, is better than none.
+      publish_retry.ok();
+      return;
+    }
     std::optional<RoomError> error = std::move(answer->error);
     if (!error) {
       try {
@@ -293,7 +310,9 @@ struct RoomHost::Impl {
         published = std::exchange(old, std::nullopt);
         out.push_back(EvPublished{published->id, code});
         accepted = offered;
-        if (answer->other_family) offer_again_us = now + kOfferAgainUs;
+        if (answer->offer_again || !held_back.empty()) offerAgain(now);
+        else offers = 0;
+        held_back.clear();
         was_published = true;
         publish_retry.ok();
         setReachable(true);
@@ -394,7 +413,8 @@ struct RoomHost::Impl {
       patch_retry.ok();
       if (sent.reachability) {
         accepted = offered;
-        if (answer->other_family) offer_again_us = now + kOfferAgainUs;
+        if (answer->offer_again) offerAgain(now);
+        else offers = 0;
       }
       return;
     }
@@ -406,6 +426,14 @@ struct RoomHost::Impl {
       changed.seats |= sent.seats;
       changed.running |= sent.running;
       if (!changed.reachability) reachability = accepted;
+      return;
+    }
+    if (answer->offer_again) {
+      // Only the candidates are in the way: the rest is sent without them, now, and they later.
+      changed.seats |= sent.seats;
+      changed.running |= sent.running;
+      offerAgain(now);
+      patch_retry.ok();
       return;
     }
     // Any other refusal would only repeat. The events request notices a lost room.
@@ -466,6 +494,8 @@ void RoomHost::open(RoomDescription room, RoomSeats seats, Reachability reachabi
   i.leave();
   i.publish_retry.ok();
   i.was_published = false;
+  i.offers = 0;
+  i.held_back.clear();
   i.running = false;
   i.password = nullptr;
   if (!room.password.empty()) {
@@ -497,6 +527,7 @@ void RoomHost::setReachability(Reachability reachability) {
   if (impl_->reachability.nat == reachability.nat && impl_->reachability.candidates == reachability.candidates) return;
   impl_->reachability = std::move(reachability);
   impl_->changed.reachability = true;
+  impl_->offers = 0;
 }
 
 void RoomHost::close() {

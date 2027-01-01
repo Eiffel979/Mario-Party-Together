@@ -3,8 +3,11 @@
 
 #include <doctest/doctest.h>
 
+#include <atomic>
 #include <chrono>
+#include <functional>
 #include <map>
+#include <memory>
 #include <string>
 #include <thread>
 #include <variant>
@@ -803,6 +806,7 @@ TEST_CASE("room client: picks the address family its candidates need, and attest
       CHECK_FALSE(json::parse(sent(b, kSecond).body).contains("attest_tokens"));
     }
     SUBCASE("no answer") {
+      b.poll(kSecond);  // the 4 s start here
       b.poll(5 * kSecond);
       CHECK_FALSE(json::parse(sent(b, 5 * kSecond).body).contains("attest_tokens"));
     }
@@ -955,11 +959,352 @@ TEST_CASE("room client: goes on to the next address, then the other family, then
     now += 1;
     CHECK(until("PATCH") == four[0]);
     CHECK(http.body("PATCH")["candidates"].size() == 1);
+    // Again over IPv6 only: once more after another 15 s.
+    http.fail("PATCH");
+    CHECK(until("PATCH") == four[1]);
+    http.fail("PATCH");
+    CHECK(until("PATCH") == six[0]);
     http.answer("PATCH", 204);
     host.poll(now);
-    now += 15 * kSecond;
+    now += 15 * kSecond - 1;
     host.poll(now);
     CHECK(http.find("PATCH") == nullptr);
+    now += 1;
+    CHECK(until("PATCH") == four[0]);
+    CHECK(http.body("PATCH")["candidates"].size() == 1);
+    http.answer("PATCH", 204);
+    host.poll(now);
+    for (int i = 0; i < 2; ++i) {  // (an events request lasts 35 s)
+      now += 15 * kSecond;
+      host.poll(now);
+      CHECK(http.find("PATCH") == nullptr);
+    }
+  }
+}
+
+TEST_CASE("room host: candidates that cannot be vouched for now do not hold seats and state back") {
+  FakeHttp http;
+  const NetAddress four = ip("203.0.113.8", 443), six = ip("2001:db8::8", 443);
+  const RoomService service{&http, {true, "rooms.example", 443}, [&](const std::string&, std::uint16_t) {
+    return std::vector<NetAddress>{four, six};
+  }};
+  RoomHost host(service);
+  std::uint64_t now = kSecond;
+  // Polls until a request that starts like this is on its way; the lookup runs on its own thread.
+  const auto until = [&](const char* start) {
+    for (int i = 0; i < 2000 && http.find(start) == nullptr; ++i) {
+      host.poll(now);
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    REQUIRE(http.find(start) != nullptr);
+    return http.find(start)->request.connect_to;
+  };
+  const auto none = [&] {
+    host.poll(now);
+    return http.find("PATCH") == nullptr && http.find("POST") == nullptr;
+  };
+  host.open(description(), {4, 1, 2, 1}, {});
+  until("POST /v1/rooms");
+  http.answer("POST /v1/rooms", 201, published());
+  host.poll(now);
+  Reachability moved{NatMapping::unknown, {{CandidateKind::manual, ip("192.0.2.1", 7)}}};
+
+  // Offers the candidates and sees that nobody can vouch for them.
+  std::function<void()> offer = [&] {
+    CHECK(until("PATCH") == four);
+    http.fail("PATCH");
+    CHECK(until("PATCH") == six);
+    CHECK(http.body("PATCH").contains("candidates"));
+    http.answer("PATCH", 422, {{"error", "address_not_yours"}, {"field", "candidates"}});
+  };
+  SUBCASE("the service is only reached over the other family") {}
+  SUBCASE("attesting gets no answer") {
+    moved.candidates.push_back({CandidateKind::manual, ip("2001:db8:1::1", 7)});
+    offer = [&] {
+      CHECK(until("POST /v1/attest") == six);
+      host.poll(now);
+      now += 4 * kSecond;
+    };
+  }
+  host.setReachability(moved);
+  host.setSeats({4, 2, 2, 0});
+  host.setRunning(true);
+  offer();
+  for (const auto& e : host.poll(now)) CHECK_FALSE(std::holds_alternative<EvAddressRefused>(e));
+  const std::uint64_t refused = now;
+  until("PATCH");  // at once
+  CHECK(http.body("PATCH") == json::parse(R"({"seats":{"total":4,"humans":2,"cpus":2,"free":0},"state":"running"})"));
+  http.answer("PATCH", 204);
+  host.setSeats({4, 3, 1, 0});
+  until("PATCH");  // and what changes in the meantime too
+  CHECK_FALSE(http.body("PATCH").contains("candidates"));
+  http.answer("PATCH", 204);
+  CHECK(none());
+  now = refused + 15 * kSecond - 1;
+  CHECK(none());
+  now += 1;
+  offer();
+  CHECK(none());  // nothing else to send
+  now += 15 * kSecond;
+  host.poll(now);
+  offer();
+}
+
+TEST_CASE("room host: a candidate dropped because attesting got no answer is offered again") {
+  FakeHttp http;
+  const NetAddress four = ip("203.0.113.8", 443), six = ip("2001:db8::8", 443);
+  RoomHost host(RoomService{&http, {true, "rooms.example", 443}, [&](const std::string&, std::uint16_t) {
+    return std::vector<NetAddress>{four, six};
+  }});
+  std::uint64_t now = kSecond;
+  const auto until = [&](const char* start) {  // the lookup runs on its own thread
+    for (int i = 0; i < 2000 && http.find(start) == nullptr; ++i) {
+      host.poll(now);
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    REQUIRE(http.find(start) != nullptr);
+  };
+  host.open(description(), {4, 1, 2, 1}, {NatMapping::unknown, {{CandidateKind::server_reflexive, ip("192.0.2.1", 1)},
+                                                                {CandidateKind::server_reflexive, ip("2001:db8:1::1", 2)}}});
+  until("POST /v1/attest");
+  host.poll(now);
+  now += 4 * kSecond;  // as when the system's HTTP client is still starting
+  until("POST /v1/rooms");
+  CHECK_FALSE(http.body("POST /v1/rooms").contains("attest_tokens"));
+  http.answer("POST /v1/rooms", 201, published());
+  host.poll(now);
+  now += 15 * kSecond - 1;
+  host.poll(now);
+  CHECK(http.find("POST") == nullptr);
+  now += 1;
+  until("POST /v1/attest");
+  SUBCASE("it works the second time") {
+    http.answer("POST /v1/attest", 200, {{"attest_token", std::string(64, 'f')}, {"ttl_s", 60}});
+    until("PATCH");
+    CHECK(http.body("PATCH")["candidates"].size() == 2);
+    CHECK(http.body("PATCH")["attest_tokens"] == json::array({std::string(64, 'f')}));
+    http.answer("PATCH", 204);
+    for (int i = 0; i < 30; ++i) {
+      host.poll(now);
+      CHECK(http.find("POST") == nullptr);
+      CHECK(http.find("PATCH") == nullptr);
+      now += 10 * kSecond;
+    }
+  }
+  SUBCASE("it never works: 4 offers after 15 s each, then one every 2 minutes") {
+    for (const std::uint64_t wait : {15, 15, 15, 120, 120, 120}) {
+      http.fail("POST /v1/attest");
+      until("PATCH");
+      http.answer("PATCH", 204);
+      host.poll(now);
+      now += wait * kSecond - 1;
+      for (int i = 0; i < 20; ++i) {  // time for a lookup
+        host.poll(now);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      }
+      CHECK(http.find("POST") == nullptr);
+      now += 1;
+      until("POST /v1/attest");
+    }
+  }
+}
+
+TEST_CASE("room host: a lost room comes back without the candidates nobody can vouch for now") {
+  FakeHttp http;
+  const NetAddress four = ip("203.0.113.8", 443), six = ip("2001:db8::8", 443);
+  RoomHost host(RoomService{&http, {true, "rooms.example", 443}, [&](const std::string&, std::uint16_t) {
+    return std::vector<NetAddress>{four, six};
+  }});
+  std::uint64_t now = kSecond;
+  const auto until = [&](const char* start) {  // the lookup runs on its own thread
+    for (int i = 0; i < 2000 && http.find(start) == nullptr; ++i) {
+      host.poll(now);
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    REQUIRE(http.find(start) != nullptr);
+  };
+  host.open(description(), {4, 1, 2, 1}, {});
+  until("POST /v1/rooms");
+  http.answer("POST /v1/rooms", 201, published());
+  host.poll(now);
+  Reachability mine{NatMapping::unknown, {{CandidateKind::manual, ip("192.0.2.1", 7)}}};
+  json left = json::array();
+  bool attests = false;
+  SUBCASE("the service is only reached over the other family") {}
+  SUBCASE("attesting gets no answer") {
+    attests = true;
+    mine.candidates.push_back({CandidateKind::manual, ip("2001:db8:1::1", 7)});
+    left = json::parse(R"([{"kind":"manual","ip":"192.0.2.1","port":7}])");
+  }
+  // Offers all of it with this request and sees that nobody can vouch for it.
+  const auto offer = [&](const char* request) {
+    if (attests) {
+      until("POST /v1/attest");
+      host.poll(now);
+      now += 4 * kSecond;
+      return;
+    }
+    until(request);
+    http.fail(request);
+    until(request);
+    CHECK(http.find(request)->request.connect_to == six);
+    http.answer(request, 422, {{"error", "address_not_yours"}, {"field", "candidates"}});
+  };
+  http.answer("GET", 404, {{"error", "no_such_room"}});
+  host.setReachability(mine);
+  host.poll(now);
+  now += 5 * kSecond;
+  offer("POST /v1/rooms");
+  for (const auto& e : host.poll(now)) CHECK_FALSE(std::holds_alternative<EvPublishFailed>(e));
+  until("POST /v1/rooms");  // at once
+  CHECK(http.body("POST /v1/rooms")["candidates"] == left);
+  http.answer("POST /v1/rooms", 201, published());
+  const auto events = host.poll(now);
+  REQUIRE(events.size() == 1);
+  CHECK(std::holds_alternative<EvPublished>(events[0]));
+  now += 15 * kSecond - 1;
+  host.poll(now);
+  CHECK(http.find("PATCH") == nullptr);
+  CHECK(http.find("POST") == nullptr);
+  now += 1;
+  if (attests) {
+    until("POST /v1/attest");
+    http.answer("POST /v1/attest", 200, {{"attest_token", std::string(64, 'f')}, {"ttl_s", 60}});
+  }
+  until("PATCH");
+  CHECK(http.body("PATCH")["candidates"].size() == mine.candidates.size());
+  http.answer("PATCH", 204);
+  // Lost once more: all of them are in the first request again.
+  http.answer("GET", 404, {{"error", "no_such_room"}});
+  host.poll(now);
+  now += 5 * kSecond;
+  if (attests) {
+    until("POST /v1/attest");
+    http.answer("POST /v1/attest", 200, {{"attest_token", std::string(64, 'f')}, {"ttl_s", 60}});
+  }
+  until("POST /v1/rooms");
+  CHECK(http.body("POST /v1/rooms")["candidates"].size() == mine.candidates.size());
+}
+
+TEST_CASE("room client: an attest is given 4 s from when it was started") {
+  FakeHttp http;
+  RoomBrowser b(RoomService{&http, {true, "rooms.example", 443}, [](const std::string&, std::uint16_t) {
+    return std::vector<NetAddress>{ip("203.0.113.9", 443), ip("2001:db8::9", 443)};
+  }});
+  CandidateKind kind = CandidateKind::manual;
+  SUBCASE("a manual candidate: trying again will tell") {}
+  SUBCASE("a reflexive one is not worth waiting for") { kind = CandidateKind::server_reflexive; }
+  b.join(kRoomId, {NatMapping::unknown, {{CandidateKind::server_reflexive, ip("192.0.2.1", 1)}, {kind, ip("2001:db8:1::1", 2)}}});
+  for (int i = 0; i < 2000 && http.open.empty(); ++i) {
+    b.poll(kSecond);
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  REQUIRE(http.find("POST /v1/attest") != nullptr);
+  // That poll() came back 5 s later.
+  CHECK(b.poll(6 * kSecond).empty());
+  CHECK(b.poll(10 * kSecond - 1).empty());
+  REQUIRE(http.find("POST /v1/attest") != nullptr);
+  const auto r = b.poll(10 * kSecond);
+  CHECK(http.find("POST /v1/attest") == nullptr);
+  if (kind == CandidateKind::manual) {
+    REQUIRE(r.size() == 1);
+    CHECK(std::get<RoomError>(r[0].value).kind == RoomError::Kind::unreachable);
+    CHECK(http.open.empty());
+  } else {
+    CHECK(r.empty());
+    CHECK_FALSE(http.body("POST /v1/join").contains("attest_tokens"));
+  }
+}
+
+TEST_CASE("room host: IPv6 that swallows everything costs time, not the answer") {
+  // Two IPv6 addresses of the service that take 3 s each to fail, after a lookup of 4 s.
+  FakeHttp http;
+  const NetAddress four = ip("203.0.113.8", 443);
+  const NetAddress six[] = {ip("2001:db8::8", 443), ip("2001:db8::9", 443)};
+  const auto found = std::make_shared<std::atomic<bool>>(false);  // the lookup thread may outlive this test
+  RoomHost host(RoomService{&http, {true, "rooms.example", 443}, [=](const std::string&, std::uint16_t) {
+    for (int i = 0; i < 5000 && !*found; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    return std::vector<NetAddress>{six[0], six[1], four};
+  }});
+  std::uint64_t now = kSecond;
+  std::vector<RoomHostEvent> events;
+  const auto poll = [&] {
+    for (auto& e : host.poll(now)) events.push_back(std::move(e));
+  };
+  const auto until = [&](const char* start) {
+    for (int i = 0; i < 2000 && http.find(start) == nullptr; ++i) {
+      poll();
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    REQUIRE(http.find(start) != nullptr);
+    return http.find(start)->request.connect_to;
+  };
+  const auto wait = [&](int seconds) {  // polled all the time, as the app does
+    for (int i = 0; i < 2 * seconds; ++i) {
+      poll();
+      now += kSecond / 2;
+    }
+  };
+  const auto bothFail = [&] {
+    poll();
+    wait(4);
+    *found = true;
+    for (const NetAddress& a : six) {
+      CHECK(until("POST /v1/attest") == a);
+      wait(3);
+      REQUIRE(http.find("POST /v1/attest") != nullptr);
+      http.fail("POST /v1/attest");
+      poll();
+    }
+  };
+  const Reachability mine{NatMapping::unknown, {{CandidateKind::server_reflexive, ip("192.0.2.1", 1)},
+                                                {CandidateKind::manual, ip("2001:db8:1::1", 2)}}};
+  const json refusal = {{"error", "address_not_yours"}, {"field", "candidates"}};
+
+  SUBCASE("publishing says whose address it is not") {
+    host.open(description(), {4, 1, 2, 1}, mine);
+    bothFail();
+    CHECK(until("POST /v1/rooms") == four);
+    CHECK_FALSE(http.body("POST /v1/rooms").contains("attest_tokens"));
+    wait(9);  // the request still has its own 10 s
+    http.answer("POST /v1/rooms", 422, refusal);
+    events.clear();
+    poll();
+    REQUIRE(events.size() == 1);
+    CHECK(std::get<EvPublishFailed>(events[0]).error.kind == RoomError::Kind::address_not_yours);
+  }
+  SUBCASE("a change says so too, and the rest of it gets through") {
+    host.open(description(), {4, 1, 2, 1}, {});
+    until("POST /v1/rooms");
+    http.answer("POST /v1/rooms", 201, published());
+    poll();
+    host.setReachability(mine);
+    host.setSeats({4, 2, 2, 0});
+    bothFail();
+    CHECK(until("PATCH") == four);
+    CHECK(http.body("PATCH").contains("candidates"));
+    http.answer("PATCH", 422, refusal);
+    events.clear();
+    poll();
+    REQUIRE(events.size() == 1);
+    CHECK(std::holds_alternative<EvAddressRefused>(events[0]));
+    until("PATCH");
+    CHECK(http.body("PATCH") == json::parse(R"({"seats":{"total":4,"humans":2,"cpus":2,"free":0}})"));
+  }
+  SUBCASE("the second address answers after 3 s") {
+    *found = true;
+    host.open(description(), {4, 1, 2, 1}, mine);
+    CHECK(until("POST /v1/attest") == six[0]);
+    wait(3);
+    http.fail("POST /v1/attest");
+    poll();
+    CHECK(until("POST /v1/attest") == six[1]);
+    wait(3);
+    REQUIRE(http.find("POST /v1/attest") != nullptr);
+    http.answer("POST /v1/attest", 200, {{"attest_token", std::string(64, 'f')}, {"ttl_s", 60}});
+    poll();
+    CHECK(until("POST /v1/rooms") == four);
+    CHECK(http.body("POST /v1/rooms")["attest_tokens"] == json::array({std::string(64, 'f')}));
   }
 }
 
