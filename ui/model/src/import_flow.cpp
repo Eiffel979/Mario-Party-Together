@@ -61,7 +61,7 @@ void ImportFlow::join() {
   if (worker_.joinable()) worker_.join();
 }
 
-void ImportFlow::start(const std::filesystem::path& path, std::string expected_sha256) {
+void ImportFlow::start(const std::filesystem::path& path, std::string expected_sha256, bool from_scratch) {
   if (busy()) return;
   join();
   {
@@ -76,9 +76,9 @@ void ImportFlow::start(const std::filesystem::path& path, std::string expected_s
   rejection_.reset();
   result_.reset();
   if (run_inline_) {
-    work(path, std::move(expected_sha256));
+    work(path, std::move(expected_sha256), from_scratch);
   } else {
-    worker_ = std::thread([this, path, sha = std::move(expected_sha256)]() mutable { work(path, std::move(sha)); });
+    worker_ = std::thread([this, path, sha = std::move(expected_sha256), from_scratch]() mutable { work(path, std::move(sha), from_scratch); });
   }
 }
 
@@ -132,7 +132,7 @@ bool ImportFlow::poll() {
   return !events.empty();
 }
 
-void ImportFlow::work(std::filesystem::path path, std::string expected_sha256) {
+void ImportFlow::work(std::filesystem::path path, std::string expected_sha256, bool from_scratch) {
   const auto reject = [this](RejectKind kind, std::string message) {
     post(Finished{Rejection{kind, heading_for(kind), std::move(message)}});
   };
@@ -165,7 +165,8 @@ void ImportFlow::work(std::filesystem::path path, std::string expected_sha256) {
   std::string error;
   const ai::ProgressCallback progress = [this](const ai::BuildProgress& p) { post(Progressed{p}); };
   const std::function<bool()> cancelled = [this] { return cancel_.load(); };
-  std::optional<ai::BuildOutcome> outcome = backend_.build(report, path, progress, cancelled, error);
+  std::optional<ai::BuildOutcome> outcome = from_scratch ? backend_.rebuild(report, path, progress, cancelled, error)
+                                                          : backend_.build(report, path, progress, cancelled, error);
   if (!outcome) {
     if (cancel_) {
       reject(RejectKind::cancelled, "The build was stopped. Nothing was kept.");
@@ -227,6 +228,14 @@ std::optional<ai::BuildOutcome> AssetImportBackend::build(const ai::IdentifyRepo
   request.progress = progress;
   request.cancelled = cancelled;
   return cache.build(*recipe, request, error);
+}
+
+// P2-23: the same as build() with BuildRequest::force_rebuild set.
+std::optional<ai::BuildOutcome> AssetImportBackend::rebuild(const ai::IdentifyReport&, const std::filesystem::path&,
+                                                            const ai::ProgressCallback&, const std::function<bool()>&,
+                                                            std::string& error) {
+  error = "This version of Mario Party Together can't rebuild a game from scratch yet.";
+  return std::nullopt;
 }
 
 }  // namespace mpt::ui

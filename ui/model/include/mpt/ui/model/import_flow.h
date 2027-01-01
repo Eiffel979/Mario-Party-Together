@@ -39,6 +39,12 @@ class ImportBackend {
                                                           const asset_import::ProgressCallback& progress,
                                                           const std::function<bool()>& cancelled,
                                                           std::string& error) = 0;
+  // build(), but without the cached build of the same inputs ("rebuild from scratch", #189).
+  virtual std::optional<asset_import::BuildOutcome> rebuild(const asset_import::IdentifyReport& report,
+                                                            const std::filesystem::path& path,
+                                                            const asset_import::ProgressCallback& progress,
+                                                            const std::function<bool()>& cancelled,
+                                                            std::string& error) = 0;
   // Called on the main thread right after the flow sets its cancel flag, so a backend
   // that blocks can wake up and check it. BuildCache polls the flag, so the default
   // does nothing.
@@ -98,8 +104,8 @@ class ImportFlow {
   ImportFlow& operator=(const ImportFlow&) = delete;
 
   // Starts on `path`. With `expected_sha256` (re-checking a library entry), a different
-  // dump is rejected as `changed`. Ignored while busy().
-  void start(const std::filesystem::path& path, std::string expected_sha256 = {});
+  // dump is rejected as `changed`. `from_scratch`: ImportBackend::rebuild(). Ignored while busy().
+  void start(const std::filesystem::path& path, std::string expected_sha256 = {}, bool from_scratch = false);
   // Asks the build to stop. Identification of a large file finishes first.
   void cancel();
   // Applies the worker's events. True if anything changed.
@@ -131,7 +137,7 @@ class ImportFlow {
   };
   using Event = std::variant<Identified, Progressed, Finished>;
 
-  void work(std::filesystem::path path, std::string expected_sha256);
+  void work(std::filesystem::path path, std::string expected_sha256, bool from_scratch);
   void post(Event event);
   void join();
 
@@ -163,6 +169,11 @@ class AssetImportBackend final : public ImportBackend {
                                                   const std::filesystem::path& path,
                                                   const asset_import::ProgressCallback& progress,
                                                   const std::function<bool()>& cancelled, std::string& error) override;
+  // Not connected yet: fails, and says so, until asset-import can refuse it safely (P2-23).
+  std::optional<asset_import::BuildOutcome> rebuild(const asset_import::IdentifyReport& report,
+                                                    const std::filesystem::path& path,
+                                                    const asset_import::ProgressCallback& progress,
+                                                    const std::function<bool()>& cancelled, std::string& error) override;
 
  private:
   std::filesystem::path known_dumps_;

@@ -64,6 +64,13 @@ class FakeBackend final : public ImportBackend {
     return outcome;
   }
 
+  std::optional<ai::BuildOutcome> rebuild(const ai::IdentifyReport& r, const fs::path& path, const ai::ProgressCallback& progress,
+                                          const std::function<bool()>& cancelled, std::string& error) override {
+    ++rebuilds;
+    return build(r, path, progress, cancelled, error);
+  }
+  int rebuilds = 0;
+
   // Blocks until a wait_for_cancel build is running inside build().
   void wait_until_started() {
     std::unique_lock lock(mutex_);
@@ -225,3 +232,17 @@ TEST_CASE("a dump whose path is not valid Unicode is refused before asset-import
   CHECK(backend.builds == 0);
 }
 #endif
+
+TEST_CASE("from scratch asks for a rebuild, and only then") {
+  FakeBackend backend;
+  backend.report = matched();
+  backend.build_dir = fake_build_dir();
+  ImportFlow flow(backend, /*run_inline=*/true);
+  flow.start("a.iso");
+  flow.poll();
+  CHECK(backend.rebuilds == 0);
+  flow.start("a.iso", kSha, /*from_scratch=*/true);
+  flow.poll();
+  CHECK(backend.rebuilds == 1);
+  CHECK(flow.state() == ImportFlow::State::done);
+}
