@@ -211,6 +211,7 @@ class OnlineLauncher final : public mpt::shell::IOverlay {
         auto parts = parts_of(other);
         if (s.scenario == "fail") {
           if (result_->booted || result_->error.empty()) return s.fail("it booted");
+          if (result_->given_up) return s.fail("a failed boot counts as given up");
           mpt::shell::OnlineGame::abandon(*parts, now);
           step_ = 20;
           return;

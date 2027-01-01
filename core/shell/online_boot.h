@@ -96,7 +96,8 @@ OnlineBootRun run_online_boot(const TitleRegistry& registry, const SessionConfig
 enum class BootAnswer : std::uint8_t {
   left,         // the application is closing or the room broke: left (a host closed it)
   room_closed,  // the room had ended during the boot
-  over,         // that attempt is over; if the lobby has a pendingStart(), boot again for it
+  over,         // that attempt is over; if the lobby has a pendingStart(), boot again for it. But if the
+                // result says given_up, the player wants no game: end that newer attempt instead
   given_up,     // the player gave this start up: the attempt is cancelled, everyone stays in the room
   failed,       // the boot failed: the attempt is cancelled, this PC stays in the room
   booted,       // the others know. A host can have sent Go: look at started() now

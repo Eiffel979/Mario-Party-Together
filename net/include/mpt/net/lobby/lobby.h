@@ -303,8 +303,8 @@ class PeerLobby {
   // This PC's game is booted for attempt `id`: sends Ready. False if that attempt is over, its
   // media is not here yet, or it was answered already.
   bool booted(StartId id);
-  // It did not boot, or its player gave the start up: sends StartFailed. The host cancels the attempt, and this peer stays in the
-  // room, not ready. False as for booted().
+  // It did not boot, or its player gave the start up: sends StartFailed. The host cancels the attempt,
+  // and this peer stays in the room, not ready. False as for booted().
   bool bootFailed(StartId id);
   void leave();
 
