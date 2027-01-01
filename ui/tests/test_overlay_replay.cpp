@@ -35,6 +35,7 @@
 #include "overlay.h"
 #include "shell/fake_title.h"
 #include "support/fake_party_script.h"
+#include "temp_root.h"
 #include "ui_host.h"
 
 using namespace mpt;
@@ -160,7 +161,7 @@ struct Harness {
   std::size_t bright_pixels = 0;  // from the last draw() with read-back
 
   explicit Harness(SdlVideo& v) : video(v) {
-    user_dir = std::filesystem::temp_directory_path() / "mpt_ui_overlay_tests";
+    user_dir = mpt::ui::test::temp_root() / "mpt_ui_overlay_tests";
     std::filesystem::remove_all(user_dir);
     UiHost host;
     host.commands = &shell;

@@ -17,6 +17,7 @@
 #include "mpt/ui/model/ruleset_store.h"
 #include "net_words.h"
 #include "ruleset_fixture.h"
+#include "temp_root.h"
 
 using namespace mpt;
 using namespace mpt::ui;
@@ -129,7 +130,7 @@ TEST_CASE("online settings: kept as they are, and a damaged file gives the defau
 // On a made-up title, because no real one applies rulesets yet.
 TEST_CASE("online pages: a ruleset edited under the same id reaches the room, once") {
   namespace fs = std::filesystem;
-  const fs::path base = fs::temp_directory_path() / "mpt_ui_online_pages_tests";
+  const fs::path base = mpt::ui::test::temp_root() / "mpt_ui_online_pages_tests";
   fs::remove_all(base);
   fs::create_directories(base / "rulesets");
   {

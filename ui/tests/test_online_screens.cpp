@@ -29,6 +29,7 @@
 #include "net_words.h"
 #include "online_room_check.h"
 #include "overlay.h"
+#include "temp_root.h"
 #include "ui_host.h"
 
 using namespace mpt;
@@ -111,7 +112,7 @@ struct App {
   Backend backend;
   FakeOnlineRoom room;
   shell::SessionStatus session;
-  fs::path user_dir = fs::temp_directory_path() / "mpt_ui_online_screens_tests";
+  fs::path user_dir = mpt::ui::test::temp_root() / "mpt_ui_online_screens_tests";
   std::unique_ptr<shell::IOverlay> overlay;
   std::uint64_t tick = 0;
   bool encryption = true;

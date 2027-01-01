@@ -8,6 +8,7 @@
 #include <mutex>
 
 #include "mpt/ui/model/import_flow.h"
+#include "temp_root.h"
 
 using namespace mpt;
 using namespace mpt::ui;
@@ -89,7 +90,7 @@ class FakeBackend final : public ImportBackend {
 };
 
 fs::path fake_build_dir() {
-  const fs::path dir = fs::temp_directory_path() / "mpt_ui_model_tests" / "build";
+  const fs::path dir = mpt::ui::test::temp_root() / "mpt_ui_model_tests" / "build";
   fs::create_directories(dir);
   std::ofstream(dir / "manifest.json") << "{}";
   return dir;
