@@ -1,5 +1,6 @@
 #include "mpt/asset_import/sources.h"
 
+#include <algorithm>
 #include <fstream>
 #include <sstream>
 
@@ -43,13 +44,16 @@ std::string_view to_string(SourceOrigin origin) {
   return "unknown";
 }
 
-ProcessResult SourceResolver::git(const fs::path& cwd, std::vector<std::string> args) {
+ProcessResult SourceResolver::git(const fs::path& cwd, std::vector<std::string> args,
+                                  std::map<std::string, std::string> env) {
   ProcessRequest request;
   request.argv.push_back("git");
   for (std::string& arg : args) request.argv.push_back(std::move(arg));
   request.cwd = cwd;
   // Never wait on a credential prompt: the pins are public repositories.
-  request.env = {{"GIT_TERMINAL_PROMPT", "0"}, {"GCM_INTERACTIVE", "never"}};
+  env["GIT_TERMINAL_PROMPT"] = "0";
+  env["GCM_INTERACTIVE"] = "never";
+  request.env = std::move(env);
   return runner_.run(request);
 }
 
@@ -181,8 +185,7 @@ bool SourceResolver::check_checkout(const SourcePin& pin, const fs::path& dir, s
 }
 
 std::optional<ResolvedSource> SourceResolver::fetch(const SourcePin& pin, std::string& error) {
-  const fs::path parent = cache_dir_ / pin.name;
-  const fs::path target = parent / pin.commit;
+  const fs::path target = cache_dir_ / pin.name / pin.commit;
   std::error_code ec;
   ResolvedSource out{pin.name, target, SourceOrigin::fetched, true, pin.commit, pin.commit};
 
@@ -191,17 +194,57 @@ std::optional<ResolvedSource> SourceResolver::fetch(const SourcePin& pin, std::s
     if (check_checkout(pin, target, ignored)) return out;
   }
   // Anything else under the target is a leftover from an interrupted fetch.
-  fs::remove_all(target, ec);
+  if (!download(pin, target, error)) return std::nullopt;
+  return out;
+}
+
+bool SourceResolver::refresh(const SourceLock& lock, std::string_view name, std::string& error) {
+  const SourcePin* pin = lock.find(name);
+  if (!pin) {
+    error = "The lock has no source named '" + std::string(name) + "'.";
+    return false;
+  }
+  const fs::path target = cache_dir_ / pin->name / pin->commit;
+  return is_unmodified(*pin, target) || download(*pin, target, error);
+}
+
+bool SourceResolver::is_unmodified(const SourcePin& pin, const fs::path& dir) {
+  std::string ignored;
+  if (!check_checkout(pin, dir, ignored)) return false;
+  // Git does not look below a submodule's path. We never fetch submodules in place, so anything there
+  // is foreign.
+  for (const SubmodulePin& sub : pin.submodules) {
+    std::error_code ec;
+    const fs::path path = dir / fs::path(sub.path);
+    if (fs::exists(path, ec) && !fs::is_empty(path, ec)) return false;
+  }
+  // A new index has no time stamps in it, so git must read every file instead of trusting that one
+  // with its old size and time is unchanged. (Our own tree hash would not do here: a checkout may have
+  // converted line endings, and Windows has no executable bits.)
+  const std::map<std::string, std::string> index = {{"GIT_INDEX_FILE", ".git/mpt-verify-index"}};
+  std::error_code ec;
+  fs::remove(dir / ".git" / "mpt-verify-index", ec);
+  const bool ready = git(dir, {"read-tree", "HEAD"}, index).ok();
+  const ProcessResult status =
+      ready ? git(dir, {"status", "--porcelain", "--untracked-files=all", "--ignored"}, index) : ProcessResult{};
+  fs::remove(dir / ".git" / "mpt-verify-index", ec);
+  return status.ok() && trim(status.output).empty();
+}
+
+bool SourceResolver::download(const SourcePin& pin, const fs::path& target, std::string& error) {
+  const fs::path parent = target.parent_path();
   const fs::path tmp = parent / (".tmp-" + pin.commit);
-  fs::remove_all(tmp, ec);
+  const fs::path old = parent / (".old-" + pin.commit);
+  std::error_code ec;
+  remove_all_long_paths(tmp, ec);
   fs::create_directories(parent, ec);
   if (ec) {
     error = "Could not create " + path_for_message(parent) + ": " + ec.message();
-    return std::nullopt;
+    return false;
   }
   auto cleanup = [&tmp] {
     std::error_code ignored;
-    fs::remove_all(tmp, ignored);
+    remove_all_long_paths(tmp, ignored);
   };
 
   const std::u8string tmp_utf8 = tmp.u8string();
@@ -213,26 +256,38 @@ std::optional<ResolvedSource> SourceResolver::fetch(const SourcePin& pin, std::s
   if (!clone.ok()) {
     cleanup();
     error = git_failure(clone, "Downloading " + pin.name + " from " + pin.repo);
-    return std::nullopt;
+    return false;
   }
   const ProcessResult checkout = git(tmp, {"-c", "advice.detachedHead=false", "checkout", "--detach", pin.commit});
   if (!checkout.ok()) {
     cleanup();
     error = git_failure(checkout, "Checking out the locked commit " + pin.commit + " of " + pin.name);
-    return std::nullopt;
+    return false;
   }
   if (!check_checkout(pin, tmp, error)) {
     cleanup();
-    return std::nullopt;
+    return false;
+  }
+  const bool replacing = fs::exists(target, ec);
+  if (replacing) {
+    remove_all_long_paths(old, ec);
+    rename_with_retry(target, old, ec);
+    if (ec) {
+      cleanup();
+      error = "Could not replace the checkout of " + pin.name + ": " + ec.message();
+      return false;
+    }
   }
   // A scanner may still hold a file git just wrote; the retry keeps this a single atomic rename.
   rename_with_retry(tmp, target, ec);
   if (ec) {
-    cleanup();
     error = "Could not move the checkout of " + pin.name + " into place: " + ec.message();
-    return std::nullopt;
+    if (replacing) rename_with_retry(old, target, ec);
+    cleanup();
+    return false;
   }
-  return out;
+  if (replacing) remove_all_long_paths(old, ec);
+  return true;
 }
 
 std::optional<ResolvedSource> SourceResolver::from_archive(const SourcePin& pin, const fs::path& dir,

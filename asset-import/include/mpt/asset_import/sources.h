@@ -55,6 +55,13 @@ class SourceResolver {
   std::optional<ResolvedSource> resolve(const SourceLock& lock, std::string_view name, const SourceInput& input,
                                         std::string& error);
 
+  // For a rebuild from scratch. resolve() trusts a cached checkout that is at the locked commit; git
+  // does not say there whether its files were edited or damaged since. This has git compare the content
+  // of every file of the fetched checkout of `name` with that commit, and fetches the source again if a
+  // file differs, is missing or is extra (ignored ones too). Line endings do not count as a difference:
+  // git may convert them on checkout. The cached checkout is replaced only once the new one is complete.
+  bool refresh(const SourceLock& lock, std::string_view name, std::string& error);
+
   // Resolves every entry of a lock, for example a host dependency's lock such as
   // runtimes/gc_wii/gx/dawn.lock, which is not part of any title's build. Entries
   // without an input are fetched.
@@ -64,11 +71,14 @@ class SourceResolver {
  private:
   bool check_deps(const SourceLock& lock, const SourcePin& pin, const std::filesystem::path& dir, std::string& error);
   std::optional<ResolvedSource> fetch(const SourcePin& pin, std::string& error);
+  bool download(const SourcePin& pin, const std::filesystem::path& target, std::string& error);
   std::optional<ResolvedSource> from_archive(const SourcePin& pin, const std::filesystem::path& dir,
                                              std::string& error);
   std::optional<ResolvedSource> from_override(const SourcePin& pin, const std::filesystem::path& dir,
                                               std::string& error);
-  ProcessResult git(const std::filesystem::path& cwd, std::vector<std::string> args);
+  ProcessResult git(const std::filesystem::path& cwd, std::vector<std::string> args,
+                    std::map<std::string, std::string> env = {});
+  bool is_unmodified(const SourcePin& pin, const std::filesystem::path& dir);
   bool check_checkout(const SourcePin& pin, const std::filesystem::path& dir, std::string& error);
 
   std::filesystem::path cache_dir_;
