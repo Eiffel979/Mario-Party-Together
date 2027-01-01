@@ -33,7 +33,7 @@ std::string trimmed(std::string_view text);
 class TextEntry {
  public:
   struct Key {
-    enum class Kind { character, shift, space, erase };
+    enum class Kind { character, shift, symbols, space, erase };
     Kind kind = Kind::character;
     std::string label{};
   };
@@ -48,7 +48,7 @@ class TextEntry {
   void insert(std::string_view typed);
   void erase();  // the last character
 
-  // The on-screen keyboard: rows of ten keys, then shift, space and delete.
+  // The on-screen keyboard: rows of ten keys, then shift, signs, space and delete.
   static constexpr std::size_t kKeysPerRow = 10;
   std::vector<Key> keys() const;
   bool shifted() const { return shift_; }
@@ -58,6 +58,7 @@ class TextEntry {
   std::string text_;
   std::size_t max_ = 0;
   bool shift_ = false;
+  bool symbols_ = false;
 };
 
 }  // namespace mpt::ui

@@ -7,6 +7,9 @@ bool starts_character(char c) { return (static_cast<unsigned char>(c) & 0xC0) !=
 
 constexpr std::string_view kLower = "1234567890qwertyuiopasdfghjkl'zxcvbnm-.!";
 constexpr std::string_view kUpper = "1234567890QWERTYUIOPASDFGHJKL\"ZXCVBNM&,?";
+// With the other two: every printable ASCII character, for passwords.
+constexpr std::string_view kSymbols = "1234567890#$%()*+/:;<=>@[\\]^_`{|}~'\"-.,!";
+static_assert(kSymbols.size() == kLower.size());
 static_assert(kLower.size() == kUpper.size() && kLower.size() % TextEntry::kKeysPerRow == 0);
 
 enum class Look {
@@ -95,6 +98,7 @@ std::string trimmed(std::string_view text) {
 void TextEntry::open(std::string_view text, std::size_t max_chars) {
   max_ = max_chars;
   shift_ = false;
+  symbols_ = false;
   text_.clear();
   insert(text);
 }
@@ -120,8 +124,9 @@ void TextEntry::erase() {
 
 std::vector<TextEntry::Key> TextEntry::keys() const {
   std::vector<Key> out;
-  for (char c : shift_ ? kUpper : kLower) out.push_back({Key::Kind::character, std::string(1, c)});
-  out.push_back({Key::Kind::shift, shift_ ? "abc" : "ABC"});
+  for (char c : symbols_ ? kSymbols : shift_ ? kUpper : kLower) out.push_back({Key::Kind::character, std::string(1, c)});
+  out.push_back({Key::Kind::shift, shift_ && !symbols_ ? "abc" : "ABC"});
+  out.push_back({Key::Kind::symbols, symbols_ ? "a-z" : "#+="});
   out.push_back({Key::Kind::space, "Space"});
   out.push_back({Key::Kind::erase, "Delete"});
   return out;
@@ -132,7 +137,11 @@ void TextEntry::press(std::size_t key) {
   if (key >= all.size()) return;
   switch (all[key].kind) {
     case Key::Kind::character: insert(all[key].label); break;
-    case Key::Kind::shift: shift_ = !shift_; break;
+    case Key::Kind::shift:
+      shift_ = symbols_ || !shift_;
+      symbols_ = false;
+      break;
+    case Key::Kind::symbols: symbols_ = !symbols_; break;
     case Key::Kind::space: insert(" "); break;
     case Key::Kind::erase: erase(); break;
   }
