@@ -1,0 +1,39 @@
+<rml>
+<head>
+  <title>Online page</title>
+  <link type="text/rcss" href="../assets/theme.rcss"/>
+</head>
+<body class="dense" data-model="ui">
+  <h1>{{op_title}}</h1>
+  <p class="toned" data-for="l : op_lines" data-attr-tone="l.tone">{{l.text}}</p>
+
+  <div class="seats online" data-if="op_seated">
+    <div class="seat" data-for="s : op_seats" data-class-seated="s.taken">
+      <p class="label">{{s.label}}</p>
+      <p>{{s.who}}</p>
+      <p class="muted small">{{s.note}}</p>
+    </div>
+  </div>
+
+  <div class="columns online" data-class-seated="op_seated">
+    <div class="menu list snap">
+      <div class="btn" data-for="it, i : op_items" data-event-click="op_press(i)" data-attr-item="i" autofocus="">
+        <p class="name">{{it.label}}</p>
+        <p class="detail small" data-if="it.detail != ''">{{it.detail}}</p>
+      </div>
+      <div class="tail"></div>
+    </div>
+    <div class="side" id="read">
+      <div class="panel" data-if="op_has_side">
+        <p class="toned" data-for="l : op_side" data-attr-tone="l.tone">{{l.text}}</p>
+      </div>
+      <div class="tail"></div>
+    </div>
+  </div>
+
+  <div class="hints">
+    <span class="hint"><span class="glyph south"><span class="d n"></span><span class="d w"></span><span class="d e"></span><span class="d s"></span></span>Select</span>
+    <span class="hint"><span class="glyph east"><span class="d n"></span><span class="d w"></span><span class="d e"></span><span class="d s"></span></span>Back</span>
+  </div>
+</body>
+</rml>

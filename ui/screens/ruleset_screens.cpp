@@ -164,15 +164,24 @@ void RulesetScreens::save_new() {
 
 void RulesetScreens::ask_text(std::string title, std::string_view text, std::size_t max_chars,
                               std::function<std::string(const std::string&)> done) {
-  text_title_ = std::move(title);
+  TextPrompt p;
+  p.title = std::move(title);
+  p.text = text;
+  p.max_chars = max_chars;
+  p.done = std::move(done);
+  prompt(std::move(p));
+}
+
+void RulesetScreens::prompt(TextPrompt prompt) {
+  ++questions_;
   text_error_.clear();
-  text_done_ = std::move(done);
-  entry_.open(text, max_chars);
+  entry_.open(prompt.text, prompt.max_chars);
+  text_ = std::move(prompt);
   flow_.go(Screen::text_entry);
 }
 
 void RulesetScreens::submit_text() {
-  const auto done = text_done_;  // it may ask for another text
+  const auto done = text_.done;  // it may ask for another text
   if (done) text_error_ = done(entry_.text());
 }
 
@@ -285,8 +294,10 @@ void RulesetScreens::on_back() {
       break;
     default: break;
   }
+  const std::function<void()> cancelled = flow_.screen() == Screen::text_entry ? text_.cancelled : std::function<void()>();
   clear_messages();
   flow_.back();
+  if (cancelled) cancelled();
 }
 
 void RulesetScreens::on_finish() {
@@ -310,8 +321,23 @@ bool RulesetScreens::adjust(Rml::Element* focus, std::int64_t steps) {
 
 void RulesetScreens::on_text(std::string_view typed) {
   if (flow_.screen() != Screen::text_entry) return;
-  text_error_.clear();
-  entry_.insert(typed);
+  text_error_ = text_.refuse ? text_.refuse(typed) : std::string();
+  if (text_error_.empty()) entry_.insert(typed);
+}
+
+// All of it or nothing: half an invite or password is of no use.
+void RulesetScreens::on_paste(std::string_view pasted) {
+  if (flow_.screen() != Screen::text_entry) return;
+  TextEntry clean;  // without line ends and other characters that the field can't hold
+  clean.open(pasted, pasted.size());
+  const std::string text = trimmed(clean.text());
+  if (text.empty()) {
+    text_error_ = "There is no text to paste. Copy it first.";
+  } else if (utf8_length(text) + entry_.length() > entry_.max_chars()) {
+    text_error_ = "The copied text is too long.";
+  } else {
+    on_text(text);
+  }
 }
 
 void RulesetScreens::on_erase() {
@@ -407,6 +433,10 @@ void RulesetScreens::bind(Rml::DataModelConstructor& c) {
   c.Bind("pool_error", &view_.pool_error);
   c.Bind("pool_note", &view_.pool_note);
   c.Bind("text_title", &view_.text_title);
+  c.Bind("text_hint", &view_.text_hint);
+  c.Bind("text_paste", &view_.text_paste);
+  c.Bind("rs_use_label", &view_.use_label);
+  c.Bind("rs_chosen_label", &view_.chosen_label);
   c.Bind("text_value", &view_.text_value);
   c.Bind("text_count", &view_.text_count);
   c.Bind("text_error", &view_.text_error);
@@ -443,6 +473,10 @@ void RulesetScreens::bind(Rml::DataModelConstructor& c) {
     if (Result chosen = store_.choose(shown_id_); !chosen) {
       error_ = chosen.error();
     } else {
+      if (flow_.has(Screen::online_lobby)) {
+        message_ = "This ruleset will be used once you are back in the room.";
+        return;
+      }
       message_ = store_.choice_kept() ? "This ruleset will be used for your next room."
                                       : "This ruleset will be used for your next room, until you close the launcher: the choice "
                                         "could not be saved.";
@@ -477,8 +511,16 @@ void RulesetScreens::bind(Rml::DataModelConstructor& c) {
   on("ed_save", [this] { save(); });
   on_index("pool_activate", [this](std::size_t i) { editor_.activate_pool(i); });
   on_index("text_key", [this](std::size_t i) {
+    const std::vector<TextEntry::Key> keys = entry_.keys();
+    if (i >= keys.size()) return;
     text_error_.clear();
-    entry_.press(i);
+    if (keys[i].kind == TextEntry::Key::Kind::character) {
+      on_text(keys[i].label);
+    } else if (keys[i].kind == TextEntry::Key::Kind::space) {
+      on_text(" ");
+    } else {
+      entry_.press(i);
+    }
   });
   on("text_done", [this] { submit_text(); });
   on_index("ask_answer", [this](std::size_t i) { answer(i); });
@@ -503,7 +545,15 @@ void RulesetScreens::refresh(Rml::DataModelHandle model, const std::vector<Title
   model_ = model;
   store_.set_installed(installed);
   const Screen screen = flow_.screen();
+  if (screen != Screen::text_entry && text_.secret) {  // a password stays no longer than its screen
+    entry_.open({}, 0);
+    text_ = {};
+    set("text_value", view_.text_value, Rml::String());
+  }
   if (!owns(screen)) return;
+  const bool in_room = flow_.has(Screen::online_lobby);
+  set("rs_use_label", view_.use_label, Rml::String(in_room ? "Use for this room" : "Use for my next room"));
+  set("rs_chosen_label", view_.chosen_label, Rml::String(in_room ? ". Chosen for this room" : ". Chosen for your next room"));
   const auto plain_list = [](const std::vector<std::string>& lines) {
     std::vector<Rml::String> out;
     for (const std::string& line : lines) out.push_back(plain_text(line));
@@ -604,8 +654,10 @@ void RulesetScreens::refresh(Rml::DataModelHandle model, const std::vector<Title
     std::vector<Rml::String> keys;
     for (const TextEntry::Key& k : entry_.keys()) keys.push_back(plain_text(k.label));
     set("text_keys", view_.text_keys, std::move(keys));
-    set("text_title", view_.text_title, plain_text(text_title_));
-    set("text_value", view_.text_value, plain_text(entry_.text()));
+    set("text_title", view_.text_title, plain_text(text_.title));
+    set("text_hint", view_.text_hint, plain_text(text_.hint));
+    set("text_paste", view_.text_paste, text_.paste);
+    set("text_value", view_.text_value, text_.secret ? Rml::String(entry_.length(), '*') : plain_text(entry_.text()));
     set("text_count", view_.text_count,
         Rml::String(std::to_string(entry_.length()) + " of " + std::to_string(entry_.max_chars()) + " characters"));
     set("text_error", view_.text_error, plain_text(text_error_));

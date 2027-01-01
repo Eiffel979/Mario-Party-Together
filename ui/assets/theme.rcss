@@ -232,6 +232,7 @@ body.dense h1, .side p, .card p, .row p, .row .value, .panel p, .error, .notice 
 .row.section .label { color: #ffb86b; }
 
 .field {
+  word-break: break-word;
   min-height: 34dp;
   padding: 12dp 18dp;
   margin: 12dp 0 4dp 0;
@@ -264,3 +265,19 @@ body.strip { background-color: transparent; padding: 12dp 16dp; text-align: righ
 .strip div { display: inline-block; padding: 4dp 12dp; border-radius: 8dp; background-color: rgba(10, 12, 20, 170); }
 .strip .line { font-size: 16dp; }
 .strip .note { position: absolute; top: 48dp; right: 16dp; font-size: 20dp; color: #ffd479; background-color: rgba(10, 12, 20, 210); }
+
+/* Online rooms (P2-60). */
+.toned[tone=muted]   { color: #a9b0bf; }
+.toned[tone=heading] { color: #ffb86b; margin-top: 10dp; }
+.toned[tone=good]    { color: #5ee0b5; }
+.toned[tone=notice]  { color: #ffd479; }
+.toned[tone=error]   { color: #ff9a8a; }
+.toned, .seat p, .btn p { word-break: break-word; }
+.seats.online { margin: 6dp 0; }
+.seats.online .seat { flex: 1; height: 88dp; padding: 6dp 14dp; overflow: hidden; }
+.columns.online .menu { width: 440dp; max-height: 430dp; }
+.columns.online .menu .btn { margin-right: 10dp; }
+.columns.online .menu .detail { color: #a9b0bf; }
+.columns.online .side { max-height: 430dp; }
+.columns.online.seated .menu, .columns.online.seated .side { max-height: 330dp; }
+body.dense .panel.center { width: 700dp; margin: 70dp auto 0 auto; padding: 20dp 26dp; }
