@@ -15,6 +15,8 @@
 //       ...                                   whatever the steps produce
 //     builds/<recipe id>/.tmp-<key>/          a build in progress (renamed into place
 //                                             when complete, removed if interrupted)
+//     builds/<recipe id>/.old-<key>/          the previous build while a new one replaces it
+//                                             (put back if that fails or is interrupted)
 //     builds/<recipe id>/.lock                held while a build of that recipe runs
 //
 // <key> is the first 32 hex characters (to keep paths short) of a SHA-256 over the
@@ -156,7 +158,24 @@ struct BuildRequest {
   std::map<std::string, SourceInput> source_inputs;
   ProgressCallback progress;
   std::function<bool()> cancelled;
+  // Rebuild from scratch (P2-23): build even if the cache has this build, into an empty folder from a
+  // newly extracted disc. Every fetched source checkout is compared with the lock file by file, and
+  // downloaded again if anything in it differs. The cached build stays in place, complete and usable,
+  // until the new one has succeeded. Run it in a process that has not loaded the build's module.
   bool force_rebuild = false;
+};
+
+enum class BuildErrorCode {
+  failed,           // anything else; the message says what
+  cancelled,        // BuildRequest::cancelled returned true
+  in_use,           // a running program, usually another Mario Party Together, has the build open that
+                    // this one would replace: close it and try again
+  already_running,  // another build of the same recipe is running
+};
+
+struct BuildError {
+  BuildErrorCode code = BuildErrorCode::failed;
+  std::string message;  // for the user, never empty after a failed build
 };
 
 struct ManifestSource {
@@ -208,8 +227,15 @@ class BuildCache {
   BuildCache(std::filesystem::path cache_root, ProcessRunner& runner)
       : root_(std::move(cache_root)), runner_(runner) {}
 
-  // Returns the cached build for these inputs, or builds it. On failure `error`
-  // says what went wrong and nothing is left in the build folder.
+  // Returns the cached build for these inputs, or builds it. On failure `error` says what went wrong,
+  // no unfinished build is left behind, and a build that was there before is still there.
+  //
+  // A build that would replace an existing one is refused with `in_use` before anything is downloaded
+  // again, extracted or compiled, if a program has a file of the existing one open (Windows; in_use.h).
+  // A program that opens one later makes the last step fail, after about 4 s of retries, also with
+  // `in_use` and with the existing build unchanged.
+  std::optional<BuildOutcome> build(const BuildRecipe& recipe, const BuildRequest& request, BuildError& error);
+  // The same, with the message only.
   std::optional<BuildOutcome> build(const BuildRecipe& recipe, const BuildRequest& request, std::string& error);
 
   const std::filesystem::path& root() const { return root_; }
