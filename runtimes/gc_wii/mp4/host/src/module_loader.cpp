@@ -4,6 +4,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <utility>
+#include <vector>
 
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
@@ -11,11 +13,42 @@
 #include <windows.h>
 #else
 #include <dlfcn.h>
+#include <fstream>
 #include <link.h>
 #endif
 
 namespace mpt::mp4 {
 namespace {
+
+// The module's file, open for reading while the module is loaded. On Windows the handle shares reads
+// only, so the file cannot be written, replaced, renamed or deleted, and no folder above it can be
+// renamed (the loader's own open for reading and execution is a read). Linux keeps nothing open.
+class ModuleFile {
+ public:
+  ModuleFile() = default;
+  ModuleFile(ModuleFile&& o) noexcept { *this = std::move(o); }
+  ModuleFile& operator=([[maybe_unused]] ModuleFile&& o) noexcept {
+#if defined(_WIN32)
+    std::swap(handle_, o.handle_);
+#endif
+    return *this;
+  }
+  ~ModuleFile() { close(); }
+
+  // Opens `path` and hashes the whole file through the handle it keeps. False with `error` set.
+  bool open(const std::filesystem::path& path, Sha256Digest& digest, std::string& error);
+  void close() {
+#if defined(_WIN32)
+    if (handle_ != INVALID_HANDLE_VALUE) CloseHandle(handle_);
+    handle_ = INVALID_HANDLE_VALUE;
+#endif
+  }
+
+ private:
+#if defined(_WIN32)
+  HANDLE handle_ = INVALID_HANDLE_VALUE;
+#endif
+};
 
 struct Loaded {
   std::filesystem::path path;
@@ -23,9 +56,11 @@ struct Loaded {
   const MptMp4Api* api = nullptr;
   int holds = 0;
   // The file as it was loaded: a rebuild that replaced it (possible on Linux; Windows locks the file)
-  // is refused, since this process keeps running the old image.
+  // is refused, since this process keeps running the old image. Its time stamp can still change.
   std::uintmax_t file_size = 0;
   std::filesystem::file_time_type file_time{};
+  ModuleFile file;  // held until after the unload (shutdown_module)
+  Sha256Digest sha256{};
 };
 
 Loaded g_loaded;  // one module per process, kept loaded until shutdown_module
@@ -36,6 +71,44 @@ constexpr const char* kRestart = "restart Mario Party Together to use the new bu
 std::string utf8(const std::filesystem::path& p) {
   const std::u8string s = p.u8string();
   return std::string(s.begin(), s.end());
+}
+
+bool ModuleFile::open(const std::filesystem::path& path, Sha256Digest& digest, std::string& error) {
+  Sha256 hasher;
+  std::vector<std::byte> chunk(std::size_t{1} << 20);
+#if defined(_WIN32)
+  close();
+  handle_ = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+  if (handle_ == INVALID_HANDLE_VALUE) {
+    const DWORD code = GetLastError();
+    error = "cannot open the game module " + utf8(path) + " (error " + std::to_string(code) + ")";
+    if (code == ERROR_SHARING_VIOLATION) error += ": another program is changing it; try again when it is done";
+    return false;
+  }
+  for (;;) {
+    DWORD got = 0;
+    if (ReadFile(handle_, chunk.data(), static_cast<DWORD>(chunk.size()), &got, nullptr) == 0) {
+      error = "cannot read the game module " + utf8(path) + " (error " + std::to_string(GetLastError()) + ")";
+      close();
+      return false;
+    }
+    if (got == 0) break;
+    hasher.update(std::span<const std::byte>(chunk.data(), got));
+  }
+#else
+  std::ifstream in(path, std::ios::binary);
+  while (in) {
+    in.read(reinterpret_cast<char*>(chunk.data()), static_cast<std::streamsize>(chunk.size()));
+    hasher.update(std::span<const std::byte>(chunk.data(), static_cast<std::size_t>(in.gcount())));
+  }
+  if (!in.eof()) {
+    error = "cannot read the game module " + utf8(path);
+    return false;
+  }
+#endif
+  digest = hasher.finish();
+  return true;
 }
 
 // Unloads a module that failed the checks below, so a failed boot leaves nothing mapped.
@@ -117,6 +190,10 @@ const MptMp4Api* load_module(const std::filesystem::path& path, std::uintptr_t e
     error = "no game module at " + utf8(path) + "; build the title first";
     return nullptr;
   }
+  // Held from here on: every return below unloads the image first and closes the file last.
+  ModuleFile file;
+  Sha256Digest digest{};
+  if (!file.open(canonical, digest, error)) return nullptr;
   void* handle = nullptr;
   void* get_api = nullptr;
   std::uintptr_t base = 0;
@@ -187,7 +264,7 @@ const MptMp4Api* load_module(const std::filesystem::path& path, std::uintptr_t e
   }
   std::error_code size_ec, time_ec;
   g_loaded = {canonical, handle, api, 1, std::filesystem::file_size(canonical, size_ec),
-              std::filesystem::last_write_time(canonical, time_ec)};
+              std::filesystem::last_write_time(canonical, time_ec), std::move(file), digest};
   return api;
 }
 
@@ -203,6 +280,7 @@ bool shutdown_module(std::string& error) {
     return false;
   }
   unload(g_loaded.handle);
+  g_loaded.file.close();  // only now: until the unload the bytes on disk are the ones that were hashed
   g_loaded = {};
   return true;
 }
@@ -226,6 +304,11 @@ std::optional<std::uint64_t> loaded_module_cookie() {
 #else
   return std::nullopt;
 #endif
+}
+
+std::optional<Sha256Digest> loaded_module_sha256() {
+  if (g_loaded.api == nullptr) return std::nullopt;
+  return g_loaded.sha256;
 }
 
 std::string loaded_module_build_id() {

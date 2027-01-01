@@ -101,6 +101,7 @@ class Mp4Runtime final : public ITitleRuntime {
   std::uint32_t test_start_ = 0;           // setTestStart
   MptMp4Game* game_ = nullptr;
   RuntimeHealth health_{};
+  bool broken_load_ = false;  // a load failed after it had begun to write: saveState refuses
   void (*report_)(void*, const char*) = nullptr;
   void* report_user_ = nullptr;
 };

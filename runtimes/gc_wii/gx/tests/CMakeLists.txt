@@ -4,6 +4,7 @@
 #   gx_scenes_null              every scene runs through the front end and command processor
 #   gx_scenes_null_repeat       a second process gives the same GX-side trail
 #   gx_scenes_null_game_thread  the same trail with every scene drawn on an SDK game thread's arena stack
+#   gx_null_fault_recovery      a fault in the middle of a draw, end_frame, a state load, and the next frame (issue #202)
 #   gx_frontend_renderer_calls  only the reviewed front-end files refer to the renderer (issue #188)
 #   gx_renderer_calls_detects_*  and that check fails on what it must catch
 #   gx_null_golden              E10: the null GX-side trail equals golden_null.txt (pinned aurora only)
@@ -12,6 +13,7 @@
 #   gx_null_vs_dawn             G-c: identical __gx and FIFO-stream hashes, frame by frame
 #   gx_dawn_repeatable          G-e: identical images from two processes (synchronous pipelines)
 #   gx_dawn_game_thread         issue #188: the same images from an SDK game thread, nothing below its stack
+#   gx_dawn_fault_recovery      issue #202, with the picture compared as well
 #   gx_dawn_probes              G-d: probe colours against golden_probes.txt with a tolerance
 set(MPT_GX_TEST_API "automatic" CACHE STRING "GPU API for the dawn scene tests: automatic, d3d12, vulkan, d3d11, dawn_null")
 option(MPT_GX_TEST_SOFTWARE_ADAPTER "Let the dawn scene tests use a software adapter (lavapipe on CI)" OFF)
@@ -47,6 +49,7 @@ add_test(NAME gx_null_game_thread_same
   COMMAND "${CMAKE_COMMAND}" "-DA=${_out}/null/results.txt" "-DB=${_out}/null_game/results.txt"
           "-DCOLUMNS=gx,stream,bytes" -P "${CMAKE_CURRENT_SOURCE_DIR}/compare_results.cmake")
 set_tests_properties(gx_null_game_thread_same PROPERTIES FIXTURES_REQUIRED "gx_null;gx_null_game")
+add_test(NAME gx_null_fault_recovery COMMAND mpt_gx_scenes_null --fault-recovery --out "${_out}/null_fault")
 # E10 (ruling E10-GX, docs/phases/phase-1.md section 10): the null run's gx, stream and bytes columns against
 # the committed golden_null.txt, one file for every OS. It pins the GX state and command stream of our own
 # synthetic scenes, so a change that moves both runs the same way still fails here. The golden is valid for
@@ -91,6 +94,8 @@ if(MPT_GX_BACKEND STREQUAL "dawn")
     COMMAND "${CMAKE_COMMAND}" "-DA=${_out}/dawn/results.txt" "-DB=${_out}/dawn_game/results.txt"
             "-DCOLUMNS=gx,stream,bytes,img" -P "${CMAKE_CURRENT_SOURCE_DIR}/compare_results.cmake")
   set_tests_properties(gx_dawn_game_thread PROPERTIES FIXTURES_REQUIRED "gx_dawn;gx_dawn_game")
+  add_test(NAME gx_dawn_fault_recovery
+    COMMAND mpt_gx_scenes ${_api_args} --fault-recovery --out "${_out}/dawn_fault")
   if(NOT MPT_GX_TEST_API STREQUAL "dawn_null")
     # Dawn's Null adapter does not rasterize, so it has no colours to check.
     add_test(NAME gx_dawn_probes

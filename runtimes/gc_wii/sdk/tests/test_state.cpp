@@ -438,6 +438,9 @@ TEST_CASE("checkState reports the state's frame and a refused load writes nothin
   bad = early;
   bad[64] ^= std::byte{0x01};  // the SdkState magic at the arena base
   refuse(bad);
+  bad = early;
+  bad[68] ^= std::byte{0x01};  // the SdkState version, directly after the magic (sdk_internal.h)
+  refuse(bad);
 
   REQUIRE(sdk->loadState(early).ok());
   CHECK(sdk->frame() == 12);

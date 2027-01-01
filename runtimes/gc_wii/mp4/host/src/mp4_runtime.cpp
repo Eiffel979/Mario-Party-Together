@@ -4,19 +4,15 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
-#include <fstream>
 #include <optional>
 #include <string>
 #include <vector>
 
 #include "module_loader.h"
-#include "mpt/mp4/stack_guard.h"
 #include "mpt/mp4/state_header.h"
 #include "state_load.h"
+#include "title_module.h"
 
-#ifndef MPT_MP4_MODULE_BASE
-#error "MPT_MP4_MODULE_BASE comes from runtimes/gc_wii/mp4/layout.cmake"
-#endif
 #ifndef MPT_MP4_ARENA_BASE
 #error "MPT_MP4_ARENA_BASE comes from runtimes/gc_wii/mp4/layout.cmake"
 #endif
@@ -33,12 +29,6 @@ static_assert(sizeof(MptMp4FrameRate) == sizeof(mpt::FrameRate));
 namespace mpt::mp4 {
 namespace {
 
-#if defined(_WIN32)
-constexpr const char* kModuleFile = "mp4_game.dll";
-#else
-constexpr const char* kModuleFile = "mp4_game.so";
-#endif
-
 // UTF-8 bytes of a path, for the C ABI.
 std::string utf8(const std::filesystem::path& p) {
   const std::u8string u = p.u8string();
@@ -46,6 +36,10 @@ std::string utf8(const std::filesystem::path& p) {
 }
 
 std::string message(const MptMp4Error& e) { return std::string(e.message, strnlen(e.message, sizeof e.message)); }
+
+// The hash of the module this process runs. A booted runtime holds the module, so there is always one;
+// all zero (which no file has) would only make every state refuse.
+Sha256Digest module_digest() { return loaded_module_sha256().value_or(Sha256Digest{}); }
 
 MptMp4Error newError() {
   MptMp4Error e{};
@@ -55,28 +49,6 @@ MptMp4Error newError() {
 
 }  // namespace
 
-// The build ID the recipe installed next to the module (mp4_game_build_id.txt, first line
-// "build_id <id>"), or empty when there is none.
-static std::string installed_build_id(const std::filesystem::path& module_dir) {
-  std::ifstream manifest(module_dir / "mp4_game_build_id.txt");
-  std::string first;
-  if (!manifest || !std::getline(manifest, first) || first.rfind("build_id ", 0) != 0) return {};
-  while (!first.empty() && (first.back() == '\r' || first.back() == ' ')) first.pop_back();
-  return first.substr(9);
-}
-
-// ADR 0014 rule 1: the loaded module's /GS cookie is the fixed constant of its build ID
-// (stack_guard.h), so /GS frames a save state carries pass their checks in this process too.
-static Result check_stack_guard(const MptMp4Api* api) {
-#if defined(_WIN32)
-  if (Result r = check_module_cookie(api->build_id != nullptr ? api->build_id : "", loaded_module_cookie()); !r)
-    return Result::failure("Mp4Runtime: " + r.error());
-#else
-  (void)api;
-#endif
-  return Result::success();
-}
-
 Mp4Runtime::Mp4Runtime() = default;
 
 Mp4Runtime::~Mp4Runtime() {
@@ -85,16 +57,10 @@ Mp4Runtime::~Mp4Runtime() {
 }
 
 Result Mp4Runtime::boot(const VerifiedDump& dump, const RuntimeConfig& config) {
-  if (dump.title != TitleId::mp4) return Result::failure("Mp4Runtime: the dump is not Mario Party 4");
   std::string error;
-  const MptMp4Api* api =
-      load_module(dump.build_dir / "module" / kModuleFile, static_cast<std::uintptr_t>(MPT_MP4_MODULE_BASE), error,
-                  installed_build_id(dump.build_dir / "module"));
+  // On a failure this boot takes no hold; an earlier boot's hold and game stay as they were.
+  const MptMp4Api* api = load_dump_module(dump, error);
   if (api == nullptr) return Result::failure("Mp4Runtime: " + error);
-  if (Result guard = check_stack_guard(api); !guard) {
-    release_module();  // this boot's hold; an earlier boot's hold and game stay as they were
-    return guard;
-  }
   if (holds_module_) release_module();  // a second boot: keep one hold per runtime
   holds_module_ = true;
   api_ = api;
@@ -138,6 +104,7 @@ Result Mp4Runtime::boot(const VerifiedDump& dump, const RuntimeConfig& config) {
   }
   api_->set_report(game_, report_, report_user_);
   health_ = RuntimeHealth{};
+  broken_load_ = false;
   return Result::success();
 }
 
@@ -192,7 +159,9 @@ AudioChunk Mp4Runtime::audio() {
 SaveState Mp4Runtime::saveState() {
   SaveState state;
   state.title = TitleId::mp4;
-  if (game_ == nullptr) return state;
+  // After a load that failed halfway the game's memory is part one state, part another, and the module
+  // does not know it: a state saved now would load as running. No state is saved (state.h: empty data).
+  if (game_ == nullptr || broken_load_) return state;
   state.format_version = api_->state_format();
   state.frame = api_->frame(game_);
   std::size_t size = 0;
@@ -205,12 +174,13 @@ SaveState Mp4Runtime::saveState() {
     return state;
   }
   state.data.resize(kStateHeaderBytes + size);
-  const StateExpectation want = expectation_of(api_);
+  const StateExpectation want = expectation_of(api_, module_digest());
   StateHeader h;
   h.build_id = want.build_id;
   h.platform = want.platform;
   h.format = want.format;
   h.guard = want.guard;
+  h.module_sha256 = want.module_sha256;
   h.frame = state.frame;
   write_state_header(state.data, h, std::span<const std::byte>(state.data).subspan(kStateHeaderBytes));
   return state;
@@ -221,14 +191,16 @@ Result Mp4Runtime::loadState(const SaveState& state) {
   if (state.title != TitleId::mp4) return Result::failure("Mp4Runtime: the state is not from Mario Party 4");
   // ADR 0014 rule 4 (state_load.h): every check before the module writes a byte.
   bool faulted = false;
-  if (Result r = load_state_checked(api_, game_, state, &faulted); !r) {
+  if (Result r = load_state_checked(api_, game_, module_digest(), state, &faulted); !r) {
     if (faulted) {
       // The game may hold part of the state: halt it as faulted (ADR 0014 rule 4), never a quiet refusal.
       health_.status = RuntimeStatus::faulted;
       health_.message = "Mp4Runtime: " + r.error();
+      broken_load_ = true;
     }
     return Result::failure("Mp4Runtime: " + r.error());
   }
+  broken_load_ = false;  // every byte of the game is this state's now
   // Status is part of the state (ADR 0011): a halted or faulted state stays so after the load.
   updateHealth(api_->status(game_));
   return Result::success();

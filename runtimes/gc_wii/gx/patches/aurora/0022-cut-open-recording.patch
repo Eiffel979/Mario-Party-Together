@@ -1,0 +1,125 @@
+Apply order 0022 against encounter/aurora 514339438178ef2bed1b14e5149d90ece0c6e0cc, after 0021: a step that
+faulted in the middle of a draw can still be ended (issue #202). GXBegin remembers where in the FIFO its
+draw starts; cut_begin() drops the unfinished draw and keeps the state commands before it, which the front
+end counts as sent, so the command processor no longer stops the process at "draw vertex data overrun".
+cut_display_list() leaves a recording that was open. mpt::gx::finish_frame calls both.
+Contains code from aurora (MIT; see LICENSE-aurora in this folder).
+Applied in order by runtimes/gc_wii/gx/CMakeLists.txt with `git apply`.
+
+diff --git a/lib/dolphin/gx/GXDispList.cpp b/lib/dolphin/gx/GXDispList.cpp
+index e165cd1..cb6f631 100644
+--- a/lib/dolphin/gx/GXDispList.cpp
++++ b/lib/dolphin/gx/GXDispList.cpp
+@@ -8,6 +8,21 @@
+ 
+ static __GXData_struct sSavedGXData;
+ 
++namespace aurora::gx {
++// Ends a recording that a fault left open, as GXEndDisplayList does, but writes nothing more to the list:
++// no pending state and no padding. The game never gets its size, so nobody can call it.
++void cut_display_list() noexcept {
++  if (!fifo::in_display_list()) {
++    return;
++  }
++  fifo::abandon_display_list();
++  if (__gx->dlSaveContext != 0) {
++    std::memcpy(__gx, &sSavedGXData, sizeof(*__gx));
++  }
++  __gx->inDispList = 0;
++}
++} // namespace aurora::gx
++
+ extern "C" {
+ void GXBeginDisplayList(void* list, u32 size) {
+   CHECK(!aurora::gx::fifo::in_display_list(), "Display list began twice!");
+diff --git a/lib/dolphin/gx/GXVert.cpp b/lib/dolphin/gx/GXVert.cpp
+index c8a2723..b334a32 100644
+--- a/lib/dolphin/gx/GXVert.cpp
++++ b/lib/dolphin/gx/GXVert.cpp
+@@ -5,6 +5,7 @@
+ // Track vertex count between GXBegin/GXEnd for mismatch detection
+ static u16 sBeginNVerts = 0;
+ static u32 sBeginFifoSize = 0;
++static u32 sBeginStart = 0; // FIFO size before the draw command itself
+ static bool sInBegin = false;
+ // GX_AUTO: offset of the u32 byte-length placeholder to patch in GXEnd
+ static u32 sBeginSizeOffset = 0;
+@@ -16,6 +17,15 @@ void abandon_begin() noexcept {
+   sInBegin = false;
+   sBeginAuto = false;
+ }
++
++// The same, and takes the unfinished draw out of the FIFO, so that what is left can be drained. The state
++// commands before it stay: the front end counts them as sent.
++void cut_begin() noexcept {
++  if (sInBegin && !fifo::in_display_list()) {
++    fifo::truncate(sBeginStart);
++  }
++  abandon_begin();
++}
+ } // namespace aurora::gx
+ 
+ extern "C" {
+@@ -33,6 +43,10 @@ void GXBegin(GXPrimitive primitive, GXVtxFmt vtxFmt, u16 nVerts) {
+     __GXSendFlushPrim();
+   }
+ 
++  // Open from here on: everything below is part of the draw (cut_begin).
++  sBeginStart = aurora::gx::fifo::get_buffer_size();
++  sInBegin = true;
++
+   const u8 drawCmd = static_cast<u8>(vtxFmt) | static_cast<u8>(primitive);
+   sBeginAuto = nVerts == GX_AUTO;
+   if (sBeginAuto) {
+@@ -49,7 +63,6 @@ void GXBegin(GXPrimitive primitive, GXVtxFmt vtxFmt, u16 nVerts) {
+   // Record state for vertex count validation in GXEnd
+   sBeginNVerts = nVerts;
+   sBeginFifoSize = aurora::gx::fifo::get_buffer_size();
+-  sInBegin = true;
+ }
+ 
+ void GXEnd() {
+diff --git a/lib/gx/fifo.cpp b/lib/gx/fifo.cpp
+index ae57757..66d3638 100644
+--- a/lib/gx/fifo.cpp
++++ b/lib/gx/fifo.cpp
+@@ -70,6 +70,13 @@ uint32_t end_display_list() {
+   return padded;
+ }
+ 
++void abandon_display_list() {
++  detail::sInDisplayList = false;
++  detail::sDlBuffer = nullptr;
++  detail::sDlSize = 0;
++  detail::sDlWritePos = 0;
++}
++
+ bool in_display_list() { return detail::sInDisplayList; }
+ 
+ void drain() {
+@@ -83,5 +90,6 @@ void drain() {
+ const uint8_t* get_buffer_data() { return detail::sBufferData; }
+ uint32_t get_buffer_size() { return detail::sBufferSize; }
+ void clear_buffer() { detail::sBufferSize = 0; }
++void truncate(const uint32_t size) { detail::sBufferSize = std::min(detail::sBufferSize, size); }
+ 
+ } // namespace aurora::gx::fifo
+diff --git a/lib/gx/fifo.hpp b/lib/gx/fifo.hpp
+index 01a63e5..21b9522 100644
+--- a/lib/gx/fifo.hpp
++++ b/lib/gx/fifo.hpp
+@@ -80,6 +80,7 @@ void patch_u32(uint32_t offset, uint32_t val);
+ // Display list recording
+ void begin_display_list(uint8_t* buf, uint32_t size);
+ uint32_t end_display_list();
++void abandon_display_list(); // back to the FIFO, without padding the list
+ bool in_display_list();
+ 
+ // Drain the internal FIFO buffer through the command processor
+@@ -89,5 +90,6 @@ void drain();
+ const uint8_t* get_buffer_data();
+ uint32_t get_buffer_size();
+ void clear_buffer();
++void truncate(uint32_t size); // drops everything after the first `size` bytes
+ 
+ } // namespace aurora::gx::fifo

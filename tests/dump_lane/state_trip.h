@@ -5,8 +5,9 @@
 //       state to DIR/mp4-state-<N>.bin and prints its raw size, its zstd level 3 size, the /GS guard
 //       words it carries (suspended guarded functions; stack_guard.h) and the state hash. With
 //       --state-refusals it then damages copies of a state from an EARLIER frame (the previous save, or
-//       for the first one an extra save at half its frame), one per check of rule 4, plus one the
-//       module's trailer check refuses and two whose header and body frames disagree (qa's B1 cases),
+//       for the first one an extra save at half its frame), one per check of rule 4, plus two the
+//       module refuses (its trailer, a frame sum that wraps) and two whose header and body frames disagree
+//       (qa's B1 cases),
 //       loads each into the running game, and requires each to be refused with every live byte of the
 //       game (its whole saveState) unchanged. A load that slipped through would show, since the body
 //       is from another frame. The run then goes on and must still match every later checkpoint.
@@ -151,10 +152,13 @@ inline bool refusals(Session& session, const SaveState& s, const SaveState& live
   bool ok = true;
   ok &= expect_refusal(session, "fingerprint", with_header(s, [](mp4::StateHeader& h) { h.build_id = "mp4-ffffffffffffffff"; }),
                        "build fingerprint", live);
+  // The same build ID, other module bytes (ADR 0015, amendment for #189, item 7).
+  ok &= expect_refusal(session, "module hash", with_header(s, [](mp4::StateHeader& h) { h.module_sha256[0] ^= 1; }),
+                       "other bytes", live);
   {
-    SaveState d = with_header(s, [](mp4::StateHeader& h) { h.format = 4; });
-    d.format_version = 4;
-    ok &= expect_refusal(session, "format", d, "state format 4", live);
+    SaveState d = with_header(s, [](mp4::StateHeader& h) { h.format = 5; });
+    d.format_version = 5;
+    ok &= expect_refusal(session, "format", d, "state format 5", live);
   }
   ok &= expect_refusal(session, "guard", with_header(s, [](mp4::StateHeader& h) { h.guard ^= 0x10; }), "stack guard",
                        live);
@@ -195,6 +199,12 @@ inline bool refusals(Session& session, const SaveState& s, const SaveState& live
       std::memcpy(d.data.data() + *at, &base, 8);
       d = with_header(d, [](mp4::StateHeader&) {});
       ok &= expect_refusal(session, "body frame", d, "the state's data is at frame", live);
+      // #186: a frame_base so large that adding the SDK's frame wraps, the header moved along with it.
+      base = ~std::uint64_t{0};
+      std::memcpy(d.data.data() + *at, &base, 8);
+      d = with_header(d, [](mp4::StateHeader& h) { h.frame -= 1; });
+      d.frame -= 1;
+      ok &= expect_refusal(session, "frame wraps", d, "frame number is out of range", live);
     }
   }
   return ok;

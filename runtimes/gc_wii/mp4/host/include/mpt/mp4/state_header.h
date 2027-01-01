@@ -1,8 +1,9 @@
-// The header of an MP4 save state (state format 5, ADR 0014 rule 4).
+// The header of an MP4 save state (state format 6, ADR 0014 rule 4).
 //
-// SaveState::data is this 128-byte header followed by the module's state body (game_abi.h
+// SaveState::data is this 160-byte header followed by the module's state body (game_abi.h
 // save_state). Mp4Runtime::loadState checks, in this order and before any byte of the running game
-// changes: the build fingerprint (header magic, build ID and platform), the state format version, the
+// changes: the build fingerprint (header magic, build ID, platform
+// and the SHA-256 of the module file), the state format version, the
 // stack-guard constant (stack_guard.h; compared, never written), the raw size of the body, and the
 // SHA-256 of the body. Any mismatch is a Result failure and the game runs on as before.
 //
@@ -25,7 +26,7 @@
 namespace mpt::mp4 {
 
 inline constexpr std::uint32_t kStateHeaderMagic = 0x5354504Du;  // "MPTS", little-endian
-inline constexpr std::size_t kStateHeaderBytes = 128;
+inline constexpr std::size_t kStateHeaderBytes = 160;
 inline constexpr std::size_t kStateHeaderBuildIdBytes = 48;  // NUL-padded; "mp4-<16 hex>" today
 // The platform a state was written on (ADR 0014 rule 5: states never cross platforms).
 inline constexpr std::uint32_t kPlatformWindowsX64 = 1;
@@ -38,7 +39,7 @@ inline constexpr std::uint32_t kThisPlatform = kPlatformLinuxX64;
 
 // Layout, all integers little-endian:
 //   0   u32 magic "MPTS"
-//   4   u32 header bytes (128)
+//   4   u32 header bytes (160)
 //   8   char[48] build ID, NUL-padded
 //   56  u32 platform
 //   60  u32 state format version
@@ -46,7 +47,8 @@ inline constexpr std::uint32_t kThisPlatform = kPlatformLinuxX64;
 //   72  u64 frame
 //   80  u64 raw size of the body
 //   88  u8[32] SHA-256 of the body
-//   120 u64 reserved, 0
+//   120 u8[32] SHA-256 of the module file that wrote the state (ADR 0015, amendment for #189)
+//   152 u64 reserved, 0
 struct StateHeader {
   std::string build_id;
   std::uint32_t platform = kThisPlatform;
@@ -55,6 +57,7 @@ struct StateHeader {
   std::uint64_t frame = 0;
   std::uint64_t raw_size = 0;
   Sha256Digest sha256{};
+  Sha256Digest module_sha256{};
 };
 
 // What this build expects of a state.
@@ -63,6 +66,7 @@ struct StateExpectation {
   std::uint32_t platform = kThisPlatform;
   std::uint32_t format = 0;
   std::uint64_t guard = 0;
+  Sha256Digest module_sha256{};  // of the module this process loaded (module_loader.h)
 };
 
 namespace detail {
@@ -100,13 +104,14 @@ inline void write_state_header(std::span<std::byte> out, const StateHeader& h, s
   detail::put_u64(p + 80, body.size());
   const Sha256Digest digest = Sha256::of(body);
   for (std::size_t i = 0; i < digest.size(); ++i) p[88 + i] = static_cast<std::byte>(digest[i]);
+  for (std::size_t i = 0; i < h.module_sha256.size(); ++i) p[120 + i] = static_cast<std::byte>(h.module_sha256[i]);
 }
 
 // Reads the header of `data` without checking it against a build. Fails only if `data` cannot hold one.
 inline Result read_state_header(std::span<const std::byte> data, StateHeader& out) {
   if (data.size() < kStateHeaderBytes || detail::get_u32(data.data()) != kStateHeaderMagic ||
       detail::get_u32(data.data() + 4) != kStateHeaderBytes)
-    return Result::failure("not an MP4 save state with a format 5 header (made by an older build?)");
+    return Result::failure("not an MP4 save state with a format 6 header (made by an older build?)");
   const std::byte* p = data.data();
   out.build_id.clear();
   for (std::size_t i = 0; i < kStateHeaderBuildIdBytes && p[8 + i] != std::byte{0}; ++i)
@@ -117,6 +122,8 @@ inline Result read_state_header(std::span<const std::byte> data, StateHeader& ou
   out.frame = detail::get_u64(p + 72);
   out.raw_size = detail::get_u64(p + 80);
   for (std::size_t i = 0; i < out.sha256.size(); ++i) out.sha256[i] = std::to_integer<std::uint8_t>(p[88 + i]);
+  for (std::size_t i = 0; i < out.module_sha256.size(); ++i)
+    out.module_sha256[i] = std::to_integer<std::uint8_t>(p[120 + i]);
   return Result::success();
 }
 
@@ -129,6 +136,12 @@ inline Result check_state_header(std::span<const std::byte> data, const StateExp
     return Result::failure("build fingerprint: the state is from build " + h.build_id + " on platform " +
                            std::to_string(h.platform) + ", this is build " + want.build_id + " on platform " +
                            std::to_string(want.platform));
+  // The same build ID with other module bytes: a build input that build_id does not cover, or a module
+  // rebuilt on this PC since the state was saved.
+  if (h.module_sha256 != want.module_sha256)
+    return Result::failure("build fingerprint: the state is from a game module with other bytes (SHA-256 " +
+                           to_hex(h.module_sha256).substr(0, 12) + ", this process loaded " +
+                           to_hex(want.module_sha256).substr(0, 12) + ")");
   if (h.format != want.format)
     return Result::failure("state format " + std::to_string(h.format) + ", this build reads " +
                            std::to_string(want.format));

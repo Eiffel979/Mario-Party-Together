@@ -10,7 +10,12 @@
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <optional>
+#include <span>
 #include <string>
+#include <vector>
 
 #include "../../runtimes/gc_wii/mp4/host/src/module_loader.h"
 
@@ -24,6 +29,7 @@
 #include <windows.h>
 #else
 #include <dlfcn.h>
+#include <unistd.h>
 #endif
 
 namespace {
@@ -61,6 +67,36 @@ std::string hex(std::uintptr_t v) {
 }
 
 bool has(const std::string& text, const std::string& part) { return text.find(part) != std::string::npos; }
+
+// The SHA-256 of a file, read in one go: the loader's own reading is what is under test.
+mpt::Sha256Digest fileDigest(const fs::path& path) {
+  std::ifstream in(path, std::ios::binary);
+  REQUIRE(in.is_open());
+  const std::vector<char> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  return mpt::Sha256::of(std::as_bytes(std::span(bytes)));
+}
+
+// A folder of our own for copies of a stub, removed at the end of the case.
+struct TempDir {
+  fs::path path;
+  explicit TempDir(const char* name) {
+#if defined(_WIN32)
+    const unsigned long pid = GetCurrentProcessId();
+#else
+    const long pid = static_cast<long>(getpid());
+#endif
+    path = fs::temp_directory_path() / (std::string("mpt_loader_") + name + "_" + std::to_string(pid));
+    std::error_code ec;
+    fs::remove_all(path, ec);
+    REQUIRE(fs::create_directories(path));
+  }
+  ~TempDir() {
+    std::error_code ec;
+    fs::remove_all(path, ec);
+  }
+  TempDir(const TempDir&) = delete;
+  TempDir& operator=(const TempDir&) = delete;
+};
 
 // Releases `holds` holds and shuts the module down, as the shell does at exit.
 void shut(int holds = 1) {
@@ -258,3 +294,113 @@ TEST_CASE("a kept module whose file changed on disk is refused with a restart me
   CHECK_FALSE(mapped(copy));
   fs::remove_all(dir, ec);
 }
+
+TEST_CASE("the loaded module's hash is the SHA-256 of its whole file, the same for every later load") {
+  using mpt::mp4::loaded_module_sha256;
+  CHECK_FALSE(loaded_module_sha256().has_value());  // nothing loaded
+  std::string error;
+  const MptMp4Api* api = load_module(kV11, kBase, error);
+  REQUIRE_MESSAGE(api != nullptr, error);
+  const std::optional<mpt::Sha256Digest> first = loaded_module_sha256();
+  REQUIRE(first.has_value());
+  CHECK(*first == fileDigest(kV11));
+  release_module();
+  CHECK(loaded_module_sha256() == first);  // kept loaded without a hold
+  CHECK(load_module(kV11, kBase, error) == api);
+  CHECK(loaded_module_sha256() == first);
+  // A refused load of another module changes nothing.
+  std::string other;
+  CHECK(load_module(kV10, kBase, other) == nullptr);
+  CHECK(loaded_module_sha256() == first);
+  shut();
+  CHECK_FALSE(loaded_module_sha256().has_value());
+}
+
+TEST_CASE("one byte more in the file is another hash, and a failed load leaves none") {
+  const TempDir dir("hash");
+  const fs::path copy = dir.path / ("stub_longer" + kV11.extension().string());
+  REQUIRE(fs::copy_file(kV11, copy));
+  std::ofstream(copy, std::ios::binary | std::ios::app).put('\0');  // past the image: it still loads
+  std::string error;
+  CHECK(load_module(copy, kBase, error, "mp4-other") == nullptr);  // refused after the hash was taken
+  CHECK_FALSE(mpt::mp4::loaded_module_sha256().has_value());
+  const MptMp4Api* api = load_module(copy, kBase, error);
+  REQUIRE_MESSAGE(api != nullptr, error);
+  const auto hash = mpt::mp4::loaded_module_sha256();
+  REQUIRE(hash.has_value());
+  CHECK(*hash == fileDigest(copy));
+  CHECK(*hash != fileDigest(kV11));
+  CHECK(std::string(api->build_id) == "stub v1.1");  // the same build ID, other bytes
+  shut();
+}
+
+#if defined(_WIN32)
+namespace {
+// Whether the file can be opened with this access while everything is shared, as another program would.
+bool opens(const fs::path& path, DWORD access) {
+  HANDLE h = CreateFileW(path.c_str(), access, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                         OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (h == INVALID_HANDLE_VALUE) {
+    CHECK(GetLastError() == ERROR_SHARING_VIOLATION);
+    return false;
+  }
+  CloseHandle(h);
+  return true;
+}
+}  // namespace
+
+TEST_CASE("the module file cannot be written, replaced, renamed or deleted while it is loaded") {
+  const TempDir dir("lock");
+  const fs::path folder = dir.path / "module";
+  REQUIRE(fs::create_directories(folder));
+  const fs::path copy = folder / ("stub_locked" + kV11.extension().string());
+  const fs::path moved = folder / "moved.bin";
+  const fs::path other = folder / "other.bin";
+  REQUIRE(fs::copy_file(kV11, copy));
+  REQUIRE(fs::copy_file(kV10, other));
+  const mpt::Sha256Digest before = fileDigest(copy);
+  const auto locked = [&] {
+    CHECK_FALSE(opens(copy, GENERIC_WRITE));
+    CHECK_FALSE(opens(copy, FILE_WRITE_DATA));
+    CHECK_FALSE(opens(copy, DELETE));
+    CHECK(opens(copy, GENERIC_READ));  // readers and a second app are not shut out
+    CHECK(MoveFileExW(copy.c_str(), moved.c_str(), 0) == 0);                          // rename
+    CHECK(MoveFileExW(other.c_str(), copy.c_str(), MOVEFILE_REPLACE_EXISTING) == 0);  // replace
+    CHECK(CopyFileW(other.c_str(), copy.c_str(), FALSE) == 0);                        // write over it
+    CHECK(DeleteFileW(copy.c_str()) == 0);
+    CHECK(MoveFileExW(folder.c_str(), (dir.path / "elsewhere").c_str(), 0) == 0);     // a folder above it
+    CHECK(fileDigest(copy) == before);
+  };
+  std::string error;
+  REQUIRE_MESSAGE(load_module(copy, kBase, error) != nullptr, error);
+  locked();
+  release_module();
+  locked();  // kept loaded without a hold
+  shut(0);
+  // Unloaded: the file is free again.
+  CHECK(opens(copy, GENERIC_WRITE));
+  CHECK(MoveFileExW(copy.c_str(), moved.c_str(), 0) != 0);
+  CHECK(MoveFileExW(moved.c_str(), copy.c_str(), 0) != 0);
+
+  // A load that fails after the file was opened leaves it free too.
+  CHECK(load_module(copy, kBase, error, "mp4-other") == nullptr);
+  CHECK(opens(copy, GENERIC_WRITE));
+}
+
+TEST_CASE("a module that another program has open for writing is refused") {
+  const TempDir dir("busy");
+  const fs::path copy = dir.path / ("stub_busy" + kV11.extension().string());
+  REQUIRE(fs::copy_file(kV11, copy));
+  HANDLE writer = CreateFileW(copy.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                              nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+  REQUIRE(writer != INVALID_HANDLE_VALUE);
+  std::string error;
+  CHECK(load_module(copy, kBase, error) == nullptr);
+  CHECK(has(error, "cannot open the game module"));
+  CHECK(has(error, "another program"));
+  CHECK_FALSE(mapped(copy));
+  CloseHandle(writer);
+  REQUIRE_MESSAGE(load_module(copy, kBase, error) != nullptr, error);
+  shut();
+}
+#endif

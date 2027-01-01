@@ -30,6 +30,7 @@
 #include "mpt_mp4_port.h"
 #include "mpt_mp4_reads.h"
 #include "mpt_mp4_rel.h"
+#include "state_frame.h"
 
 #if defined(MPT_HUMEM_ASAN)
 #include <sanitizer/asan_interface.h>
@@ -176,8 +177,10 @@ bool loadSymbols(std::string& error) {
 
 constexpr std::uint32_t kStateMagic = 0x4D503453;  // "MP4S": the module's trailer after the SDK state
 // The blob's layout version (SaveState::format_version). Format 5 (ADR 0014 rules 2 and 4): dead stack
-// scrubbed in the written copy, and a fixed-size fault text, so a build's states all have one size.
-constexpr std::uint32_t kStateFormat = 5;
+// scrubbed in the written copy, and a fixed-size fault text, so a build's states all have one size. Format
+// 6 (ADR 0015, amendment for #189, item 7): the host's header gained the module file's SHA-256; the
+// module's own layout is that of format 5.
+constexpr std::uint32_t kStateFormat = 6;
 constexpr std::size_t kFaultBytes = 512;  // the trailer's fault text: NUL-padded, longer text cut
                                                    // 4: the GX readback (projection, viewport) in the trailer
 
@@ -580,7 +583,9 @@ MptMp4StepResult step(MptMp4Game* game, const MptMp4InputFrame* input) {
     mpt::mp4::copy_trap_disarm();
     violation = mpt::mp4::copy_trap_take_violation();
   }
-  game->renderer->end_frame(&game->image);
+  // A fault in the middle of a draw must not stop the process here: a state load can still bring the game
+  // back (issue #202).
+  mpt::gx::finish_frame(*game->renderer, status == mpt::gc::StepStatus::running, &game->image);
   game->audio = game->sdk->takeAudio();
   if (!violation.empty()) {
     setFault(*game, Status::faulted, violation);
@@ -1373,7 +1378,10 @@ MptMp4Status parseState(const MptMp4Game* game, const std::uint8_t* data, std::s
     setError(error, "load_state: " + result.error());
     return MPT_MP4_ERR_STATE;
   }
-  out.frame = out.frame_base + sdk_frame;
+  if (!mpt::mp4::state_frame(out.frame_base, sdk_frame, out.frame)) {
+    setError(error, "load_state: the state's frame number is out of range");
+    return MPT_MP4_ERR_STATE;
+  }
   return MPT_MP4_OK;
 }
 

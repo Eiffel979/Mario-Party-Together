@@ -11,6 +11,13 @@
 // The shell unloads it at exit, through ShellTitle::shutdown (register.cpp calls shutdown_module), and
 // not through static teardown at process exit: the module's teardown (aurora, Dawn's threads) fails
 // once the other threads are gone.
+//
+// The loader also hashes the module file (ADR 0015, amendment for #189): online play and save states
+// compare the SHA-256 of the bytes this process really loaded. On Windows it opens the file before the
+// load without sharing writes or deletes, hashes it through that handle and keeps the handle until the
+// module is unloaded, so nobody can change, replace or rename the file between the hash and the load or
+// afterwards. Linux has no such lock: the file is hashed right before the load, and the rule for a file
+// that changes comes with the Linux track.
 #pragma once
 
 #include <cstdint>
@@ -18,6 +25,7 @@
 #include <optional>
 #include <string>
 
+#include "mpt/core/sha256.h"
 #include "mpt/mp4/game_abi.h"
 
 namespace mpt::mp4 {
@@ -36,6 +44,9 @@ void release_module();
 bool shutdown_module(std::string& error);
 // The loaded module's build ID, or empty when none is loaded.
 std::string loaded_module_build_id();
+// SHA-256 of the whole file of the loaded module, read when it was loaded and the same until it is
+// unloaded. nullopt when none is loaded. Never taken from the build manifest or a cache.
+std::optional<Sha256Digest> loaded_module_sha256();
 // The loaded module's /GS cookie, read with a volatile read through its load config directory
 // (SecurityCookie is the cookie's address; ADR 0014 rule 1). nullopt when no module is loaded, the image
 // has no load config or no cookie, or the platform has no /GS cookie (Linux, rule 11).

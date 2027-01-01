@@ -15,6 +15,11 @@
 // must be the same as without it, and nothing may write below that stack (issue #188): the run fails if a
 // step faults, or if a save state's scrub reports stray bytes.
 //
+// --fault-recovery runs none of the above. On an SDK game thread it makes a step fault in the middle of a
+// draw, ends that step as a title does (mpt::gx::finish_frame), loads the state from before it and draws
+// the frame that should have come: picture and GX state must be those of a run that never faulted
+// (issue #202).
+//
 // The GX-side columns (gx, stream, bytes) must be identical between the null and dawn renderers (G-c),
 // and between runs. The img column must be identical between two dawn runs on one machine (G-e).
 #include "scenes.hpp"
@@ -32,6 +37,7 @@
 
 #include <xxhash.h>
 
+#include <array>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -52,6 +58,7 @@ namespace fs = std::filesystem;
 
 // Declared here: mpt_gc/vi.h and aurora's dolphin headers both define GXRenderModeObj.
 extern "C" void VIWaitForRetrace(void);
+extern "C" void OSPanic(const char* file, int line, const char* fmt, ...);
 
 namespace {
 XXH3_state_t* g_stream = nullptr;
@@ -92,6 +99,78 @@ void game_main(void*) {
   }
 }
 
+// --fault-recovery: what the next frame leaves open when it faults.
+enum class FaultIn { nothing, counted_draw, sized_draw, list_draw };
+FaultIn g_fault_in = FaultIn::nothing;
+alignas(32) std::array<uint8_t, 1024> g_fault_list{};
+
+void draw_or_fault() {
+  scenes().front().draw();
+  if (g_fault_in == FaultIn::nothing) return;
+  // State the front end sends with the draw: it must reach the renderer although the draw does not.
+  GXSetCullMode(GX_CULL_BACK);
+  if (g_fault_in == FaultIn::list_draw) GXBeginDisplayList(g_fault_list.data(), static_cast<u32>(g_fault_list.size()));
+  GXBegin(GX_QUADS, GX_VTXFMT0, g_fault_in == FaultIn::sized_draw ? GX_AUTO : 4);
+  GXPosition3f32(10.f, 10.f, -1.f);
+  OSPanic("scene_runner.cpp", 1, "a fault in the middle of a draw");
+}
+
+int fault_recovery(mpt::gx::Renderer& renderer, mpt::gc::Sdk& sdk) {
+  aurora::gx::fifo::g_processObserver = nullptr;  // this mode writes no stream hashes
+  (void)scenes();                                 // built here, not on the game thread
+  struct Frame {
+    mpt::gc::StepStatus status;
+    mpt::gx::FrameImage image;
+    uint64_t gx;
+  };
+  const auto frame = [&](FaultIn in) {
+    g_draw = &draw_or_fault;
+    g_fault_in = in;
+    renderer.begin_frame();
+    mpt::InputFrame input;
+    input.frame = sdk.frame();
+    Frame f{};
+    f.status = sdk.stepFrame(input);
+    mpt::gx::finish_frame(renderer, f.status == mpt::gc::StepStatus::running, &f.image);
+    f.gx = XXH3_64bits(__gx, sizeof(*__gx));
+    return f;
+  };
+  // The picture settles first (pipelines, copies), so the frames below differ only by what happens to them.
+  for (int i = 0; i < 3; ++i) {
+    if (frame(FaultIn::nothing).status != mpt::gc::StepStatus::running) {
+      std::fprintf(stderr, "fault recovery: %s\n", sdk.fault().c_str());
+      return 5;
+    }
+  }
+  const std::vector<std::byte> state = sdk.saveState();
+  const Frame want = frame(FaultIn::nothing);
+  if (state.empty() || want.status != mpt::gc::StepStatus::running) return 5;
+  int failures = 0;
+  const std::pair<FaultIn, const char*> kinds[] = {{FaultIn::counted_draw, "a counted draw"},
+                                                   {FaultIn::sized_draw, "a draw of unknown length"},
+                                                   {FaultIn::list_draw, "a draw in a display list"}};
+  for (const auto& [in, name] : kinds) {
+    if (!sdk.loadState(state).ok()) return 5;
+    renderer.reset_for_load_state();
+    const bool faulted = frame(in).status == mpt::gc::StepStatus::faulted;  // must come back from end_frame
+    if (!sdk.loadState(state).ok()) return 5;
+    renderer.reset_for_load_state();
+    const Frame got = frame(FaultIn::nothing);
+    const bool ok = faulted && got.status == mpt::gc::StepStatus::running && got.gx == want.gx &&
+                    got.image.width == want.image.width && got.image.rgba == want.image.rgba;
+    std::printf("fault in %s: %s, then %zu picture bytes, picture %s, GX state %s: %s\n", name,
+                faulted ? "faulted" : "DID NOT FAULT", got.image.rgba.size(),
+                got.image.rgba == want.image.rgba ? "the same" : "DIFFERENT", got.gx == want.gx ? "the same" : "DIFFERENT",
+                ok ? "ok" : "FAIL");
+    if (!ok) ++failures;
+  }
+  if (mpt::gx::renderer_draws() && want.image.rgba.empty()) {
+    std::fprintf(stderr, "fault recovery: the renderer gave no picture to compare\n");
+    ++failures;
+  }
+  return failures == 0 ? 0 : 1;
+}
+
 using ProbeKey = std::tuple<std::string, int, int>;
 struct Rgba {
   int r, g, b, a;
@@ -107,6 +186,7 @@ int main(int argc, char** argv) {
   bool png = false;
   bool keep_cache = false;
   bool game_thread = false;
+  bool recovery = false;
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
     auto next = [&]() -> std::string { return i + 1 < argc ? argv[++i] : std::string{}; };
@@ -117,6 +197,7 @@ int main(int argc, char** argv) {
     else if (a == "--png") png = true;
     else if (a == "--keep-cache") keep_cache = true;
     else if (a == "--game-thread") game_thread = true;
+    else if (a == "--fault-recovery") recovery = game_thread = true;
     else if (a == "--allow-software-adapter") config.allow_software_adapter = true;
     else if (a == "--check-probes") golden = next();
     else if (a == "--tolerance") tolerance = std::atoi(next().c_str());
@@ -150,6 +231,8 @@ int main(int argc, char** argv) {
       return 3;
     }
   }
+
+  if (recovery) return fault_recovery(*renderer, *sdk);
 
   std::ofstream res(out / "results.txt", std::ios::binary | std::ios::trunc);
   // aurora_pinned=0 marks a run that must not be used to record golden_probes.txt (ADR 0009 section 1).

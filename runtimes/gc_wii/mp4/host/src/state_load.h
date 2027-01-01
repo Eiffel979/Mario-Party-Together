@@ -31,12 +31,14 @@ inline Result check_module_cookie(const std::string& build_id, std::optional<std
   return Result::success();
 }
 
-// What this build expects of a state's header (state_header.h).
-inline StateExpectation expectation_of(const MptMp4Api* api) {
+// What this build expects of a state's header (state_header.h). `module_sha256`: the hash of the module
+// file this process loaded (loaded_module_sha256).
+inline StateExpectation expectation_of(const MptMp4Api* api, const Sha256Digest& module_sha256) {
   StateExpectation want;
   want.build_id = api->build_id != nullptr ? api->build_id : "";
   want.format = api->state_format();
   want.guard = stack_guard_constant(want.build_id);
+  want.module_sha256 = module_sha256;
   return want;
 }
 
@@ -53,12 +55,12 @@ inline MptMp4Error fresh_error() {
 // check_state (its trailer and the SDK's checks), whose frame (trailer frame_base + the SDK frame
 // in the body) must be the header's. After a successful load_state the game must be at that frame;
 // if not, the module broke its own contract and the caller faults the runtime (`faulted`).
-inline Result load_state_checked(const MptMp4Api* api, MptMp4Game* game, const SaveState& state,
-                                 bool* faulted = nullptr) {
+inline Result load_state_checked(const MptMp4Api* api, MptMp4Game* game, const Sha256Digest& module_sha256,
+                                 const SaveState& state, bool* faulted = nullptr) {
   if (faulted != nullptr) *faulted = false;
   std::span<const std::byte> body;
   StateHeader h;
-  if (Result r = check_state_header(state.data, expectation_of(api), body, &h); !r) return r;
+  if (Result r = check_state_header(state.data, expectation_of(api, module_sha256), body, &h); !r) return r;
   if (state.format_version != h.format || state.frame != h.frame)
     return Result::failure("the state's format or frame does not match its header");
   if (api->struct_size < MPT_MP4_API_SIZE_V1_5 || api->check_state == nullptr)
@@ -74,11 +76,19 @@ inline Result load_state_checked(const MptMp4Api* api, MptMp4Game* game, const S
     return Result::failure(buf);
   }
   e = fresh_error();
-  if (api->load_state(game, bytes, body.size(), &e) != MPT_MP4_OK || api->frame(game) != h.frame) {
-    // check_state accepted these bytes, so this cannot happen in a correct module; the game may
-    // already be overwritten, so this is a fault, not a refusal.
+  // check_state accepted these bytes, so neither failure can happen in a correct module; the game may
+  // already be overwritten, so each is a fault, not a refusal.
+  if (api->load_state(game, bytes, body.size(), &e) != MPT_MP4_OK) {
     if (faulted != nullptr) *faulted = true;
     return Result::failure("the game module failed a state load it had checked: " + error_text(e));
+  }
+  if (const std::uint64_t at = api->frame(game); at != h.frame) {
+    if (faulted != nullptr) *faulted = true;
+    char buf[160];
+    std::snprintf(buf, sizeof buf,
+                  "the game module failed a state load it had checked: the game is at frame %llu, the state at %llu",
+                  static_cast<unsigned long long>(at), static_cast<unsigned long long>(h.frame));
+    return Result::failure(buf);
   }
   return Result::success();
 }
