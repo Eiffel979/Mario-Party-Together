@@ -25,6 +25,7 @@ struct ProcessRequest {
   std::vector<std::string> argv;              // argv[0] is the program, found on PATH
   std::filesystem::path cwd;                  // empty: inherit
   std::map<std::string, std::string> env;     // added to (or replacing in) the inherited environment
+  std::vector<std::string> unset_env = {};    // inherited variables the program does not get; `env` wins
 };
 
 class ProcessRunner {

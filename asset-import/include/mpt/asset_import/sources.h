@@ -3,7 +3,9 @@
 // Getting each pinned game source onto the user's machine and proving it is the
 // pinned one (ADR 0009 §1):
 // - fetch:    git clone by URL and check out the locked commit into the cache, then
-//             check HEAD, its tree and each submodule gitlink against the lock.
+//             check HEAD, its tree and each submodule gitlink against the lock. The user's
+//             git settings do not change the files: CRLF on Windows and LF elsewhere
+//             wherever the source leaves line endings to the platform.
 // - archive:  a user-supplied, already extracted archive (for example a GitHub zip).
 //             Accepted only if its computed git tree hash equals the lock's tree,
 //             with submodule paths treated as the locked gitlinks. Otherwise refused
@@ -56,10 +58,10 @@ class SourceResolver {
                                         std::string& error);
 
   // For a rebuild from scratch. resolve() trusts a cached checkout that is at the locked commit; git
-  // does not say there whether its files were edited or damaged since. This has git compare the content
-  // of every file of the fetched checkout of `name` with that commit, and fetches the source again if a
-  // file differs, is missing or is extra (ignored ones too). Line endings do not count as a difference:
-  // git may convert them on checkout. The cached checkout is replaced only once the new one is complete.
+  // does not say there whether its files were edited or damaged since, or were written under other git
+  // settings. This compares every byte of the fetched checkout of `name` with what a new checkout would
+  // hold, and fetches the source again if a file differs (also only in its line endings), is missing or
+  // is extra. The cached checkout is replaced only once the new one is complete.
   bool refresh(const SourceLock& lock, std::string_view name, std::string& error);
 
   // Resolves every entry of a lock, for example a host dependency's lock such as
@@ -78,6 +80,10 @@ class SourceResolver {
                                               std::string& error);
   ProcessResult git(const std::filesystem::path& cwd, std::vector<std::string> args,
                     std::map<std::string, std::string> env = {});
+  // git with the settings that decide a checkout's bytes fixed. For fetched sources only: an override
+  // is the developer's own checkout, with their settings.
+  ProcessResult pinned_git(const std::filesystem::path& cwd, std::vector<std::string> args,
+                           std::map<std::string, std::string> env = {});
   bool is_unmodified(const SourcePin& pin, const std::filesystem::path& dir);
   bool check_checkout(const SourcePin& pin, const std::filesystem::path& dir, std::string& error);
 

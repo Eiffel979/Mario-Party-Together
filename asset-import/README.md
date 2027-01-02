@@ -24,9 +24,15 @@ Call it in a process that has not loaded the title's module. That process would 
 
 After every one of these the previous build is still there, and an ordinary build returns it.
 
-**What is made again:** the extracted disc, every object file, the module and the files installed next to it. They go into an empty folder; if leftovers of an interrupted build cannot be deleted, the build stops instead of using them. Git compares every file of the fetched sources with the pinned commit, and a source with a changed, missing or extra file is downloaded again. Without such a change no network is needed.
+**What is made again:** the extracted disc, every object file, the module and the files installed next to it. They go into an empty folder; if leftovers of an interrupted build cannot be deleted, the build stops instead of using them. The fetched sources are compared byte by byte with what a new checkout of the pinned commit would hold, and a source with a changed, missing or extra file is downloaded again. Without such a change no network is needed.
 
-**What is not made again:** what comes with the app or the PC. That is the compiler, the Windows SDK and CRT, the app's own runtime sources, and prebuilt libraries such as Dawn. Folders given as an archive or an override are used as they are. A difference in line endings is not seen in the sources, because git may convert them.
+**What is not made again:** what comes with the app or the PC. That is the compiler, the Windows SDK and CRT, the app's own runtime sources, and prebuilt libraries such as Dawn. Folders given as an archive or an override are used as they are.
+
+### Fetched sources and the player's git settings
+
+Two players must get the same source bytes, whatever their own git settings are, because the build ID does not show a difference. `sources.cpp` (`pinned_settings`) therefore fixes what can change a checkout, for its own git calls only: line endings (CRLF on Windows, LF elsewhere, where the source leaves them to the platform), symbolic links, attributes files, filters such as Git LFS, hooks, templates and sparse checkouts. It also drops variables such as `GIT_DIR`. The player's git configuration is never changed, and the rest of it still applies, such as a proxy. Archives and overrides keep the bytes they have.
+
+An ordinary build trusts a cached checkout that is at the pinned commit. Only a rebuild from scratch compares its bytes.
 
 ### A build in use
 

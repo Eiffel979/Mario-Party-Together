@@ -138,8 +138,10 @@ std::wstring upper(std::wstring text) {
   return text;
 }
 
-// The inherited environment with `overrides` applied, as a CREATE_UNICODE_ENVIRONMENT block.
-std::wstring environment_block(const std::map<std::string, std::string>& overrides) {
+// The inherited environment without `unset` and with `overrides` applied, as a
+// CREATE_UNICODE_ENVIRONMENT block.
+std::wstring environment_block(const std::map<std::string, std::string>& overrides,
+                               const std::vector<std::string>& unset) {
   std::map<std::wstring, std::wstring> vars;  // upper-cased name → "Name=value"
   if (wchar_t* block = GetEnvironmentStringsW()) {
     for (const wchar_t* p = block; *p; p += wcslen(p) + 1) {
@@ -150,6 +152,7 @@ std::wstring environment_block(const std::map<std::string, std::string>& overrid
     }
     FreeEnvironmentStringsW(block);
   }
+  for (const std::string& name : unset) vars.erase(upper(widen(name)));
   for (const auto& [name, value] : overrides) vars[upper(widen(name))] = widen(name) + L"=" + widen(value);
   std::wstring out;
   for (const auto& [key, entry] : vars) {
@@ -195,7 +198,7 @@ ProcessResult SystemProcessRunner::run(const ProcessRequest& request) {
   PROCESS_INFORMATION info{};
 
   std::wstring env;
-  if (!request.env.empty()) env = environment_block(request.env);
+  if (!request.env.empty() || !request.unset_env.empty()) env = environment_block(request.env, request.unset_env);
   const std::wstring cwd = request.cwd.empty() ? std::wstring{} : request.cwd.wstring();
   const BOOL created = CreateProcessW(program->wstring().c_str(), command_line.data(), nullptr, nullptr, TRUE,
                                       CREATE_NO_WINDOW | (env.empty() ? 0 : CREATE_UNICODE_ENVIRONMENT),
@@ -247,6 +250,7 @@ ProcessResult SystemProcessRunner::run(const ProcessRequest& request) {
     const std::size_t eq = entry.find('=');
     if (eq != std::string::npos) vars[entry.substr(0, eq)] = entry;
   }
+  for (const std::string& name : request.unset_env) vars.erase(name);
   for (const auto& [name, value] : request.env) vars[name] = name + "=" + value;
   std::vector<std::string> env_storage;
   for (const auto& [name, entry] : vars) env_storage.push_back(entry);

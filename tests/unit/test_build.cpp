@@ -6,6 +6,7 @@
 #include <iterator>
 #include <stdexcept>
 #include <cstdint>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -167,11 +168,9 @@ class FakeGit final : public ProcessRunner {
       return r;
     }
     if (has("read-tree")) return r;
-    if (has("status") && has("--ignored")) {  // against a new index: by content
-      TreeHashOptions options;
-      options.modes = kSourceModes;
-      if (repo != repos.end()) options.gitlinks = repo->second.gitlinks;
-      r.output = tree_of(request.cwd, options) == read_text(git_dir / "fake_tree") ? "" : " M src/game.c\n";
+    if (has("checkout-index")) {
+      if (repo == repos.end()) return fail(r, "fatal: missing objects");
+      write_tree(request.cwd / a.back().substr(std::string_view("--prefix=").size()), repo->second.files);
       return r;
     }
     if (has("status")) {
@@ -597,6 +596,170 @@ TEST_CASE("overrides are used as they are and marked unpinned unless they match"
   CHECK_FALSE(resolver.resolve(lock, "gamesrc", {SourceOrigin::override_dir, tmp.path() / "missing"}, error).has_value());
 }
 
+namespace {
+
+// What a file that leaves its line endings to the platform (text=auto) holds in a fetched source.
+std::string platform_text(const std::string& lf) {
+#ifdef _WIN32
+  std::string out;
+  for (const char c : lf) {
+    if (c == '\n') out += '\r';
+    out += c;
+  }
+  return out;
+#else
+  return lf;
+#endif
+}
+
+// Sets an environment variable of this process, and so of the git it starts, until the end of the scope.
+class ScopedEnv {
+ public:
+  ScopedEnv(std::string name, const std::string& value) : name_(std::move(name)) {
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable : 4996)  // getenv: one thread, and the value is copied at once
+#endif
+    if (const char* old = std::getenv(name_.c_str())) old_ = old;
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
+    set(value);
+  }
+  ScopedEnv(const ScopedEnv&) = delete;
+  ScopedEnv& operator=(const ScopedEnv&) = delete;
+  ~ScopedEnv() { set(old_); }
+
+ private:
+  void set(const std::string& value) const {  // empty: remove
+#ifdef _WIN32
+    _putenv_s(name_.c_str(), value.c_str());
+#else
+    if (value.empty()) {
+      unsetenv(name_.c_str());
+    } else {
+      setenv(name_.c_str(), value.c_str(), 1);
+    }
+#endif
+  }
+  std::string name_;
+  std::string old_;
+};
+
+// Every file of a checkout outside .git, with its bytes.
+std::map<std::string, std::string> files_of(const fs::path& dir) {
+  std::map<std::string, std::string> out;
+  for (fs::recursive_directory_iterator it(dir), end; it != end; ++it) {
+    if (it.depth() == 0 && it->path().filename() == ".git") {
+      it.disable_recursion_pending();
+    } else if (it->is_regular_file()) {
+      out[it->path().lexically_relative(dir).generic_string()] = read_text(it->path());
+    }
+  }
+  return out;
+}
+
+}  // namespace
+
+TEST_CASE("a player's own git settings do not change the fetched files (P2-23)" *
+          doctest::description("skips if git is absent")) {
+  if (!find_program("git")) {
+    MESSAGE("git not found; skipping the git settings test");
+    return;
+  }
+  const TempDir tmp;
+  SystemProcessRunner runner;
+  auto git = [&](const fs::path& cwd, std::vector<std::string> args) {
+    ProcessRequest request;
+    request.argv = {"git"};
+    request.argv.insert(request.argv.end(), args.begin(), args.end());
+    request.cwd = cwd;
+    const ProcessResult r = runner.run(request);
+    REQUIRE_MESSAGE(r.ok(), r.output);
+    return r.output.substr(0, r.output.find_last_not_of("\r\n") + 1);
+  };
+  const fs::path upstream = tmp.path() / "upstream";
+  const std::map<std::string, std::string> stored = {
+      {".gitattributes", "* text=auto\n*.sh text eol=lf\n*.dat filter=synthetic\n"},
+      {"src/game.c", "int a;\nint b;\n"},
+      {"src/game.h", "#define A\n"},
+      {"run.sh", "echo synthetic\n"},
+      {"table.dat", "data\n"},
+  };
+  write_tree(upstream, stored);
+  git(upstream, {"init", "-q"});
+  git(upstream, {"-c", "core.autocrlf=false", "add", "-A"});
+  git(upstream, {"-c", "user.name=Synthetic Test", "-c", "user.email=synthetic@example.invalid", "-c",
+                 "commit.gpgsign=false", "commit", "-q", "-m", "synthetic"});
+  const std::string commit = git(upstream, {"rev-parse", "HEAD"});
+  const std::string upstream_path = upstream.generic_string();
+  const std::string url = std::string("file://") + (upstream_path.starts_with("/") ? "" : "/") + upstream_path;
+  LockParseOptions local;
+  local.allow_file_urls = true;
+  const SourceLock lock = parse_lock(R"({"lock_version":1,"sources":[{"name":"gamesrc","repo":")" + url +
+                                         R"(","commit":")" + commit + R"(","license":"CC0-1.0"}]})",
+                                     local);
+  std::map<std::string, std::string> expected = stored;
+  for (auto& [name, text] : expected) {
+    if (name != "run.sh") text = platform_text(text);
+  }
+
+  // A player's configuration, in files of this test that only these variables name. The real global and
+  // system configuration are not touched.
+  const fs::path settings = tmp.path() / "settings";
+#ifdef _WIN32
+  const std::string other_eol = "lf";
+#else
+  const std::string other_eol = "crlf";
+#endif
+  write_text(settings / "attributes", "*.h -text\n*.sh text eol=crlf\n*.c text eol=" + other_eol + "\n");
+  write_text(settings / "hooks" / "post-checkout", "#!/bin/sh\necho hook > hook.txt\n");
+  fs::permissions(settings / "hooks" / "post-checkout", fs::perms::owner_all);
+  write_text(settings / "template" / "info" / "attributes", "* -text\n");
+  const std::string at = settings.generic_string();
+  write_text(settings / "gitconfig", "[core]\n\teol = " + other_eol + "\n\tautocrlf = input\n\tattributesFile = \"" + at +
+                                         "/attributes\"\n\thooksPath = \"" + at + "/hooks\"\n" +
+                                         "[init]\n\ttemplateDir = \"" + at + "/template\"\n" +
+                                         "[filter \"synthetic\"]\n\tsmudge = echo smudged\n");
+  const fs::path cache = tmp.path() / "sources";
+  const fs::path checkout = cache / "gamesrc" / commit;
+  SourceResolver resolver(cache, runner);
+  std::string error;
+
+  SUBCASE("without them") {
+    REQUIRE_MESSAGE(resolver.resolve(lock, "gamesrc", {}, error).has_value(), error);
+    CHECK(files_of(checkout) == expected);
+  }
+  SUBCASE("with a global configuration") {
+    const ScopedEnv global("GIT_CONFIG_GLOBAL", (settings / "gitconfig").string());
+    REQUIRE(git(upstream, {"config", "core.eol"}) == other_eol);  // git reads our file
+    REQUIRE_MESSAGE(resolver.resolve(lock, "gamesrc", {}, error).has_value(), error);
+    CHECK(files_of(checkout) == expected);
+    git(checkout, {"config", "--unset", "core.eol"});  // like a checkout of an earlier version
+    write_text(checkout / ".git" / "marker", "x");
+    CHECK_MESSAGE(resolver.refresh(lock, "gamesrc", error), error);
+    CHECK(fs::exists(checkout / ".git" / "marker"));  // and the check agrees: no second download
+  }
+  SUBCASE("with git's own variables set, as inside a git hook") {
+    const ScopedEnv source("GIT_ATTR_SOURCE", std::string(40, '1'));
+    const ScopedEnv dir("GIT_DIR", (tmp.path() / "elsewhere").string());
+    const ScopedEnv index("GIT_INDEX_FILE", (tmp.path() / "elsewhere_index").string());
+    REQUIRE_MESSAGE(resolver.resolve(lock, "gamesrc", {}, error).has_value(), error);
+    CHECK(files_of(checkout) == expected);
+  }
+  SUBCASE("a checkout made under other settings is replaced by a forced rebuild") {
+    git({}, {"-c", "core.autocrlf=false", "-c", "core.eol=" + other_eol, "clone", "-q", "--no-checkout", url,
+             checkout.string()});
+    git(checkout, {"-c", "core.autocrlf=false", "-c", "core.eol=" + other_eol, "checkout", "-q", "--detach", commit});
+    REQUIRE(files_of(checkout) != expected);
+    // An ordinary build looks at the commit only.
+    REQUIRE_MESSAGE(resolver.resolve(lock, "gamesrc", {}, error).has_value(), error);
+    CHECK(files_of(checkout) != expected);
+    CHECK_MESSAGE(resolver.refresh(lock, "gamesrc", error), error);
+    CHECK(files_of(checkout) == expected);
+  }
+}
+
 TEST_CASE("fetching from a local git repository works end to end" * doctest::description("skips if git is absent")) {
   if (!find_program("git")) {
     MESSAGE("git not found; skipping the local fetch test");
@@ -641,9 +804,7 @@ TEST_CASE("fetching from a local git repository works end to end" * doctest::des
   const auto fetched = resolver.resolve(lock, "gamesrc", {}, error);
   REQUIRE_MESSAGE(fetched.has_value(), error);
   CHECK(fetched->pinned);
-  std::string text = read_text(fetched->dir / "src" / "game.c");
-  std::erase(text, '\r');  // text=auto gives the platform's line endings
-  CHECK(text == kSourceFiles.at("src/game.c"));
+  CHECK(read_text(fetched->dir / "src" / "game.c") == platform_text(kSourceFiles.at("src/game.c")));
 
   // A rebuild from scratch (P2-23) keeps an untouched checkout and replaces a changed one. A file put
   // next to git's own shows which happened: a new clone does not have it.
