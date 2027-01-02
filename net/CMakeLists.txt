@@ -79,6 +79,7 @@ mpt_set_warnings(mpt_net_lockstep)
 # mpt_net_lobby  the handshake and lobby messages and the host's join checks (ADR 0015 §3.1-3.2,
 #                P2-34).
 add_library(mpt_net_lobby
+  src/lobby/auto_delay.cpp
   src/lobby/lobby.cpp
   src/lobby/messages.cpp
   src/lobby/session_gate.cpp
@@ -176,6 +177,7 @@ if(MPT_BUILD_TESTS)
 
   add_executable(mpt_net_lobby_tests
     tests/main.cpp
+    tests/test_auto_delay.cpp
     tests/test_lobby_messages.cpp
     tests/test_lobby.cpp
     tests/test_lobby_session.cpp
