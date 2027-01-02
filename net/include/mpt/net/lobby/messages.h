@@ -5,7 +5,7 @@
 // bounded span and refuses anything its encoder would not write, so an accepted body re-encodes to
 // the same bytes (fuzzed, §2.4). No allocation is sized by a peer's value beyond the caps below.
 //
-//   0x0101 Hello         joiner -> host  who the joiner is (§3.1)
+//   0x0101 Hello         joiner -> host  who the joiner is (§3.1), with its module's SHA-256 (#189)
 //   0x0102 Welcome       host -> joiner  {peer_id u16}: 1-65535, never reused in a room
 //   0x0103 Refuse        host -> joiner  {reason u8, host_value str8}, then close
 //   0x0104 LobbyState    host -> peer    seats, readiness, pings, the offer's hash and save mode
@@ -96,7 +96,8 @@ struct Hello {
   std::string platform;  // 1-32 of [a-z0-9_-], e.g. "windows-x64"
   TitleId title = TitleId::mp4;
   Sha256 dump_sha256{};
-  Sha256 build_id{};
+  Sha256 build_id{};       // SHA-256 of the printed build ID's ASCII bytes (#189 item 5), never shown as the ID
+  Sha256 module_sha256{};  // the game module file this process loaded (#189); all zero is malformed
   bool unpinned = false;
   Role role = Role::player;
   PeerTag peer_tag{};
@@ -131,8 +132,9 @@ enum class RefuseReason : std::uint8_t {
   host_values = 18,  // the peer's side: it refused one of the host's values (§3.2.4)
   role = 19,         // a spectator: reserved, refused in Phase 2 (R-4)
   in_session = 20,   // the room has started (or is starting) its session: no joins until it ends
+  module = 21,       // equal build IDs, but other module bytes (#189)
 };
-inline constexpr std::uint8_t kMaxRefuseReason = 20;
+inline constexpr std::uint8_t kMaxRefuseReason = 21;
 // Whether a reason compares a value (so Refuse carries the host's), or compares nothing.
 bool refuseCarriesValue(RefuseReason r);
 
@@ -292,7 +294,8 @@ struct HostIdentity {
   std::string platform;
   TitleId title = TitleId::mp4;
   Sha256 dump_sha256{};
-  Sha256 build_id{};
+  Sha256 build_id{};       // as in Hello
+  Sha256 module_sha256{};  // the host's own module; left all zero, it refuses every joiner
 };
 
 // Whether peers on another OS or CPU may join. False until E3c is met; turning it on is an

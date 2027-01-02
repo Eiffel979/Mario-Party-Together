@@ -23,6 +23,7 @@
 #include "mpt/ui/launcher.h"
 #include "net_words.h"
 #include "overlay.h"
+#include "temp_root.h"
 #include "ui_host.h"
 
 using namespace mpt;
@@ -56,7 +57,7 @@ struct App {
   shell::SessionStatus session;
   std::optional<NetStatus> net;
   std::vector<NetCommand> asked;
-  fs::path user_dir = fs::temp_directory_path() / "mpt_ui_net_screens_tests";
+  fs::path user_dir = mpt::ui::test::temp_root() / "mpt_ui_net_screens_tests";
   std::unique_ptr<shell::IOverlay> overlay;
   std::uint64_t tick = 0;
 

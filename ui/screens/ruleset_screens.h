@@ -21,6 +21,7 @@
 #include "mpt/core/title_id.h"
 #include "mpt/ui/model/launcher_flow.h"
 #include "mpt/ui/model/nav_repeat.h"
+#include "mpt/ui/model/prompts.h"
 #include "mpt/ui/model/ruleset_choice.h"
 #include "mpt/ui/model/ruleset_editor.h"
 #include "mpt/ui/model/ruleset_store.h"
@@ -32,7 +33,7 @@ namespace mpt::ui {
 // "&lt;" into "<", so an ampersand is escaped to show the text exactly as it is.
 Rml::String plain_text(std::string_view text);
 
-class RulesetScreens {
+class RulesetScreens final : public Prompts {
  public:
   // Opens a folder (folder_target) in the system's file manager; false when it could not.
   using FolderOpener = std::function<bool(const std::string&)>;
@@ -56,13 +57,18 @@ class RulesetScreens {
   bool adjust(Rml::Element* focus, std::int64_t steps);
   void on_text(std::string_view typed);
   void on_erase();
+  void on_paste(std::string_view text);
+  const std::string& typed() const { return entry_.text(); }  // for tests
   // A file dropped on the picker. False when the screen does not take files.
   bool on_file(const std::filesystem::path& file);
   void on_window_focus();  // files may have been added or changed meanwhile
   // Before each update: reads the folder again when it may have changed and the picker or a
   // ruleset is on screen, and leaves a ruleset whose file is gone.
   void follow_files();
-  // Counts the questions, so that one after another on the same screen gets a fresh focus.
+  // The text and question screens are for the whole launcher.
+  void prompt(TextPrompt prompt) override;
+  void question(Question question) override { ask(std::move(question.title), std::move(question.text), std::move(question.options), question.back); }
+  // Counts the questions and the texts to type, so that one after another on the same screen gets a fresh focus.
   std::size_t questions() const { return questions_; }
   // The heading of the list part on screen, shown above the list (backend focus_rml.h).
   void set_group(const Rml::String& group) { set("list_group", view_.group, group); }
@@ -79,10 +85,7 @@ class RulesetScreens {
     bool section = false, disabled = false, adjustable = false, set = false, start = false;
     bool operator==(const Row&) const = default;
   };
-  struct Option {  // a button of the confirm screen
-    std::string label;
-    std::function<void()> run;
-  };
+  using Option = QuestionOption;
   struct View {
     std::vector<Card> cards;
     std::vector<Rml::String> new_titles;
@@ -95,7 +98,9 @@ class RulesetScreens {
     std::vector<Row> ed_rows, pool_rows;
     bool ed_bad = false;
     Rml::String pool_error, pool_note;
-    Rml::String text_title, text_value, text_count, text_error;
+    Rml::String text_title, text_hint, text_value, text_count, text_error;
+    bool text_paste = false;
+    Rml::String use_label, chosen_label;
     std::vector<Rml::String> text_keys;
     Rml::String ask_title, ask_text;
     std::vector<Rml::String> ask_options;
@@ -140,10 +145,8 @@ class RulesetScreens {
   bool stale_ = false;      // the folder may have changed since it was read
   std::string message_;
   std::string error_;
-  std::string text_title_;
+  TextPrompt text_;  // `text` is in entry_
   std::string text_error_;
-  // Takes the text; returns why it can't be used, or empty when it moved on.
-  std::function<std::string(const std::string&)> text_done_;
   std::string ask_title_;
   std::string ask_text_;
   std::vector<Option> ask_options_;

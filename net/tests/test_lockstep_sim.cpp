@@ -82,6 +82,22 @@ struct HaltingStepper final : IStepper {
   std::uint64_t halt_at;
 };
 
+// Saves like a runtime that is not running: a SaveState without data.
+struct EmptySaveStepper final : IStepper {
+  explicit EmptySaveStepper(test::FakeRuntime& r) : runtime(r) {}
+  bool step(const InputFrame& in) override {
+    runtime.stepFrame(in);
+    return true;
+  }
+  std::uint64_t stateHash() override { return runtime.stateHash(); }
+  std::optional<SaveState> saveState() override {
+    SaveState s = runtime.saveState();
+    s.data.clear();
+    return s;
+  }
+  test::FakeRuntime& runtime;
+};
+
 // Steps like RuntimeStepper but reports a Director digest that differs from frame `from` on, as
 // a peer whose party logic diverged while the game state did not would.
 struct DigestStepper final : IStepper {
@@ -129,6 +145,7 @@ struct PartyOptions {
   // This peer steps like everyone else but reports a different hash once it has loaded a state.
   std::optional<std::size_t> lies_after_load;
   std::uint64_t max_transfer_frame = kMaxTransferFrame;  // HostRecovery's (A8)
+  bool host_saves_nothing = false;  // the host's saveState() gives an empty state (#212)
 };
 
 struct Party {
@@ -211,6 +228,7 @@ struct Party {
       p.custom = std::make_unique<DivergingStepper>(p.runtime, UINT64_MAX, UINT64_MAX, true);
     }
     if (options.host_halts_at) host->custom = std::make_unique<HaltingStepper>(host->runtime, *options.host_halts_at);
+    if (options.host_saves_nothing) host->custom = std::make_unique<EmptySaveStepper>(host->runtime);
     seats[0] = Seat{SeatKind::human, kHostPeer};
     for (std::size_t i = 0; i < kMaxPlayers - 1; ++i) {
       seats[i + 1] = i < peer_count ? Seat{SeatKind::human, static_cast<PeerId>(i + 1)} : Seat{SeatKind::cpu, kHostPeer};
@@ -244,6 +262,7 @@ struct Party {
     for (std::size_t i = 0; i < peer_count; ++i) peer_drivers.push_back(makePeerDriver(i, *peers[i], peer_conn[i]));
 
     identity.build_id.fill(0x42);
+    identity.module_sha256.fill(0x43);
     identity.platform = 1;
     identity.title = TitleId::mp4;
     identity.state_format_version = host->runtime.saveState().format_version;
@@ -1338,6 +1357,88 @@ TEST_CASE("net_sim_fake lan (#167 A7): a Resume for another frame than the pause
       CHECK(peer.state() == SessionState::ended);
       CHECK(peer.endReason() == EndReason::malformed);
     }
+  }
+}
+
+TEST_CASE("net_sim_fake lan (#189): a state from another module is refused with the runtime unchanged") {
+  PartyOptions opts;
+  opts.recovery = true;
+  opts.diverge = std::pair<std::size_t, std::uint64_t>{1, 150};
+  opts.diverge_until = 155;  // one that the host's state would fix
+  Party party(101, "lan", 2, opts);
+  StateIdentity other = party.identity;
+  other.module_sha256[31] ^= 1;
+  PeerDriver& peer = *party.peer_drivers[1];
+  peer.enableRecovery(PeerRecovery{other, &party.compressor, JoinKind::private_room, false, 600, {}});
+  Process& proc = *party.peers[1];
+  REQUIRE(runUntil(party, 3000, [&] { return peer.state() == SessionState::ended; }));
+  CHECK(peer.endReason() == EndReason::host_values);
+  // Still at the last frame it stepped, with its own diverged state.
+  REQUIRE(peer.trail().size() > 155);
+  CHECK(proc.runtime.stateHash() == peer.trail().back());
+  CHECK(peer.trail().back() != party.host_driver->trail()[peer.trail().size() - 1]);
+  CHECK_FALSE(static_cast<DivergingStepper&>(*proc.custom).loaded);
+  // It left; the peers with the host's module took the state.
+  party.ticks(60);
+  CHECK(party.host_driver->recoveries() == 1);
+  CHECK(party.host_driver->syncing() == 0);
+  CHECK(party.peer_drivers[0]->awaitingResume().has_value());
+  CHECK(party.peer_drivers[2]->awaitingResume().has_value());
+}
+
+TEST_CASE("net_sim_fake lan (#189): a returning player refuses another module's state on its header alone") {
+  for (const int change : {0, 1, 2}) {  // the host's module, another one, none
+    CAPTURE(change);
+    PartyOptions opts;
+    opts.recovery = true;
+    Party party(103, "lan", 2, opts);
+    party.runFrames(100);
+    HostileRejoin r(party, JoinKind::private_room);
+    const std::uint64_t before = r.proc->runtime.stateHash();
+    TransferBegin h = stateFor(party, 1, 50).header;
+    h.purpose = TransferPurpose::rejoin;
+    if (change == 1) h.module_sha256[0] ^= 1;
+    if (change == 2) h.module_sha256 = {};
+    // No chunk ever follows: the peer that takes the header waits for them.
+    REQUIRE(party.host->endpoint.sendReliable(r.host_side, type(RecoveryMsg::transfer_begin), encodeTransferBegin(h), true));
+    r.ticks(30);
+    CHECK(r.proc->runtime.stateHash() == before);
+    if (change == 0) {
+      CHECK(r.driver->state() != SessionState::ended);
+    } else {
+      CHECK(r.driver->state() == SessionState::ended);
+      CHECK(r.driver->endReason() == (change == 1 ? EndReason::host_values : EndReason::malformed));
+    }
+  }
+}
+
+TEST_CASE("net_sim_fake lan (#212): a host whose saveState() gives no data ends on a desync and refuses a rejoin") {
+  {
+    PartyOptions opts;
+    opts.recovery = true;
+    opts.host_saves_nothing = true;
+    opts.diverge = std::pair<std::size_t, std::uint64_t>{1, 150};
+    opts.diverge_until = 155;  // one that a recovery would fix
+    Party party(105, "lan", 2, opts);
+    REQUIRE(runUntil(party, 3000, [&] { return party.host_driver->state() == SessionState::ended; }));
+    CHECK(party.host_driver->endReason() == EndReason::desync);
+    CHECK(party.host_driver->recoveries() == 0);
+    CHECK(party.host_driver->syncing() == 0);
+  }
+  {
+    PartyOptions opts;
+    opts.recovery = true;
+    opts.host_saves_nothing = true;
+    Party party(107, "lan", 2, opts);
+    party.runFrames(300);
+    party.peer_drivers[0]->leave();
+    REQUIRE(runUntil(party, 120, [&] { return party.host_driver->state() == SessionState::paused; }));
+    CHECK_FALSE(party.rejoin(0, JoinKind::private_room));
+    CHECK(party.host_driver->syncing() == 0);
+    // A public player needs no state, so it still comes back.
+    CHECK(party.rejoin(0, JoinKind::public_room));
+    REQUIRE(runUntil(party, 600, [&] { return party.host_driver->lastResume().has_value(); }));
+    CHECK(party.host_driver->state() == SessionState::running);
   }
 }
 

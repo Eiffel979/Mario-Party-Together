@@ -202,6 +202,7 @@ TEST_CASE("a zstd transfer crosses in chunks and is refused over the compressed 
   ZstdCompressor z;
   StateIdentity id;
   id.build_id.fill(0xB1);
+  id.module_sha256.fill(0xB2);
   id.platform = 1;
   id.state_format_version = 3;
   id.state_raw_cap = 8 << 20;

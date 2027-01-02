@@ -13,6 +13,7 @@
 #include "mpt/ui/model/ruleset_store.h"
 #include "mpt/ui/model/text_entry.h"
 #include "ruleset_fixture.h"
+#include "temp_root.h"
 
 using namespace mpt;
 using namespace mpt::ui;
@@ -25,7 +26,7 @@ using State = RulesetEntry::State;
 namespace {
 
 struct Folder {
-  fs::path base = fs::temp_directory_path() / "mpt_ui_ruleset_store_tests";
+  fs::path base = mpt::ui::test::temp_root() / "mpt_ui_ruleset_store_tests";
   fs::path dir = base / "rulesets";
   fs::path choice = base / "choice.json";
   bool fail_writes = false;
@@ -333,7 +334,7 @@ TEST_CASE("a choice file that is damaged, or can't be written") {
 }
 
 TEST_CASE("the target for the file manager is the folder itself") {
-  const std::string target = folder_target(fs::temp_directory_path() / "a b%" / "rulesets");
+  const std::string target = folder_target(mpt::ui::test::temp_root() / "a b%" / "rulesets");
 #ifdef _WIN32
   CHECK(target.ends_with("\\a b%\\rulesets\\"));
 #else
@@ -345,7 +346,7 @@ TEST_CASE("the target for the file manager is the folder itself") {
 TEST_CASE("adding a shared file copies it under a free name, and refuses a bad one") {
   Folder f;
   RulesetStore s = f.store();
-  const fs::path outside = fs::temp_directory_path() / "mpt_ui_ruleset_shared.json";
+  const fs::path outside = mpt::ui::test::temp_root() / "mpt_ui_ruleset_shared.json";
   std::ofstream(outside, std::ios::binary) << file_text("Plain", R"(,"stars":{"cost":20})");
   std::string id;
   REQUIRE(s.import_file(outside, id).ok());

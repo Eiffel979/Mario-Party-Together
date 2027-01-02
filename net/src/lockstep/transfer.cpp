@@ -29,6 +29,7 @@ std::vector<std::byte> encodeTransferBegin(const TransferBegin& v) {
   w.u32(v.format_version);
   w.u64(v.frame);
   w.bytes(std::as_bytes(std::span(v.build_id)));
+  w.bytes(std::as_bytes(std::span(v.module_sha256)));
   w.u8(v.platform);
   w.u64(v.raw_size);
   w.u64(v.compressed_size);
@@ -47,6 +48,7 @@ std::optional<TransferBegin> decodeTransferBegin(std::span<const std::byte> body
   v.format_version = r.u32();
   v.frame = r.u64();
   const auto build = r.bytes(32);
+  const auto module = r.bytes(32);
   v.platform = r.u8();
   v.raw_size = r.u64();
   v.compressed_size = r.u64();
@@ -57,8 +59,11 @@ std::optional<TransferBegin> decodeTransferBegin(std::span<const std::byte> body
   if (v.kind != TransferKind::state && (v.title != 0 || v.format_version != 0)) return std::nullopt;
   for (std::size_t i = 0; i < 32; ++i) {
     v.build_id[i] = std::to_integer<std::uint8_t>(build[i]);
+    v.module_sha256[i] = std::to_integer<std::uint8_t>(module[i]);
     v.sha256[i] = std::to_integer<std::uint8_t>(sha[i]);
   }
+  // A state names its module, and nothing else does (#189).
+  if ((v.kind == TransferKind::state) == (v.module_sha256 == Sha256{})) return std::nullopt;
   return v;
 }
 
@@ -204,6 +209,7 @@ OutgoingTransfer makeTransfer(std::uint32_t id, TransferKind kind, TransferPurpo
   t.header.format_version = format_version;
   t.header.frame = frame;
   t.header.build_id = identity.build_id;
+  if (kind == TransferKind::state) t.header.module_sha256 = identity.module_sha256;
   t.header.platform = identity.platform;
   t.header.raw_size = raw.size();
   t.header.sha256 = crypto::sha256(raw);
@@ -236,6 +242,8 @@ TransferCheck checkTransfer(const TransferBegin& h, const StateIdentity& identit
       if (h.title != static_cast<std::uint8_t>(identity.title) || h.format_version != identity.state_format_version) {
         return TransferCheck::wrong_build;
       }
+      // A state holds code addresses of the module it was saved in (#189).
+      if (h.module_sha256 != identity.module_sha256) return TransferCheck::wrong_build;
       raw_cap = identity.state_raw_cap;
       compressed_cap = kStateCompressedCap;
       break;

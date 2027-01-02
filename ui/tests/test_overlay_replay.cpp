@@ -35,6 +35,7 @@
 #include "overlay.h"
 #include "shell/fake_title.h"
 #include "support/fake_party_script.h"
+#include "temp_root.h"
 #include "ui_host.h"
 
 using namespace mpt;
@@ -160,7 +161,7 @@ struct Harness {
   std::size_t bright_pixels = 0;  // from the last draw() with read-back
 
   explicit Harness(SdlVideo& v) : video(v) {
-    user_dir = std::filesystem::temp_directory_path() / "mpt_ui_overlay_tests";
+    user_dir = mpt::ui::test::temp_root() / "mpt_ui_overlay_tests";
     std::filesystem::remove_all(user_dir);
     UiHost host;
     host.commands = &shell;
@@ -636,6 +637,7 @@ struct ScreenData {
   bool has_turn = false, end_pending = false;
   Rml::String end_heading, end_detail, end_replay;
   bool online_ok = true;
+  std::vector<Rml::String> online_titles;
 };
 
 class ScreenContext {
@@ -667,6 +669,7 @@ class ScreenContext {
     c.RegisterArray<std::vector<FileRow>>();
     c.RegisterArray<std::vector<DeviceRow>>();
     c.RegisterArray<std::vector<PortRow>>();
+    c.RegisterArray<std::vector<Rml::String>>();
     ScreenData& d = data;
     c.Bind("titles", &d.titles);
     c.Bind("has_titles", &d.has_titles);
@@ -697,9 +700,10 @@ class ScreenContext {
     c.Bind("end_detail", &d.end_detail);
     c.Bind("end_replay", &d.end_replay);
     c.Bind("online_ok", &d.online_ok);
+    c.Bind("online_titles", &d.online_titles);
     for (const char* name : {"back", "exit_app", "add_dump", "play", "browse_native", "browse_list", "file_open",
                              "import_cancel", "import_retry", "import_library", "import_play", "seat_cycle", "seat_quick",
-                             "start_party", "end_library", "resume", "quit_library", "rulesets", "online_error"}) {
+                             "start_party", "end_library", "resume", "quit_library", "rulesets", "online_error", "play_online"}) {
       c.BindEventCallback(name, [](Rml::DataModelHandle, Rml::Event&, const Rml::VariantList&) {});
     }
   }

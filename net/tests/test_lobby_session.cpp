@@ -69,6 +69,7 @@ lb::Hello helloFor(const lb::HostIdentity& h, std::uint8_t tag) {
   x.title = h.title;
   x.dump_sha256 = h.dump_sha256;
   x.build_id = h.build_id;
+  x.module_sha256 = h.module_sha256;
   x.peer_tag.fill(tag);
   return x;
 }
@@ -91,6 +92,7 @@ TEST_CASE("net_sim_fake_lobby: a lobby's start runs lockstep in step on every pe
   config.identity.platform = "windows-x64";
   config.identity.dump_sha256.fill(1);
   config.identity.build_id.fill(2);
+  config.identity.module_sha256.fill(4);
   config.seed = 0xFEED;
   config.input_delay = 3;
   {
@@ -190,6 +192,7 @@ HandoverResult handoverRoom(std::uint64_t seed, const char* profile) {
   config.identity.platform = "windows-x64";
   config.identity.dump_sha256.fill(1);
   config.identity.build_id.fill(2);
+  config.identity.module_sha256.fill(4);
   config.seed = seed;
   config.input_delay = static_cast<std::uint8_t>(2 + seed % 6);
   {

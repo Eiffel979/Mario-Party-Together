@@ -1,0 +1,28 @@
+<rml>
+<head>
+  <title>Online rooms</title>
+  <link type="text/rcss" href="../assets/theme.rcss"/>
+</head>
+<body class="dense" data-model="ui">
+  <h1>{{op_title}}</h1>
+  <div class="actions">
+    <div class="btn" data-for="it, i : op_items" data-event-click="op_press(i)" data-attr-item="i" autofocus="">{{it.label}}</div>
+  </div>
+  <p data-for="l : op_lines"><span class="toned" data-attr-tone="l.tone">{{l.text}}</span></p>
+
+  <div class="list tall snap">
+    <div class="btn card" data-for="r, i : op_cards" data-event-click="op_card(i)" data-attr-card="i">
+      <p class="name">{{r.label}}</p>
+      <p class="detail small">{{r.detail}}</p>
+      <p class="small toned" data-attr-tone="r.tone">{{r.note}}</p>
+    </div>
+    <div class="tail"></div>
+  </div>
+
+  <div class="hints">
+    <span class="hint"><span class="glyph south"><span class="d n"></span><span class="d w"></span><span class="d e"></span><span class="d s"></span></span>Select</span>
+    <span class="hint"><span class="glyph west"><span class="d n"></span><span class="d w"></span><span class="d e"></span><span class="d s"></span></span>Refresh</span>
+    <span class="hint"><span class="glyph east"><span class="d n"></span><span class="d w"></span><span class="d e"></span><span class="d s"></span></span>Back</span>
+  </div>
+</body>
+</rml>

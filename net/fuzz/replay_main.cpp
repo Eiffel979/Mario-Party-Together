@@ -116,6 +116,7 @@ std::vector<Bytes> seeds() {
   hello.core_contract_version = 1;
   hello.platform = "windows-x64";
   hello.dump_sha256[0] = 0xAB;
+  hello.module_sha256[0] = 0xCD;
   hello.peer_tag[3] = 7;
   out.push_back(toU8(lb::encodeHello(hello)));
   hello.unpinned = true;
@@ -130,6 +131,7 @@ std::vector<Bytes> seeds() {
   rk[31] = 0xC3;
   out.push_back(toU8(lb::encodeRejoinKey(rk)));
   out.push_back(toU8(lb::encodeRefuse(lb::Refuse{lb::RefuseReason::dump, std::string(64, 'a')})));
+  out.push_back(toU8(lb::encodeRefuse(lb::Refuse{lb::RefuseReason::module, std::string(64, 'b')})));
   out.push_back(toU8(lb::encodeWelcome(300)));
   lb::LobbyState state;
   state.input_delay = 3;
@@ -166,14 +168,16 @@ std::vector<Bytes> seeds() {
   out.push_back(toU8(zstd.compress({})));
   ls::TransferBegin begin;
   begin.transfer_id = 5;
+  begin.module_sha256[0] = 0xCD;
   begin.raw_size = transfer_body.size();
   begin.compressed_size = frame.size();
   out.push_back(toU8(ls::encodeTransferBegin(begin)));
   out.push_back(toU8(ls::encodeTransferChunk(5, 0, frame)));
   out.push_back(toU8(ls::encodeRejoinAccepted(ls::RejoinAccepted{4, 9, 1234})));  // item 17
   out.push_back(toU8(ls::encodeRejoinAccepted(ls::RejoinAccepted{15, 0, 0})));
-  // The lobby's save media (P2-34 item 7): kind save_media for lobby_start, frame 0, no build.
+  // The lobby's save media (P2-34 item 7): kind save_media for lobby_start, frame 0, no build or module.
   ls::TransferBegin media = begin;
+  media.module_sha256 = {};
   media.kind = ls::TransferKind::save_media;
   media.purpose = ls::TransferPurpose::lobby_start;
   media.sha256[0] = 0x5A;
