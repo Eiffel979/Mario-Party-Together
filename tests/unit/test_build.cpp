@@ -771,7 +771,12 @@ TEST_CASE("a player's own git settings do not change the fetched files (P2-23)" 
     // The system's attributes file cannot be tried out without changing the real one, so this looks at
     // what git is told.
     REQUIRE(recorded.requests.size() > 4);
-    for (const ProcessRequest& request : recorded.requests) CHECK(request.env.at("GIT_ATTR_NOSYSTEM") == "1");
+    // The same for sparse checkouts: today's git leaves files out only with a pattern file, which a new
+    // clone without a template does not have.
+    for (const ProcessRequest& request : recorded.requests) {
+      CHECK(request.env.at("GIT_ATTR_NOSYSTEM") == "1");
+      CHECK(std::find(request.argv.begin(), request.argv.end(), "core.sparseCheckout=false") != request.argv.end());
+    }
   }
   SUBCASE("with traces on") {
     const ScopedEnv trace("GIT_TRACE", "1");
