@@ -192,6 +192,7 @@ TEST_CASE("online room: calling a start off") {
     FakeOnlineRoom room;
     enter_as_guest(room, false);
     room.host_starts();
+    after_tick(room);
     room.boot_ends(true);
     CHECK(after_tick(room).lobby.start.cancel_leaves_room);
     room.cancel_start();
@@ -288,4 +289,102 @@ TEST_CASE("online room: the check finds a broken snapshot") {
   s = good;
   s.browse.rooms.push_back({.id = "a", .difference = {"<b>", ""}});
   CHECK_FALSE(contract_violation(s).empty());
+  s = good;
+  s.browse.rooms = {{.id = "a"}, {.id = "b"}, {.id = "a"}};
+  CHECK_FALSE(contract_violation(s).empty());
+  s = good;
+  s.connection.manual_port_changeable = true;  // with a guest connected
+  CHECK_FALSE(contract_violation(s).empty());
+  s = good;
+  s.lobby.seats[0].devices.clear();
+  CHECK_FALSE(contract_violation(s).empty());
+  s = good;
+  s.lobby.invite.direct = std::string(kMaxDirectInvite, 'x');
+  CHECK(contract_violation(s).empty());
+  s.lobby.invite.direct += 'x';
+  CHECK_FALSE(contract_violation(s).empty());
+  CHECK(contract_violation(good, false).empty());
+  CHECK_FALSE(contract_violation(good, true).empty());
+
+  FakeOnlineRoom guest;
+  enter_as_guest(guest, false);
+  s = guest.snapshot();
+  s.lobby.seats[1].devices.clear();
+  CHECK_FALSE(contract_violation(s).empty());
+  s.lobby.answer_due = true;
+  CHECK(contract_violation(s).empty());
+}
+
+TEST_CASE("online room: an unplugged controller takes \"ready\" back, and gets its seat again") {
+  constexpr input::DeviceId kPadAgain{input::DeviceKind::gamepad, 9};
+  FakeOnlineRoom room;
+  enter_as_guest(room, false);
+  const OnlineSnapshot& s = room.snapshot();
+  SUBCASE("in the lobby") {
+    room.unplugged(kPad);
+    after_tick(room);
+    CHECK(s.lobby.seats[1].devices.empty());
+    CHECK_FALSE(player(s, 4).ready);
+    room.set_ready(true);  // ignored
+    CHECK_FALSE(after_tick(room).lobby.answer_due);
+    room.plugged_in_again(kPadAgain);
+    after_tick(room);
+    CHECK(s.lobby.seats[1].devices == std::vector<input::DeviceId>{kPadAgain});
+    CHECK_FALSE(player(s, 4).ready);  // the player says it again
+  }
+  SUBCASE("while the seats are locked only the device comes back") {
+    room.host_starts();
+    after_tick(room);
+    room.unplugged(kPad);
+    after_tick(room);
+    CHECK(player(s, 4).ready);
+    CHECK(s.phase == OnlinePhase::starting);
+    room.plugged_in_again(kPadAgain);
+    after_tick(room);
+    CHECK(s.lobby.seats[1].devices == std::vector<input::DeviceId>{kPadAgain});
+  }
+}
+
+TEST_CASE("online room: a manual port that is not to be had changes nothing") {
+  FakeOnlineRoom room;
+  room.open({});
+  room.set_manual_port(40000, "");
+  const OnlineSnapshot& s = after_tick(room);
+  CHECK(s.connection.manual_port == 40000);
+  for (const ManualPortProblem why : {ManualPortProblem::port_in_use, ManualPortProblem::address_not_found}) {
+    room.port_problem = why;
+    room.set_manual_port(50000, "nowhere.invalid");
+    after_tick(room);
+    CHECK(s.phase == OnlinePhase::menu);
+    CHECK(s.connection.manual_port == 40000);
+    CHECK(s.connection.manual_port_problem == why);
+  }
+  room.port_problem = ManualPortProblem::none;
+  room.set_manual_port(50000, "");
+  after_tick(room);
+  CHECK(s.connection.manual_port == 50000);
+  CHECK(s.connection.manual_port_problem == ManualPortProblem::none);
+}
+
+TEST_CASE("online room: another ruleset clears the refusal of its name, and of nothing else") {
+  FakeOnlineRoom room;
+  host_with_guest(room);
+  const OnlineSnapshot& s = room.snapshot();
+  room.publish_refused(InviteProblem::service_full);
+  room.set_ruleset(std::nullopt);
+  CHECK(after_tick(room).lobby.invite.state == InviteState::refused);
+  room.publish_refused(InviteProblem::ruleset_name_refused);
+  room.set_ruleset(std::nullopt);
+  after_tick(room);
+  CHECK(s.lobby.invite.state == InviteState::publishing);
+  CHECK(s.lobby.invite.problem == InviteProblem::none);
+}
+
+TEST_CASE("online room: `starting` shows before the boot blocks") {
+  FakeOnlineRoom room;
+  enter_as_guest(room, false);
+  room.host_starts();
+  CHECK_THROWS(room.boot_ends(true));
+  after_tick(room);
+  CHECK_NOTHROW(room.boot_ends(true));
 }

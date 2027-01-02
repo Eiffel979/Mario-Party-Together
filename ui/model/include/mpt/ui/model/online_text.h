@@ -27,6 +27,7 @@ OnlineText start_problem_text(const StartView& start);
 std::string game_state_text(GameState state);
 std::string start_block_text(StartBlock block);
 std::string reach_text(Reach reach);
+std::string manual_port_problem_text(ManualPortProblem problem);
 std::string region_name(Region region);
 std::string join_step_text(JoinStep step);
 

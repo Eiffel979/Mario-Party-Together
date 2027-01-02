@@ -63,6 +63,7 @@ TEST_CASE("online text: every value of every enum has its own words") {
   check_texts(each(StartProblem::player_failed, StartProblem::called_off, [](StartProblem p) { return all(start_problem_text({.problem = p})); }));
   check_texts(each(GameState::cannot_load, GameState::custom_build, [](GameState g) { return game_state_text(g); }));
   check_texts(each(StartBlock::none, StartBlock::seat_without_controller, [](StartBlock b) { return start_block_text(b); }));
+  check_texts(each(ManualPortProblem::port_in_use, ManualPortProblem::address_not_found, [](ManualPortProblem p) { return manual_port_problem_text(p); }));
   check_texts(each(Reach::checking, Reach::unknown, [](Reach r) { return reach_text(r); }));
   check_texts(each(Region::europe, Region::africa, [](Region r) { return region_name(r); }));
   check_texts(each(JoinStep::asking, JoinStep::entering, [](JoinStep s) { return join_step_text(s); }));
@@ -124,6 +125,8 @@ TEST_CASE("online settings: kept as they are, and a damaged file gives the defau
   for (const char* bad : {"", "[]", "{", "null", R"({"name":5,"listed":"x","region":99,"seats_here":4,"manual_port":-1,"rebuild":["nope",3]})",
                           R"({"seats_here":18446744073709551615,"manual_port":1e99})"})
     CHECK(OnlineSettings::parse(bad) == OnlineSettings{});
+  for (const auto& [text, port] : {std::pair{"0", 0}, {"1", 0}, {"1023", 0}, {"1024", 1024}, {"65535", 65535}, {"65536", 0}})
+    CHECK(OnlineSettings::parse("{\"manual_port\":" + std::string(text) + "}").manual_port == port);
   CHECK(utf8_length(OnlineSettings::parse("{\"name\":\"" + std::string(500, 'x') + "\"}").name) <= kMaxRoomName);
 }
 

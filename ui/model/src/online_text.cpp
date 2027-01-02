@@ -69,9 +69,6 @@ OnlineText end_text(const Ended& ended, TitleId title) {
     case RoomEnd::invite_not_valid:
       t = {"This is not a valid invite", {"A code has 8 letters and digits, like ABCD-EFGH. A direct invite is longer: copy all of it."}};
       break;
-    case RoomEnd::address_not_found:
-      t = {"The host's address was not found", {"The direct invite names an address that does not exist.", "Ask the host for a new invite."}};
-      break;
     case RoomEnd::address_not_yours:
       t = {"The address you typed is not this connection's",
            {"In \"My connection\" you typed an address that belongs to another connection. This happens behind a VPN, for example.", "Turn the VPN off, or clear the address in \"My connection\"."}};
@@ -83,7 +80,7 @@ OnlineText end_text(const Ended& ended, TitleId title) {
       t = {"The host did not answer", {"The room may be closed, or a network or firewall blocks the connection.", "If you used a direct invite, ask for a new one: an old one stops working."}};
       break;
     case RoomEnd::cannot_open_connection:
-      t = {"This PC could not open a connection", {"Another program may be using the port from \"My connection\". Choose another port, or close that program."}};
+      t = {"This PC could not open a connection", {"Another program, such as a firewall, may be blocking it. Restart your PC, then try again."}};
       break;
     case RoomEnd::other_app_version:
       t = {"The host has another version of Mario Party Together", {kSameApp}};
@@ -231,6 +228,15 @@ std::string reach_text(Reach reach) {
     case Reach::likely: return "Your connection is good: most players can reach this PC.";
     case Reach::strict: return "Your network is strict. You can only play with people whose network is not strict too, unless you open a port.";
     case Reach::unknown: return "Your connection could not be checked. Online play may still work.";
+  }
+  return {};
+}
+
+std::string manual_port_problem_text(ManualPortProblem problem) {
+  switch (problem) {
+    case ManualPortProblem::none: return {};
+    case ManualPortProblem::port_in_use: return "Another program uses the port you chose. Close that program, or choose another port. Until then your connection stays as it was.";
+    case ManualPortProblem::address_not_found: return "The address you typed is not valid, or was not found. Check it, or clear it. Until then your connection stays as it was.";
   }
   return {};
 }

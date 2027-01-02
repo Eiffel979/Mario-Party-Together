@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -22,7 +23,11 @@ class FakeOnlineRoom final : public IOnlineRoom {
   std::vector<std::string> calls{};  // every command, in order, also an ignored one
   RoomSettings settings{};           // the last host(), with the ruleset of the last set_ruleset()
 
-  void tick() { shown_ = next_; }
+  void tick() {
+    const bool connected = next_.phase == OnlinePhase::in_game || in_room();
+    next_.connection.manual_port_changeable = !connected || next_.lobby.players.size() < 2;
+    shown_ = next_;
+  }
   const OnlineSnapshot& snapshot() const override { return shown_; }
 
   // ---- Commands ----
@@ -36,8 +41,10 @@ class FakeOnlineRoom final : public IOnlineRoom {
   void close() override {
     calls.push_back("close");
     const bool in_use = next_.game_in_use;
+    const std::uint16_t port = next_.connection.manual_port;  // kept until the app closes
     next_ = {};
     next_.game_in_use = in_use;
+    next_.connection.manual_port = port;
   }
   void browse(const RoomFilter&) override {
     calls.push_back("browse");
@@ -86,6 +93,8 @@ class FakeOnlineRoom final : public IOnlineRoom {
   void set_manual_port(std::uint16_t port, const std::string&) override {
     calls.push_back("set_manual_port");
     if (!next_.connection.manual_port_changeable) return;
+    next_.connection.manual_port_problem = port_problem;
+    if (port_problem != ManualPortProblem::none) return;  // the old one stays
     next_.connection.manual_port = port;
     if (port != 0) next_.connection.reach = Reach::open;
     next_.lobby.invite.direct_same_network_only = !next_.lobby.invite.direct.empty() && port == 0;
@@ -122,7 +131,7 @@ class FakeOnlineRoom final : public IOnlineRoom {
   }
   void set_ready(bool ready) override {
     calls.push_back(ready ? "ready" : "not ready");
-    if (next_.phase != OnlinePhase::lobby || next_.lobby.host) return;
+    if (next_.phase != OnlinePhase::lobby || next_.lobby.host || (ready && own_seat_empty())) return;
     asked_ready_ = ready;
     next_.lobby.answer_due = true;
   }
@@ -140,6 +149,7 @@ class FakeOnlineRoom final : public IOnlineRoom {
     calls.push_back("set_ruleset");
     if (!hosting()) return;
     settings.ruleset = ruleset;
+    if (next_.lobby.invite.problem == InviteProblem::ruleset_name_refused) publish_again_();
     ++next_.lobby.rules_number;
     clear_ready();
     settle();
@@ -175,6 +185,19 @@ class FakeOnlineRoom final : public IOnlineRoom {
   }
 
   // ---- The world ----
+  ManualPortProblem port_problem = ManualPortProblem::none;  // of every set_manual_port() from now on
+  void unplugged(input::DeviceId device) {
+    for (std::size_t i = 0; i < next_.lobby.seats.size(); ++i) {
+      if (std::erase(next_.lobby.seats[i].devices, device) != 0) gone_ = i;
+    }
+    settle();
+  }
+  // The device that was unplugged last, under the new id it comes back with.
+  void plugged_in_again(input::DeviceId device) {
+    if (gone_ && next_.lobby.seats[*gone_].here) next_.lobby.seats[*gone_].devices.push_back(device);
+    gone_.reset();
+    settle();
+  }
   void connection_checked(Reach reach) {
     next_.connection.reach = reach;
     if (next_.lobby.invite.state == InviteState::checking) next_.lobby.invite.state = InviteState::publishing;
@@ -212,6 +235,7 @@ class FakeOnlineRoom final : public IOnlineRoom {
   void save_arrives() { find(me())->load = LoadState::loading; }
   // This PC's boot is over.
   void boot_ends(bool ok) {
+    if (shown_.phase != OnlinePhase::starting) throw std::logic_error("the boot blocks before `starting` was in the snapshot");
     if (!ok) return start_ends(StartProblem::failed_here, {}, "synthetic error");
     find(me())->load = LoadState::ready;
     next_.lobby.start.cancel_leaves_room = !next_.lobby.host;
@@ -267,6 +291,9 @@ class FakeOnlineRoom final : public IOnlineRoom {
  private:
   bool in_room() const { return next_.phase == OnlinePhase::lobby || next_.phase == OnlinePhase::starting; }
   bool hosting() const { return next_.phase == OnlinePhase::lobby && next_.lobby.host; }
+  bool own_seat_empty() const {
+    return std::any_of(next_.lobby.seats.begin(), next_.lobby.seats.end(), [](const SeatView& s) { return s.here && s.devices.empty(); });
+  }
   bool seats_free() const { return next_.phase == OnlinePhase::lobby && !next_.lobby.seats_locked; }
   PlayerView* find(PlayerId id) {
     return &*std::find_if(next_.lobby.players.begin(), next_.lobby.players.end(), [&](const PlayerView& p) { return p.id == id; });
@@ -332,7 +359,10 @@ class FakeOnlineRoom final : public IOnlineRoom {
     // A host alone keeps one seat open for somebody else.
     l.can_claim = !l.seats_locked && open > (l.host && l.players.size() == 1 ? 1u : 0u);
     l.can_release = !l.seats_locked && own > 1;
-    if (!l.host) return;
+    if (!l.host) {
+      if (!l.seats_locked && no_device > 0) find(me())->ready = asked_ready_ = false;
+      return;
+    }
     const bool all_ready = std::all_of(l.players.begin(), l.players.end(), [](const PlayerView& p) { return p.ready; });
     l.start_block = l.players.size() < 2 ? StartBlock::nobody_else
                     : !all_ready         ? StartBlock::not_ready
@@ -343,6 +373,7 @@ class FakeOnlineRoom final : public IOnlineRoom {
   OnlineSnapshot shown_{};
   OnlineSnapshot next_{};
   bool asked_ready_ = false;
+  std::optional<std::size_t> gone_{};  // the seat of the device that was unplugged last
 };
 
 }  // namespace mpt::ui::test
