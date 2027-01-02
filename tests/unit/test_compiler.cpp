@@ -3,6 +3,7 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <iterator>
 
 #ifdef _MSC_VER
 #define MPT_NOINLINE __declspec(noinline)

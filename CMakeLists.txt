@@ -13,7 +13,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 # MSVC 14.52 (cl 19.52) loses `a.member = {}` in optimized code when `a` is a copy and is copied again
 # (issue #217). This undocumented switch turns off the optimization at fault; cl 19.44 does not know it.
 # tests/unit/test_compiler.cpp fails where the switch is missing or no longer helps, and will show
-# whether a newer compiler needs it too.
+# whether a newer compiler needs it too, but only in an optimized build (not in windows-debug).
 if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC" AND CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 19.52
    AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 19.53)
   add_compile_options(/d2aliased-copy-prop-)
