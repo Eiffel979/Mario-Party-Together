@@ -7,6 +7,7 @@
   <h1>{{text_title}}</h1>
   <div class="field">{{text_value}}<span class="caret">_</span></div>
   <p class="muted small">{{text_count}}</p>
+  <p data-if="text_hint != ''">{{text_hint}}</p>
   <p class="error" data-if="text_error != ''">{{text_error}}</p>
 
   <div class="keys">
@@ -14,6 +15,7 @@
   </div>
   <div class="actions">
     <div class="btn" data-event-click="text_done" autofocus="" id="done">Done</div>
+    <div class="btn" data-if="text_paste" data-event-click="text_paste">Paste</div>
     <div class="btn" data-event-click="back">Cancel</div>
   </div>
   <p class="muted small">Type on the keyboard, or pick letters with the controller.</p>

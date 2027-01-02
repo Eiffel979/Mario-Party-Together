@@ -83,7 +83,7 @@ std::optional<lockstep::SeatTable> toSeatTable(std::span<const SeatEntry> seats)
 // The save media's compressed cap: zstd's bound for an incompressible image of the largest size.
 inline constexpr std::uint64_t kSaveMediaCompressedCap = kMaxSaveMediaBytes + (kMaxSaveMediaBytes >> 8) + (64ull << 10);
 // Whether a peer takes this TransferBegin as the image StartSession `s` announced (item 7): kind
-// save_media for lobby_start, frame 0, no title, format, build or platform (Hello checked those),
+// save_media for lobby_start, frame 0, no title, format, build, module or platform (Hello checked those),
 // the announced size and SHA-256, a size within `limits`, and a compressed size within the cap.
 bool saveMediaHeaderOk(const lockstep::TransferBegin& h, const StartSession& s, const PeerLimits& limits);
 

@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "mpt/ui/model/library.h"
+#include "temp_root.h"
 
 using namespace mpt;
 using namespace mpt::ui;
@@ -25,7 +26,7 @@ VerifiedDump dump(TitleId title, const char* region, char fill) {
 }
 
 std::filesystem::path scratch(const char* name) {
-  const auto dir = std::filesystem::temp_directory_path() / "mpt_ui_model_tests" / name;
+  const auto dir = mpt::ui::test::temp_root() / "mpt_ui_model_tests" / name;
   std::filesystem::remove_all(dir);
   std::filesystem::create_directories(dir);
   return dir;

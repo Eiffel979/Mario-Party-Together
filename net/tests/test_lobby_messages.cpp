@@ -23,6 +23,7 @@ HostIdentity identity() {
   h.title = mpt::TitleId::mp4;
   h.dump_sha256.fill(0x11);
   h.build_id.fill(0x22);
+  h.module_sha256.fill(0x5A);
   return h;
 }
 
@@ -34,6 +35,7 @@ Hello helloFor(const HostIdentity& h) {
   x.title = h.title;
   x.dump_sha256 = h.dump_sha256;
   x.build_id = h.build_id;
+  x.module_sha256 = h.module_sha256;
   x.peer_tag.fill(0x33);
   return x;
 }
@@ -80,7 +82,7 @@ TEST_CASE("lobby messages round-trip and reject anything else") {
   longer.push_back(std::byte{0});
   CHECK_FALSE(decodeHello(longer));
   CHECK_FALSE(decodeHello(std::span(body).first(body.size() - 1)));
-  const std::size_t flags_at = 2 + 2 + 1 + h.app_version.size() + 4 + 1 + h.platform.size() + 1 + 32 + 32;
+  const std::size_t flags_at = 2 + 2 + 1 + h.app_version.size() + 4 + 1 + h.platform.size() + 1 + 32 + 32 + 32;
   auto flagged = body;
   flagged[flags_at] = std::byte{0x0A};  // password and an unknown flag
   CHECK_FALSE(decodeHello(flagged));
@@ -171,7 +173,9 @@ TEST_CASE("lobby messages round-trip and reject anything else") {
   CHECK_FALSE(decodeRefuse(encodeRefuse(Refuse{static_cast<RefuseReason>(0), {}})));
   CHECK(decodeRefuse(encodeRefuse(Refuse{RefuseReason::in_session, {}})));
   CHECK_FALSE(decodeRefuse(encodeRefuse(Refuse{RefuseReason::in_session, "x"})));
-  CHECK_FALSE(decodeRefuse(encodeRefuse(Refuse{static_cast<RefuseReason>(21), {}})));
+  CHECK_FALSE(decodeRefuse(encodeRefuse(Refuse{static_cast<RefuseReason>(22), {}})));
+  CHECK(kMaxRefuseReason == 21);
+  CHECK(decodeRefuse(encodeRefuse(Refuse{RefuseReason::module, std::string(64, 'a')})));
 
   // StartSession: blank media carries no size or digest; seat entries are bounded and well formed.
   StartSession s = validStart();
@@ -216,6 +220,7 @@ TEST_CASE("every Hello refusal has its own reason, in the ruled order (O4)") {
       {"title", [](Hello& h) { h.title = mpt::TitleId::mp5; }, RefuseReason::title, true},
       {"dump", [](Hello& h) { h.dump_sha256[0] ^= 1; }, RefuseReason::dump, true},
       {"build_id", [](Hello& h) { h.build_id[31] ^= 1; }, RefuseReason::build_id, true},
+      {"module", [](Hello& h) { h.module_sha256[31] ^= 1; }, RefuseReason::module, true},
       {"unpinned", [](Hello& h) { h.unpinned = true; }, RefuseReason::unpinned, true},
   };
   for (const Case& c : cases) {
@@ -268,6 +273,66 @@ TEST_CASE("every Hello refusal has its own reason, in the ruled order (O4)") {
   CHECK(checkHello(h, host, all)->reason == RefuseReason::room_full);
   all.full = false;
   CHECK_FALSE(checkHello(h, host, all));
+}
+
+TEST_CASE("Hello carries the module's SHA-256 right after build_id, and never all zero (#189)") {
+  const Hello h = helloFor(identity());
+  const auto body = encodeHello(h);
+  const std::size_t build_at = 2 + 2 + 1 + h.app_version.size() + 4 + 1 + h.platform.size() + 1 + 32;
+  for (std::size_t i = 0; i < 32; ++i) {
+    CHECK(body[build_at + i] == std::byte{0x22});
+    CHECK(body[build_at + 32 + i] == std::byte{0x5A});
+  }
+  const auto back = decodeHello(body);
+  REQUIRE(back);
+  CHECK(back->module_sha256 == h.module_sha256);
+  CHECK(back->build_id == h.build_id);
+  for (std::size_t n = 0; n < body.size(); ++n) {
+    CAPTURE(n);
+    CHECK_FALSE(decodeHello(std::span(body).first(n)));
+  }
+
+  Hello none = h;
+  none.module_sha256 = {};
+  CHECK_FALSE(decodeHello(encodeHello(none)));
+  for (const std::size_t at : {std::size_t{0}, std::size_t{31}}) {  // one byte set is enough
+    Hello one = none;
+    one.module_sha256[at] = 1;
+    CHECK(decodeHello(encodeHello(one)));
+  }
+}
+
+TEST_CASE("the module is compared right after build_id and refused with the host's hash (#189)") {
+  const HostIdentity host = identity();
+  const RoomRules open{};
+  Hello h = helloFor(host);
+  h.module_sha256[7] ^= 1;
+  auto r = checkHello(h, host, open);
+  REQUIRE(r);
+  CHECK(static_cast<int>(r->reason) == 21);
+  std::string hex;
+  for (int i = 0; i < 32; ++i) hex += "5a";  // the host's value, in lowercase
+  CHECK(r->host_value == hex);
+
+  // Another build has other bytes too, and is still reported as another build.
+  Hello both = h;
+  both.build_id[0] ^= 1;
+  r = checkHello(both, host, open);
+  REQUIRE(r);
+  CHECK(r->reason == RefuseReason::build_id);
+  CHECK(r->host_value == toHex(host.build_id));
+
+  // The fields after it are not reached.
+  Hello later = h;
+  later.unpinned = true;
+  RoomRules full;
+  full.full = true;
+  CHECK(checkHello(later, host, full)->reason == RefuseReason::module);
+
+  // A host that never set its own hash lets nobody in.
+  HostIdentity unset = host;
+  unset.module_sha256 = {};
+  CHECK(checkHello(helloFor(host), unset, open)->reason == RefuseReason::module);
 }
 
 TEST_CASE("a missing or wrong password is refused the same way and never echoed") {

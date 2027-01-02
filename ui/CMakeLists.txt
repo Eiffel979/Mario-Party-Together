@@ -19,6 +19,9 @@ add_library(mpt_ui_model
   model/src/nav_repeat.cpp
   model/src/net_overlay.cpp
   model/src/net_status.cpp
+  model/src/online_pages.cpp
+  model/src/online_settings.cpp
+  model/src/online_text.cpp
   model/src/path_text.cpp
   model/src/ruleset_editor.cpp
   model/src/ruleset_store.cpp
@@ -39,6 +42,7 @@ add_library(mpt_ui
   backend/render_sdl.cpp
   backend/system_sdl.cpp
   screens/launcher.cpp
+  screens/online_screens.cpp
   screens/ruleset_screens.cpp
 )
 add_library(mpt::ui ALIAS mpt_ui)
@@ -75,6 +79,8 @@ if(MPT_BUILD_TESTS)
     tests/test_nav_repeat.cpp
     tests/test_net_overlay.cpp
     tests/test_net_status.cpp
+    tests/test_online_pages.cpp
+    tests/test_online_room.cpp
     tests/test_ruleset_editor.cpp
     tests/test_ruleset_store.cpp
     tests/test_seating.cpp
@@ -92,13 +98,14 @@ if(MPT_BUILD_TESTS)
   add_executable(mpt_ui_overlay_tests
     tests/main.cpp
     tests/test_net_screens.cpp
+    tests/test_online_screens.cpp
     tests/test_overlay_replay.cpp
     tests/test_ruleset_screens.cpp
   )
   # RmlUi too: the walkthrough reads the shown document back (M4-09).
   target_link_libraries(mpt_ui_overlay_tests PRIVATE mpt::ui mpt::shell_core RmlUi::RmlUi doctest::doctest)
   # backend/ too: the focus tests step real documents with focus_rml.h.
-  target_include_directories(mpt_ui_overlay_tests PRIVATE "${PROJECT_SOURCE_DIR}/tests" "${CMAKE_CURRENT_SOURCE_DIR}/backend")
+  target_include_directories(mpt_ui_overlay_tests PRIVATE "${PROJECT_SOURCE_DIR}/tests" "${CMAKE_CURRENT_SOURCE_DIR}/backend" "${CMAKE_CURRENT_SOURCE_DIR}/screens")
   target_compile_definitions(mpt_ui_overlay_tests PRIVATE MPT_UI_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
   mpt_set_warnings(mpt_ui_overlay_tests)
   add_test(NAME ui_overlay_replay COMMAND mpt_ui_overlay_tests)

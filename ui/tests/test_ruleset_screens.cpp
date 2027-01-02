@@ -25,6 +25,7 @@
 #include "mpt/ui/launcher.h"
 #include "mpt/ui/model/ruleset_store.h"
 #include "overlay.h"
+#include "temp_root.h"
 #include "ui_host.h"
 
 using namespace mpt;
@@ -53,7 +54,7 @@ struct App {
   SDL_Renderer* renderer = nullptr;
   std::unique_ptr<input::SdlInput> input;
   NoCommands commands;
-  fs::path user_dir = fs::temp_directory_path() / "mpt_ui_ruleset_screens_tests";
+  fs::path user_dir = mpt::ui::test::temp_root() / "mpt_ui_ruleset_screens_tests";
   std::unique_ptr<shell::IOverlay> overlay;
   std::uint64_t tick = 0;
   std::vector<std::string> opened;  // folders handed to the (replaced) file manager

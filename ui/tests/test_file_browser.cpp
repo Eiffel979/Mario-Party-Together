@@ -4,6 +4,7 @@
 #include <fstream>
 
 #include "mpt/ui/model/file_browser.h"
+#include "temp_root.h"
 
 using namespace mpt::ui;
 namespace fs = std::filesystem;
@@ -12,7 +13,7 @@ namespace {
 
 // Empty placeholder files only: the browser looks at names, never content.
 fs::path make_tree() {
-  const fs::path root = fs::temp_directory_path() / "mpt_ui_model_tests" / "browser";
+  const fs::path root = mpt::ui::test::temp_root() / "mpt_ui_model_tests" / "browser";
   fs::remove_all(root);
   fs::create_directories(root / "Games" / "Inner");
   fs::create_directories(root / ".hidden");

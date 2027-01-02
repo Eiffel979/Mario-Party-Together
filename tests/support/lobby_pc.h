@@ -30,6 +30,7 @@ inline net::lobby::HostIdentity lobby_identity() {
   h.title = TitleId::mp4;
   h.dump_sha256.fill(0x11);
   h.build_id.fill(0x22);
+  h.module_sha256.fill(0x55);
   return h;
 }
 
@@ -74,6 +75,7 @@ struct LobbyPc {
     hello.title = h.title;
     hello.dump_sha256 = h.dump_sha256;
     hello.build_id = h.build_id;
+    hello.module_sha256 = h.module_sha256;
     hello.peer_tag.fill(1);
     peer = std::make_unique<net::lobby::PeerLobby>(*endpoint, conn, std::move(hello), net::lobby::PeerLimits{}, &compressor);
   }

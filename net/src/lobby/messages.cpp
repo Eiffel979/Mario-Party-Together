@@ -160,6 +160,7 @@ std::vector<std::byte> encodeHello(const Hello& h) {
   w.u8(static_cast<std::uint8_t>(h.title));
   writeArray(w, h.dump_sha256);
   writeArray(w, h.build_id);
+  writeArray(w, h.module_sha256);
   w.u8(static_cast<std::uint8_t>((h.unpinned ? kHelloFlagUnpinned : 0) | (h.room_password ? kHelloFlagPassword : 0) |
                                   (h.rejoin ? kHelloFlagRejoin : 0)));
   w.u8(static_cast<std::uint8_t>(h.role));
@@ -185,10 +186,12 @@ std::optional<Hello> decodeHello(std::span<const std::byte> body) {
         const std::uint8_t title = r.u8();
         h.dump_sha256 = readArray<32>(r);
         h.build_id = readArray<32>(r);
+        h.module_sha256 = readArray<32>(r);
         const std::uint8_t flags = r.u8();
         const std::uint8_t role = r.u8();
         h.peer_tag = readArray<16>(r);
         if (!r.ok() || !app || !platform) return std::nullopt;
+        if (allZero(h.module_sha256)) return std::nullopt;  // no module was hashed (#189)
         // A version or platform outside its alphabet is malformed: it is never compared, so it
         // can never be echoed back into a UI.
         if (app->empty() || !allOf(*app, appVersionChar)) return std::nullopt;
@@ -229,6 +232,7 @@ bool refuseCarriesValue(RefuseReason r) {
     case RefuseReason::title:
     case RefuseReason::dump:
     case RefuseReason::build_id:
+    case RefuseReason::module:
     case RefuseReason::unpinned:
     case RefuseReason::ruleset_hash:
     case RefuseReason::save_media_hash:
@@ -613,6 +617,8 @@ std::optional<Refuse> checkHello(const Hello& hello, const HostIdentity& host, c
   if (hello.title != host.title) return refuse(RefuseReason::title, titleName(host.title));
   if (hello.dump_sha256 != host.dump_sha256) return refuse(RefuseReason::dump, toHex(host.dump_sha256));
   if (hello.build_id != host.build_id) return refuse(RefuseReason::build_id, toHex(host.build_id));
+  // After build_id, so a different build is still reported as that (#189).
+  if (hello.module_sha256 != host.module_sha256) return refuse(RefuseReason::module, toHex(host.module_sha256));
   if (hello.unpinned) return refuse(RefuseReason::unpinned, "pinned");
   if (room.full) return refuse(RefuseReason::room_full);
   return std::nullopt;

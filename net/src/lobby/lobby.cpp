@@ -706,7 +706,7 @@ bool HostLobby::start() {
   // The image, compressed once for every peer (item 7).
   std::optional<lockstep::OutgoingTransfer> media;
   if (media_) {
-    lockstep::StateIdentity none;  // no build or platform: Hello checked those
+    lockstep::StateIdentity none;  // no build, module or platform: Hello checked those
     media = lockstep::makeTransfer(1, lockstep::TransferKind::save_media, lockstep::TransferPurpose::lobby_start, 0, none,
                                    *media_, *config_.compressor);
     if (media->data->size() > kSaveMediaCompressedCap) return false;  // never for zstd's bound
@@ -993,7 +993,8 @@ void PeerLobby::onMessage(const DeliveredMessage& m) {
 
 bool saveMediaHeaderOk(const lockstep::TransferBegin& h, const StartSession& s, const PeerLimits& limits) {
   if (h.kind != lockstep::TransferKind::save_media || h.purpose != lockstep::TransferPurpose::lobby_start) return false;
-  if (h.frame != 0 || h.title != 0 || h.format_version != 0 || h.build_id != lockstep::BuildId{} || h.platform != 0) {
+  if (h.frame != 0 || h.title != 0 || h.format_version != 0 || h.build_id != lockstep::BuildId{} ||
+      h.module_sha256 != lockstep::Sha256{} || h.platform != 0) {
     return false;
   }
   if (s.save_media_mode != static_cast<std::uint8_t>(SaveMediaMode::host_image)) return false;

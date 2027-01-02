@@ -13,7 +13,9 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdio>
+#include <fstream>
 #include <functional>
+#include <iterator>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -35,8 +37,12 @@
 #include "mpt/ui/model/library.h"
 #include "mpt/ui/model/nav_repeat.h"
 #include "mpt/ui/model/net_overlay.h"
+#include "mpt/ui/model/online_pages.h"
 #include "mpt/ui/model/path_text.h"
+#include "mpt/ui/model/ruleset_text.h"
 #include "mpt/ui/model/seating.h"
+#include "mpt/rules/title_rules.h"
+#include "online_screens.h"
 #include "render_sdl.h"
 #include "ruleset_screens.h"
 #include "system_sdl.h"
@@ -107,6 +113,7 @@ struct View {
   Rml::String end_replay;
 
   bool online_ok = true;
+  std::vector<Rml::String> online_titles;  // in the order of `titles`; empty: no online rooms
   Rml::String net_strip;
   Rml::String net_note;
   Rml::String net_heading;
@@ -137,7 +144,7 @@ void SDLCALL on_dialog_result(void*, const char* const* files, int) {
 
 const char* const kDocuments[] = {"library", "add_dump", "files", "import", "seating", "pause", "session_end",
                                   "rulesets", "ruleset_detail", "ruleset_editor", "ruleset_minigames", "text_entry", "confirm",
-                                  "online_error", "net_panel", "net_strip"};
+                                  "online_error", "net_panel", "net_strip", "online_page", "online_rooms", "online_panel"};
 
 const char* document_for(Screen screen) {
   switch (screen) {
@@ -150,8 +157,18 @@ const char* document_for(Screen screen) {
     case Screen::session_end: return "session_end";
     case Screen::online_error: return "online_error";
     case Screen::playing: return nullptr;
-    default: return RulesetScreens::document_for(screen);
+    default: break;
   }
+  if (const char* name = OnlineScreens::document_for(screen)) return name;
+  return RulesetScreens::document_for(screen);
+}
+
+// Their buttons come with their data, and their focus is the launcher's own.
+bool data_screen(Screen screen) { return RulesetScreens::owns(screen) || OnlinePages::owns(screen); }
+
+OnlineSettings read_online_settings(const fs::path& file) {
+  std::ifstream in(file, std::ios::binary);
+  return OnlineSettings::parse(std::string(std::istreambuf_iterator<char>(in), {}));
 }
 
 fs::path find_asset_root(const fs::path& requested) {
@@ -201,16 +218,21 @@ std::string percent(double fraction) {
 class Launcher final : public shell::IOverlay {
  public:
   Launcher(const shell::UiHost& host, fs::path root, std::function<bool(const std::string&)> open_folder,
-           OnlineSession online, bool online_ok)
+           const LauncherOptions& options, bool online_ok)
       : host_(host),
         root_(std::move(root)),
         renderer_(SDL_GetRenderer(host.window)),
         render_(renderer_),
         backend_(host.known_dumps, host.cache_dir, host.recipe),
-        import_(backend_),
+        import_(options.import_backend ? *options.import_backend : backend_),
         seating_(*host.ports),
         rulesets_(flow_, host.user_dir, std::move(open_folder)),
-        online_(std::move(online)) {
+        online_(options.online),
+        title_rules_(rules::builtin_title_rules()),
+        // Without encryption there is no room: nothing can open one.
+        pages_(online_ok ? options.room : nullptr, flow_, rulesets_.choice(), rulesets_, *host.ports, title_rules_, pages_host(),
+               read_online_settings(host.user_dir / "online.json")),
+        rooms_(pages_) {
     view_.online_ok = online_ok;
   }
 
@@ -284,6 +306,7 @@ class Launcher final : public shell::IOverlay {
     switch (e.type) {
       case SDL_EVENT_KEY_DOWN:
         last_pad_.reset();  // a keyboard choice seats the controller by the rule, not the last pad
+        pages_.set_last_device(input::kKeyboardDevice);
         on_key(e.key, true);
         break;
       case SDL_EVENT_KEY_UP: on_key(e.key, false); break;
@@ -300,7 +323,10 @@ class Launcher final : public shell::IOverlay {
         break;
       case SDL_EVENT_MOUSE_BUTTON_DOWN:
       case SDL_EVENT_MOUSE_BUTTON_UP: {
-        if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN) last_pad_.reset();
+        if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
+          last_pad_.reset();
+          rooms_.player_moved();
+        }
         const int button = e.button.button == SDL_BUTTON_LEFT ? 0 : (e.button.button == SDL_BUTTON_RIGHT ? 1 : 2);
         if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
           context_->ProcessMouseButtonDown(button, rml_modifiers(SDL_GetModState()));
@@ -341,6 +367,8 @@ class Launcher final : public shell::IOverlay {
     flow_.sync(status_);
     const std::optional<NetStatus> net = online_.status ? online_.status() : std::nullopt;
     if (const std::optional<NetCommand> command = net_.update(net, now_ns / 1000)) on_net_command(*command);
+    rooms_.note_focus(shown_ ? context_->GetFocusElement() : nullptr, shown_screen_);
+    pages_.update(now_ns / 1000, status.running);
     // Phase 1: seats change only while no session runs (the shell also turns input/'s
     // auto-assign off for the session).
     seating_.set_locked(status.running);
@@ -371,6 +399,7 @@ class Launcher final : public shell::IOverlay {
     refresh_view();
     context_->Update();
     restore_focus();
+    if (shown_ && OnlinePages::owns(flow_.screen())) rooms_.follow_focus(docs_[shown_]);
     ensure_focus();
     arrange_lists();
     update_text_input();
@@ -393,6 +422,11 @@ class Launcher final : public shell::IOverlay {
   void navigate(NavDir dir) {
     if (!shown_) return;
     snap_ = true;
+    if (!pages_.takes_focus() || flow_.screen() == Screen::online_starting) {
+      pages_.drop_focus();  // no arrow leads to Cancel
+      return;
+    }
+    rooms_.player_moved();
     if (read_on(dir)) return;
     if ((dir == NavDir::left || dir == NavDir::right) &&
         rulesets_.adjust(context_->GetFocusElement(), (dir == NavDir::left ? -1 : 1) * (coarse_ ? 10 : 1))) {
@@ -414,6 +448,17 @@ class Launcher final : public shell::IOverlay {
         rulesets_.adjust(context_->GetFocusElement(), key.key == SDLK_PAGEUP ? 10 : -10)) {
       return;
     }
+    if (down && !key.repeat && key.key == SDLK_V && (key.mod & SDL_KMOD_CTRL)) {
+      paste();
+      return;
+    }
+    if (down && !key.repeat && key.key == SDLK_F5) {
+      pages_.refresh();
+      return;
+    }
+    // Held since the page before, or while a game loaded.
+    if (down && key.repeat && is_press_key(key.key) && data_screen(flow_.screen())) return;
+    if (down && !key.repeat && (key.key == SDLK_RETURN || key.key == SDLK_SPACE) && pages_.on_device(input::kKeyboardDevice)) return;
     if (key.key == SDLK_ESCAPE || key.key == SDLK_BACKSPACE) {
       if (down && !key.repeat) on_back();
       return;
@@ -434,6 +479,7 @@ class Launcher final : public shell::IOverlay {
     const std::optional<Rml::Input::KeyIdentifier> k = rml_key(key.key);
     if (!k) return;
     snap_ = true;
+    if (key.key == SDLK_TAB) rooms_.player_moved();
     const int mods = rml_modifiers(key.mod);
     if (down) {
       context_->ProcessKeyDown(*k, mods);
@@ -477,6 +523,7 @@ class Launcher final : public shell::IOverlay {
     const input::DeviceId pad{input::DeviceKind::gamepad, static_cast<std::uint32_t>(b.which)};
     last_pad_ = pad;  // "Keyboard + controller" seats the controller that chose it
     if (flow_.screen() == Screen::seating && seating_.join(pad)) return;
+    if (pages_.on_device(pad)) return;  // the same in the lobby of a room
     switch (b.button) {
       case SDL_GAMEPAD_BUTTON_SOUTH: context_->ProcessKeyDown(Rml::Input::KI_RETURN, 0); break;  // confirm, by position
       case SDL_GAMEPAD_BUTTON_START:
@@ -494,6 +541,7 @@ class Launcher final : public shell::IOverlay {
         // resuming on it would hand the Start that follows to the game.
         if (flow_.screen() != Screen::pause && !net_panel_up()) on_back();
         break;
+      case SDL_GAMEPAD_BUTTON_WEST: pages_.refresh(); break;  // the list of rooms
       case SDL_GAMEPAD_BUTTON_EAST:  // back, by position
       case SDL_GAMEPAD_BUTTON_GUIDE: on_back(); break;
       default: break;
@@ -510,6 +558,10 @@ class Launcher final : public shell::IOverlay {
   void on_back() {
     if (net_panel_up()) {
       net_.back();
+      return;
+    }
+    if (OnlinePages::owns(flow_.screen())) {
+      pages_.on_back();
       return;
     }
     if (RulesetScreens::owns(flow_.screen())) {
@@ -583,33 +635,84 @@ class Launcher final : public shell::IOverlay {
     if (s != Screen::import) flow_.go(Screen::import);
   }
 
-  void play(std::size_t index) {
+  void play(std::size_t index, bool online = false, bool rebuild = false) {
     LibraryEntry* entry = library_.at(index);
-    if (!entry) return;
+    if (!entry || import_.busy()) return;
     selected_ = index;
+    for_online_ = online;
+    rebuilding_ = rebuild;
     message_.clear();
-    if (entry->verified) {
-      flow_.go(Screen::seating);
+    if (entry->verified && !rebuild) {
+      enter(*entry);
       return;
     }
     // After a restart the dump is checked again, and the build is a cache hit. The
     // VerifiedDump always comes from make_verified (ADR 0009, P1-06).
     verifying_ = index;
     import_.reset();
-    import_.start(entry->dump_path, entry->sha256);
+    import_.start(entry->dump_path, entry->sha256, rebuild);
     flow_.go(Screen::import);
+  }
+
+  // A checked game: to the seats of this PC, or to the online rooms.
+  void enter(const LibraryEntry& entry) {
+    flow_.to_library();
+    if (for_online_) {
+      pages_.open(*entry.verified);
+    } else {
+      flow_.go(Screen::seating);
+    }
+  }
+
+  void play_online(std::size_t index) {
+    const LibraryEntry* entry = library_.at(index);
+    if (!entry || !pages_.available() || flow_.screen() != Screen::library) return;
+    if (!pages_.wants_rebuild(entry->title)) {
+      play(index, true);
+      return;
+    }
+    rulesets_.question({.title = "Rebuild " + entry->display_name() + " from scratch now?",
+                        .text = "You asked for this because your build was not the same as the host's. It takes several minutes.",
+                        .options = {{"Rebuild it now", [this, index] { play(index, true, true); }},
+                                    {"Play online without it", [this, index] { play(index, true); }},
+                                    {"Back to library", {}}},
+                        .back = 2});
+  }
+
+  OnlinePages::Host pages_host() {
+    OnlinePages::Host h;
+    h.open_rulesets = [this] { rulesets_.open(); };
+    h.copy = [](const std::string& text) { SDL_SetClipboardText(text.c_str()); };
+    h.save = [file = host_.user_dir / "online.json"](const std::string& text) {
+      const auto* bytes = reinterpret_cast<const std::byte*>(text.data());
+      Result written = shell::write_file_atomic(file, std::span<const std::byte>(bytes, text.size()));
+      if (!written) std::fprintf(stderr, "ui: online settings: %s\n", written.error().c_str());
+      return written;
+    };
+    h.quit = [this] { host_.commands->requestQuit(); };
+    return h;
+  }
+
+  void paste() {
+    if (flow_.screen() != Screen::text_entry) return;
+    char* text = SDL_GetClipboardText();
+    rulesets_.on_paste(text ? text : "");
+    SDL_free(text);
+    if (Rml::Element* done = docs_["text_entry"]->GetElementById("done")) done->Focus(true);
   }
 
   void on_import_changed() {
     if (import_.state() != ImportFlow::State::done || !import_.result()) return;
     const ImportResult& result = *import_.result();
     if (verifying_) {
-      if (LibraryEntry* entry = library_.at(*verifying_)) entry->verified = result.dump;
+      LibraryEntry* entry = library_.at(*verifying_);
+      if (entry) entry->verified = result.dump;
       selected_ = *verifying_;
       verifying_.reset();
       import_.reset();
-      flow_.to_library();
-      flow_.go(Screen::seating);
+      if (!entry) return flow_.to_library();
+      if (std::exchange(rebuilding_, false)) pages_.forget_rebuild(entry->title);
+      enter(*entry);
       return;
     }
     selected_ = library_.add(result.dump, result.path);
@@ -731,6 +834,10 @@ class Launcher final : public shell::IOverlay {
     on("play", [this, index_arg](const Rml::VariantList& a) {
       if (const int i = index_arg(a, 0); i >= 0) play(static_cast<std::size_t>(i));
     });
+    on("play_online", [this, index_arg](const Rml::VariantList& a) {
+      if (const int i = index_arg(a, 0); i >= 0) play_online(static_cast<std::size_t>(i));
+    });
+    on("text_paste", [this](const Rml::VariantList&) { paste(); });
     on("browse_native", [this](const Rml::VariantList&) { open_native_dialog(); });
     on("browse_list", [this](const Rml::VariantList&) {
       browser_.open(last_folder_);
@@ -780,6 +887,8 @@ class Launcher final : public shell::IOverlay {
       host_.commands->requestStop();
     });
     rulesets_.bind(c);  // registers the lists of texts, too
+    rooms_.bind(c);
+    c.Bind("online_titles", &view_.online_titles);
     c.Bind("online_ok", &view_.online_ok);
     c.Bind("net_strip", &view_.net_strip);
     c.Bind("net_note", &view_.net_note);
@@ -806,6 +915,10 @@ class Launcher final : public shell::IOverlay {
     for (const LibraryEntry& e : library_.entries()) {
       titles.push_back(TitleRow{e.display_name(), e.detail(), e.verified ? "Ready" : "Select to check and play"});
     }
+    std::vector<Rml::String> online;
+    if (pages_.available())
+      for (const LibraryEntry& e : library_.entries()) online.push_back(plain_text(e.display_name()));
+    set("online_titles", view_.online_titles, std::move(online));
     set("has_titles", view_.has_titles, !titles.empty());
     set("titles", view_.titles, std::move(titles));
     set("library_message", view_.library_message, Rml::String(flow_.message().empty() ? message_ : flow_.message()));
@@ -825,7 +938,7 @@ class Launcher final : public shell::IOverlay {
 
     // Import
     const ImportFlow::State st = import_.state();
-    set("imp_title", view_.imp_title, Rml::String(verifying_ ? "Checking your game" : "Adding a game"));
+    set("imp_title", view_.imp_title, Rml::String(verifying_ && rebuilding_ ? "Rebuilding your game" : verifying_ ? "Checking your game" : "Adding a game"));
     set("imp_phase", view_.imp_phase,
         Rml::String(st == ImportFlow::State::done ? "done" : st == ImportFlow::State::rejected ? "rejected" : "busy"));
     set("imp_file", view_.imp_file, import_.path().empty() ? std::string() : to_utf8(import_.path().filename()));
@@ -906,20 +1019,31 @@ class Launcher final : public shell::IOverlay {
     std::vector<TitleId> installed;
     for (const LibraryEntry& e : library_.entries()) installed.push_back(e.title);
     rulesets_.refresh(model_, installed);
+    rooms_.refresh(model_);
   }
 
   // ---- Documents and focus ----
 
   void show_current_document() {
     const char* want = wanted_document();
+    const bool new_page = std::exchange(room_page_, pages_.page()) != pages_.page();
     const bool new_panel = std::exchange(net_page_, net_.view().page) != net_.view().page;
     if (shown_ == want) {
+      if (new_page && OnlinePages::owns(flow_.screen())) {
+        remember_focus();
+        docs_[want]->Focus();
+        if (Rml::Element* text = docs_[want]->GetElementById("read")) reset_text(text);
+        snap_ = true;
+        focus_at_.reset();
+        nav_.clear();
+      }
       if (new_panel && net_panel_up()) {
         docs_[want]->Focus();
         focus_at_.reset();
       }
       // Another question on the same screen: its focus starts at the first answer again.
-      if (std::exchange(question_, rulesets_.questions()) != rulesets_.questions() && flow_.screen() == Screen::confirm) {
+      if (std::exchange(question_, rulesets_.questions()) != rulesets_.questions() &&
+          (flow_.screen() == Screen::confirm || flow_.screen() == Screen::text_entry)) {
         docs_[want]->Focus();
         focus_at_.reset();
       }
@@ -935,7 +1059,7 @@ class Launcher final : public shell::IOverlay {
     // picks after it.
     if (want) {
       docs_[want]->Show(Rml::ModalFlag::None,
-                        RulesetScreens::owns(flow_.screen()) || net_panel_up() ? Rml::FocusFlag::Document : Rml::FocusFlag::Auto);
+                        data_screen(flow_.screen()) || net_panel_up() ? Rml::FocusFlag::Document : Rml::FocusFlag::Auto);
     }
     if (want) {
       if (Rml::Element* text = docs_[want]->GetElementById("read")) reset_text(text);
@@ -955,6 +1079,7 @@ class Launcher final : public shell::IOverlay {
     }
     const bool returning = flow_.depth() < shown_depth_;
     restore_ = returning && RulesetScreens::owns(screen) && focus_memory_.contains(screen);
+    if (OnlinePages::owns(screen)) rooms_.new_page(screen, returning);
     shown_screen_ = screen;
     shown_depth_ = flow_.depth();
   }
@@ -984,8 +1109,8 @@ class Launcher final : public shell::IOverlay {
     if (snap) snap_list(context_->GetFocusElement());
     if (Rml::Element* text = doc->GetElementById("read"))
       text->SetClass("scrolls", text->GetScrollHeight() > text->GetClientHeight() + 1.0f);
-    if (!RulesetScreens::owns(flow_.screen())) return;
-    rulesets_.set_group(top_group(doc));
+    if (!data_screen(flow_.screen())) return;
+    if (RulesetScreens::owns(flow_.screen())) rulesets_.set_group(top_group(doc));
     context_->Update();
     focus_at_ = focus_index();
   }
@@ -1016,6 +1141,11 @@ class Launcher final : public shell::IOverlay {
     if (!shown_) return;
     Rml::ElementDocument* doc = docs_[shown_];
     Rml::Element* focus = context_->GetFocusElement();
+    // While a game starts, a late press must find nothing to call it off with.
+    if (!pages_.takes_focus()) {
+      if (focus != doc) doc->Focus();
+      return;
+    }
     // Only a real target counts: RmlUi may leave the focus on a plain box around the buttons
     // (when the element it wanted is hidden), and no step could start from there.
     if (focus && focus != doc && focus->GetOwnerDocument() == doc && focus->IsVisible(true) &&
@@ -1055,6 +1185,10 @@ class Launcher final : public shell::IOverlay {
   Library library_;
   RulesetScreens rulesets_;  // after flow_, which it steps
   OnlineSession online_;
+  const std::vector<rules::TitleRules> title_rules_;
+  OnlinePages pages_;  // after flow_ and rulesets_, which it uses
+  OnlineScreens rooms_;
+  std::size_t room_page_ = 0;
   NetOverlay net_;
   std::size_t net_page_ = 0;             // the panel that the documents show
   std::set<SDL_Keycode> panel_keys_;     // pressed or held while an online panel was up
@@ -1064,6 +1198,8 @@ class Launcher final : public shell::IOverlay {
 
   std::optional<std::size_t> selected_;   // the library entry being played
   std::optional<std::size_t> verifying_;  // re-checking this entry
+  bool for_online_ = false;                // and then to the online rooms
+  bool rebuilding_ = false;                // building it from scratch
   SessionView status_;                     // the shell's status from the last update
   std::optional<input::DeviceId> last_pad_;  // the controller pressed last
   fs::path last_folder_;
@@ -1090,8 +1226,7 @@ std::unique_ptr<shell::IOverlay> make_launcher(const shell::UiHost& host, const 
   if (!open_folder) open_folder = [](const std::string& target) { return SDL_OpenURL(target.c_str()); };
   const bool online_ok = options.start_encryption ? options.start_encryption() : net::crypto::initialize();
   if (!online_ok) std::fprintf(stderr, "ui: libsodium did not initialise, online play is off\n");
-  auto launcher = std::make_unique<Launcher>(host, find_asset_root(options.asset_root), std::move(open_folder),
-                                             options.online, online_ok);
+  auto launcher = std::make_unique<Launcher>(host, find_asset_root(options.asset_root), std::move(open_folder), options, online_ok);
   if (!launcher->init()) return nullptr;
   return launcher;
 }

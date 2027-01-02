@@ -62,6 +62,7 @@ lb::HostIdentity hostIdentity() {
   h.platform = "windows-x64";
   h.dump_sha256.fill(1);
   h.build_id.fill(2);
+  h.module_sha256.fill(4);
   return h;
 }
 
@@ -74,6 +75,7 @@ lb::Hello helloFor(std::uint8_t tag) {
   x.title = h.title;
   x.dump_sha256 = h.dump_sha256;
   x.build_id = h.build_id;
+  x.module_sha256 = h.module_sha256;
   x.peer_tag.fill(tag);
   return x;
 }
@@ -192,6 +194,7 @@ struct GateRoom {
     seats = hs.seats;
     hd = std::make_unique<ls::HostDriver>(host.endpoint, hs.seats, hs.peers, hs.input_delay, host.stepper, padsAt);
     identity.build_id.fill(3);
+    identity.module_sha256.fill(4);
     identity.state_format_version = host.runtime.saveState().format_version;
     identity.state_raw_cap = 1 << 16;
     ls::HostRecovery hr{identity, &compressor, {}};
@@ -321,17 +324,24 @@ TEST_CASE("after Go a joiner's other first message closes it, and a bad Hello is
   s.go();
   Raw& rude = s.raw();
   Raw& wrong = s.raw();
-  REQUIRE(s.until(120, [&] { return rude.connected && wrong.connected; }));
+  Raw& other = s.raw();
+  REQUIRE(s.until(120, [&] { return rude.connected && wrong.connected && other.connected; }));
   REQUIRE(rude.proc.endpoint.sendReliable(rude.conn, static_cast<std::uint16_t>(lb::MsgType::set_ready),
                                           lb::encodeSetReady(lb::SetReady{true, {}}), true));
   auto bad = helloFor(6);
   bad.dump_sha256.fill(0xEE);
   REQUIRE(wrong.proc.endpoint.sendReliable(wrong.conn, static_cast<std::uint16_t>(lb::MsgType::hello), lb::encodeHello(bad),
                                            true));
+  auto module = helloFor(7);
+  module.module_sha256[31] ^= 1;  // other module bytes (#189)
+  REQUIRE(other.proc.endpoint.sendReliable(other.conn, static_cast<std::uint16_t>(lb::MsgType::hello), lb::encodeHello(module),
+                                           true));
   s.ticks(120);
   CHECK(rude.closed == CloseReason::malformed);
   REQUIRE(wrong.refused);
   CHECK(wrong.refused->reason == lb::RefuseReason::dump);
+  REQUIRE(other.refused);
+  CHECK(other.refused->reason == lb::RefuseReason::module);
 }
 
 TEST_CASE("after Go at most 16 refused connections wait to close, and the record stays bounded") {
