@@ -5,7 +5,7 @@
 </head>
 <body class="dense" data-model="ui">
   <h1>{{rs_name}}</h1>
-  <p><span class="state" data-attr-state="rs_state">{{rs_status}}</span><span class="picked" data-if="rs_chosen">. Chosen for your next room</span></p>
+  <p><span class="state" data-attr-state="rs_state">{{rs_status}}</span><span class="picked" data-if="rs_chosen">{{rs_chosen_label}}</span></p>
   <p>{{rs_description}}</p>
   <p class="notice" data-if="rs_notice != ''">{{rs_notice}}</p>
   <p class="good" data-if="rs_message != ''">{{rs_message}}</p>
@@ -13,7 +13,7 @@
 
   <div class="columns">
     <div class="menu">
-      <div class="btn" data-if="rs_ready" data-event-click="rs_choose" autofocus="">Use for my next room</div>
+      <div class="btn" data-if="rs_ready" data-event-click="rs_choose" autofocus="">{{rs_use_label}}</div>
       <div class="btn" data-if="rs_readable &amp;&amp; !rs_builtin" data-event-click="rs_edit" autofocus="">Edit</div>
       <div class="btn" data-if="rs_readable &amp;&amp; rs_builtin" data-event-click="rs_edit" autofocus="">Edit a copy</div>
       <div class="btn" data-if="rs_readable" data-event-click="rs_duplicate">Copy</div>

@@ -9,7 +9,9 @@
 #include <optional>
 #include <string>
 
+#include "mpt/ui/model/import_flow.h"
 #include "mpt/ui/model/net_overlay.h"
+#include "mpt/ui/model/online_room.h"
 #include "overlay.h"
 #include "ui_host.h"
 
@@ -35,6 +37,11 @@ struct LauncherOptions {
   // replace it, so that no window opens.
   std::function<bool(const std::string&)> open_folder{};
   OnlineSession online{};
+  // The room owner (P2-60), which outlives the launcher and is ticked before every update of it.
+  // Null: no online rooms, and the library does not offer them.
+  IOnlineRoom* room = nullptr;
+  // Checks and builds dumps. Null: asset-import. For tests, as open_folder.
+  ImportBackend* import_backend = nullptr;
   // Prepares encryption, once at startup; false: online play is not available on this PC, and
   // the library says so. Empty: net::crypto::initialize().
   std::function<bool()> start_encryption{};

@@ -1,0 +1,17 @@
+<rml>
+<head>
+  <title>Online panel</title>
+  <link type="text/rcss" href="../assets/theme.rcss"/>
+</head>
+<body class="dense" data-model="ui">
+  <div class="panel center online">
+    <h2>{{op_title}}</h2>
+    <p data-for="l : op_lines"><span class="toned" data-attr-tone="l.tone">{{l.text}}</span></p>
+    <div class="btn wide" data-for="it, i : op_items" data-event-click="op_press(i)" data-attr-item="i" autofocus="">{{it.label}}</div>
+    <div class="hints">
+      <span class="hint"><span class="glyph south"><span class="d n"></span><span class="d w"></span><span class="d e"></span><span class="d s"></span></span>Select</span>
+      <span class="hint"><span class="glyph east"><span class="d n"></span><span class="d w"></span><span class="d e"></span><span class="d s"></span></span>Back</span>
+    </div>
+  </div>
+</body>
+</rml>

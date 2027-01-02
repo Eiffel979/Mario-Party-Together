@@ -109,6 +109,10 @@ void LauncherFlow::back_to(Screen screen) {
   }
 }
 
+bool LauncherFlow::has(Screen screen) const {
+  return screen_ == screen || std::find(stack_.begin(), stack_.end(), screen) != stack_.end();
+}
+
 void LauncherFlow::begin_start(std::uint64_t start_failures_now) {
   starting_ = true;
   failures_at_start_ = start_failures_now;

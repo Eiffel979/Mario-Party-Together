@@ -23,7 +23,7 @@
       <div class="btn card" data-event-click="rs_open(i)" autofocus="">
         <p class="name">{{r.name}}</p>
         <p class="detail small">{{r.description}}</p>
-        <p class="small"><span class="state" data-attr-state="r.state">{{r.status}}</span><span class="picked" data-if="r.chosen">. Chosen for your next room</span></p>
+        <p class="small"><span class="state" data-attr-state="r.state">{{r.status}}</span><span class="picked" data-if="r.chosen">{{rs_chosen_label}}</span></p>
       </div>
     </div>
     <div class="tail"></div>
