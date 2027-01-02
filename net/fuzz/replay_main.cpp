@@ -205,14 +205,16 @@ std::vector<Bytes> seeds() {
     mpt::net::DirectInvite invite;
     for (const char* ip : {v6 ? "2001:db8::5" : "203.0.113.5", "192.168.1.20"}) {
       invite.addresses.push_back(*mpt::net::parseIpLiteral(ip));
-      invite.addresses.back().port = 40000;
+      invite.addresses.back().port = static_cast<std::uint16_t>(40000 + invite.addresses.size());
     }
     invite.host_key.fill(0x42);
     const std::string text = mpt::net::encodeDirectInvite(invite);
     out.emplace_back(text.begin(), text.end());
-    Bytes raw = {1, static_cast<std::uint8_t>(v6 ? 3 : 2), 0x40, 0x9C};
+    Bytes raw = {1, static_cast<std::uint8_t>(v6 ? 3 : 2)};
     for (const auto& a : invite.addresses) {
       raw.insert(raw.end(), a.ip.begin(), a.ip.begin() + (a.family == mpt::net::NetAddress::Family::ipv6 ? 16 : 4));
+      raw.push_back(static_cast<std::uint8_t>(a.port & 0xFF));
+      raw.push_back(static_cast<std::uint8_t>(a.port >> 8));
     }
     raw.insert(raw.end(), 32, 0x42);
     out.push_back(raw);

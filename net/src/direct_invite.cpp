@@ -20,14 +20,13 @@ constexpr std::uint8_t kFirstV6 = 1;
 constexpr std::uint8_t kSecond = 2;
 constexpr std::uint8_t kSecondV6 = 4;
 constexpr std::size_t kCheckSize = 4;
-constexpr std::size_t kMaxBytes = 4 + 2 * 16 + 32 + kCheckSize;
+constexpr std::size_t kMaxBytes = 2 + 2 * 18 + 32 + kCheckSize;
 static_assert(kPrefix.size() + (kMaxBytes * 8 + 4) / 5 == kMaxDirectInviteText);
 
 bool valid(const DirectInvite& i) {
   if (i.addresses.empty() || i.addresses.size() > 2) return false;
-  const std::uint16_t port = i.addresses[0].port;
   for (const NetAddress& a : i.addresses) {
-    if (!isHostAddress(a) || a.scope_id != 0 || a.port == 0 || a.port != port) return false;
+    if (!isHostAddress(a) || a.scope_id != 0 || a.port == 0) return false;
   }
   if (i.addresses.size() == 2 && i.addresses[0] == i.addresses[1]) return false;
   return i.host_key != crypto::Key32{};
@@ -70,9 +69,9 @@ std::string encodeDirectInvite(const DirectInvite& invite) {
   const bool second = invite.addresses.size() == 2;
   w.u8(kVersion);
   w.u8(static_cast<std::uint8_t>((v6(0) ? kFirstV6 : 0) | (second ? kSecond : 0) | (second && v6(1) ? kSecondV6 : 0)));
-  w.u16(invite.addresses[0].port);
   for (const NetAddress& a : invite.addresses) {
     w.bytes(std::as_bytes(std::span(a.ip)).first(a.family == NetAddress::Family::ipv6 ? 16 : 4));
+    w.u16(a.port);
   }
   w.bytes(std::as_bytes(std::span(invite.host_key)));
   const auto sum = crypto::sha256(bytes);
@@ -116,7 +115,6 @@ std::optional<DirectInvite> decodeDirectInvite(std::string_view text) {
   wire::ByteReader r(body);
   const std::uint8_t version = r.u8();
   const std::uint8_t shape = r.u8();
-  const std::uint16_t port = r.u16();
   if (!r.ok() || version != kVersion) return std::nullopt;
   DirectInvite out;
   for (std::size_t i = 0; i < ((shape & kSecond) != 0 ? 2u : 1u); ++i) {
@@ -124,7 +122,7 @@ std::optional<DirectInvite> decodeDirectInvite(std::string_view text) {
     const bool v6 = (shape & (i == 0 ? kFirstV6 : kSecondV6)) != 0;
     a.family = v6 ? NetAddress::Family::ipv6 : NetAddress::Family::ipv4;
     const auto ip = r.bytes(v6 ? 16 : 4);
-    a.port = port;
+    a.port = r.u16();
     if (!r.ok()) return std::nullopt;
     for (std::size_t k = 0; k < ip.size(); ++k) a.ip[k] = std::to_integer<std::uint8_t>(ip[k]);
     out.addresses.push_back(a);

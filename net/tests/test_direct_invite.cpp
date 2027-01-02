@@ -54,7 +54,7 @@ std::string craft(std::vector<std::uint8_t> bytes, std::uint32_t last_bits = 0) 
 
 // The bytes of a good invite to 198.51.100.7:40000, without the checksum.
 std::vector<std::uint8_t> goodBytes() {
-  std::vector<std::uint8_t> b{1, 0, 0x40, 0x9C, 198, 51, 100, 7};
+  std::vector<std::uint8_t> b{1, 0, 198, 51, 100, 7, 0x40, 0x9C};
   for (std::size_t k = 0; k < 32; ++k) b.push_back(static_cast<std::uint8_t>(k * 7 + 1));
   return b;
 }
@@ -88,18 +88,33 @@ TEST_CASE("direct invite: one or two addresses of either family come back as the
   CHECK(encodeDirectInvite(invite({at("198.51.100.7")})) == craft(goodBytes()));
 }
 
-TEST_CASE("direct invite: the longest one has 119 characters, within the 200 that the screens allow") {
+TEST_CASE("direct invite: the longest one has 122 characters, within the 200 that the screens allow") {
   auto in = invite({at("ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff", 65535), at("fdff:ffff:ffff:ffff:ffff:ffff:ffff:fffe", 65535)});
   // ff00::/8 is multicast, so the highest address a PC can have starts with fe.
   CHECK(encodeDirectInvite(in).empty());
   in.addresses[0] = at("feff:ffff:ffff:ffff:ffff:ffff:ffff:ffff", 65535);
   in.host_key.fill(0xFF);
   const std::string text = encodeDirectInvite(in);
-  CHECK(text.size() == 119);
-  static_assert(kMaxDirectInviteText == 119 && kMaxDirectInviteText <= 200);
+  CHECK(text.size() == 122);
+  static_assert(kMaxDirectInviteText == 122 && kMaxDirectInviteText <= 200);
   const auto out = decodeDirectInvite(text);
   REQUIRE(out);
   CHECK(*out == in);
+}
+
+TEST_CASE("direct invite: the router opened another port than this PC's (UPnP)") {
+  // Public address first, as the room owner offers it.
+  const DirectInvite in = invite({at("203.0.113.5", 51234), at("192.168.1.20", 40000)});
+  auto out = decodeDirectInvite(encodeDirectInvite(in));
+  REQUIRE(out);
+  REQUIRE(out->addresses.size() == 2);
+  CHECK(out->addresses[0] == at("203.0.113.5", 51234));
+  CHECK(out->addresses[1] == at("192.168.1.20", 40000));
+  // Two that differ in the port only.
+  const DirectInvite same = invite({at("203.0.113.5", 51234), at("203.0.113.5", 40000)});
+  out = decodeDirectInvite(encodeDirectInvite(same));
+  REQUIRE(out);
+  CHECK(*out == same);
 }
 
 TEST_CASE("direct invite: pasting leaves spaces, line breaks and other traces") {
@@ -189,11 +204,11 @@ TEST_CASE("direct invite: hostile text") {
   CHECK_FALSE(decodeDirectInvite(with(1, {2})));     // two, but the bytes of one
   CHECK_FALSE(decodeDirectInvite(with(1, {4})));     // the family of a second one that is not there
   CHECK_FALSE(decodeDirectInvite(with(1, {8})));     // an unknown bit
-  CHECK_FALSE(decodeDirectInvite(with(2, {0, 0})));  // port 0
+  CHECK_FALSE(decodeDirectInvite(with(6, {0, 0})));  // port 0
   for (const std::vector<std::uint8_t>& ip : std::vector<std::vector<std::uint8_t>>{
            {0, 0, 0, 0}, {127, 0, 0, 1}, {169, 254, 1, 1}, {224, 0, 0, 1}, {255, 255, 255, 255}}) {
     CAPTURE(static_cast<int>(ip[0]));
-    CHECK_FALSE(decodeDirectInvite(with(4, ip)));
+    CHECK_FALSE(decodeDirectInvite(with(2, ip)));
   }
   CHECK_FALSE(decodeDirectInvite(with(8, std::vector<std::uint8_t>(32, 0))));  // no key
   auto longer = goodBytes();
@@ -204,8 +219,11 @@ TEST_CASE("direct invite: hostile text") {
   CHECK_FALSE(decodeDirectInvite(craft(shorter)));
   auto twice = goodBytes();
   twice[1] = 2;
-  twice.insert(twice.begin() + 8, {198, 51, 100, 7});
+  twice.insert(twice.begin() + 8, {198, 51, 100, 7, 0x40, 0x9C});
   CHECK_FALSE(decodeDirectInvite(craft(twice)));
+  twice[12] = 0x41;  // the same address with another port is another address
+  CHECK(decodeDirectInvite(craft(twice)));
+  twice[12] = 0x40;
   twice[11] = 8;
   CHECK(decodeDirectInvite(craft(twice)));
   // 44 bytes are 352 bits in 71 characters: the last three bits must be 0, so one invite has one text.
@@ -217,7 +235,7 @@ TEST_CASE("direct invite: nothing is written for an invite that cannot work") {
   CHECK(encodeDirectInvite(invite({at("10.0.0.1"), at("10.0.0.2"), at("10.0.0.3")})).empty());
   CHECK(encodeDirectInvite(invite({at("10.0.0.1"), at("10.0.0.1")})).empty());
   CHECK(encodeDirectInvite(invite({at("10.0.0.1", 0)})).empty());
-  CHECK(encodeDirectInvite(invite({at("203.0.113.5", 50000), at("10.0.0.1", 40000)})).empty());  // one port
+  CHECK(encodeDirectInvite(invite({at("10.0.0.1"), at("10.0.0.2", 0)})).empty());
   CHECK(encodeDirectInvite(invite({at("127.0.0.1")})).empty());
   CHECK(encodeDirectInvite(invite({at("fe80::1")})).empty());
   CHECK(encodeDirectInvite(invite({at("10.0.0.1"), at("::1")})).empty());

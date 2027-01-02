@@ -5,10 +5,10 @@
 // goes into a log.
 //
 // Text: "MPT", then Crockford's base 32 (the alphabet of the room codes) of these bytes:
-//   version u8 (1), shape u8, port u16 little-endian, one or two addresses (4 or 16 bytes each),
+//   version u8 (1), shape u8, one or two addresses {4 or 16 bytes, port u16 little-endian},
 //   the host's static key (32), and the first 4 bytes of the SHA-256 of everything before them.
 // shape: bit 0 the first address is IPv6, bit 1 there is a second one, bit 2 that one is IPv6.
-// There is one port for both addresses, as the ADR has it.
+// Each address has its own port: a router may have opened another one (UPnP) than this PC's.
 
 #include <cstddef>
 #include <optional>
@@ -22,19 +22,19 @@
 namespace mpt::net {
 
 struct DirectInvite {
-  std::vector<NetAddress> addresses;  // 1 or 2 with the same port, scope_id 0
+  std::vector<NetAddress> addresses;  // 1 or 2, scope_id 0; they may differ in the port only
   crypto::Key32 host_key{};
   friend bool operator==(const DirectInvite&, const DirectInvite&) = default;
 };
 
 // Two IPv6 addresses. The screens allow 200. Addresses are numbers only: whoever makes an invite looks
 // a typed name up first.
-inline constexpr std::size_t kMaxDirectInviteText = 119;
+inline constexpr std::size_t kMaxDirectInviteText = 122;
 // A pasted text longer than this is not looked at.
 inline constexpr std::size_t kMaxDirectInviteInput = 1024;
 
-// Empty if it cannot be one: no address or more than two, the same one twice, a port of 0
-// or two different ports, an address that isHostAddress() refuses, or an all-zero key.
+// Empty if it cannot be one: no address or more than two, the same one twice, a port of 0,
+// an address that isHostAddress() refuses, or an all-zero key.
 std::string encodeDirectInvite(const DirectInvite& invite);
 
 // What encodeDirectInvite() wrote, or nullopt; safe for any bytes. Case does not matter. Spaces, line

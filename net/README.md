@@ -86,11 +86,11 @@ mutations (plus any corpus paths given) on every compiler. Configure with
   interfaces that are up, no loopback, no link-local. A real network card that leads to a router comes
   first, and VPNs and virtual adapters after it. `orderLanAddresses()` is that rule without the system
   call. On Linux "leads to a router" looks at the IPv4 routes only.
-- **Direct invite** (`mpt/net/direct_invite.h`): one text of at most 119 characters with a version, the
-  port, one or two addresses, the host's 32-byte key and a checksum. Decoding takes any text, skips what
-  pasting leaves behind and accepts only what the encoder writes. Both addresses have the same port, so an
-  invite cannot name a router's port that differs from the socket's next to the LAN address:
-  `encodeDirectInvite` gives an empty text for that.
+- **Direct invite** (`mpt/net/direct_invite.h`): one text of at most 122 characters with a version,
+  one or two addresses with a port each, the host's 32-byte key and a checksum. Decoding takes any text, skips what
+  pasting leaves behind and accepts only what the encoder writes. The router may have
+  opened another port than this PC's, so the public and the LAN address need not have the same one. An
+  invite that cannot work gives an empty text.
 - Both are personal data: show them on request, and never log them.
 
 Tests: `net_transport`; the decoder is in the fuzz target too.

@@ -640,15 +640,15 @@ void fuzzRuleset(std::span<const std::byte> in) {
 }
 
 // A pasted direct invite (amendment for P2-60, item 2): the input as the text, and as the bytes behind
-// a text whose checksum fits. What is accepted has one or two addresses that a PC can have, all with
-// one port, and is the only text for them.
+// a text whose checksum fits. What is accepted has one or two addresses that a PC can have, and
+// is the only text for them.
 void fuzzInvite(std::span<const std::byte> in) {
   auto check = [](std::string_view text, bool as_written) {
     const auto got = mpt::net::decodeDirectInvite(text);
     if (!got) return;
     require(got->addresses.size() == 1 || got->addresses.size() == 2);
     for (const auto& a : got->addresses) {
-      require(mpt::net::isHostAddress(a) && a.port != 0 && a.port == got->addresses[0].port && a.scope_id == 0);
+      require(mpt::net::isHostAddress(a) && a.port != 0 && a.scope_id == 0);
     }
     const std::string again = mpt::net::encodeDirectInvite(*got);
     require(!again.empty() && again.size() <= mpt::net::kMaxDirectInviteText);
