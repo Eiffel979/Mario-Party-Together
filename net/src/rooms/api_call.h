@@ -20,6 +20,9 @@ inline constexpr std::uint64_t kSecondUs = 1'000'000;
 // "192.0.2.1" or "2001:db8::1", without the port.
 std::string formatIp(const NetAddress& a);
 nlohmann::json candidatesToJson(const std::vector<Candidate>& candidates);
+// The service drops such a candidate (or refuses the request, for a manual one) unless it saw or
+// attested an address of this family that vouches for it.
+bool needsVouching(const Candidate& c, NetAddress::Family family);
 
 // The service's addresses, looked up when a request has to pick a family. Kept for 5 minutes.
 class ServiceContext {
@@ -57,9 +60,12 @@ class ApiCall {
   struct Answer {
     std::optional<RoomError> error;
     nlohmann::json body;  // null for 204
-    // Sent over the other address family, because the one that vouches for the candidates did not
-    // work: the service may have dropped some of them.
-    bool other_family = false;
+    // The service could not see the address of some candidate, for now: the family that vouches for
+    // it did not work, or attesting it got no answer, which can also mean that the system's HTTP
+    // client was still starting. It may have dropped candidates, or, with an error, they kept the
+    // whole request back. They are worth offering again later.
+    bool offer_again = false;
+    NetAddress::Family unseen = NetAddress::Family::ipv4;  // with offer_again and an error: whose
   };
 
   ApiCall(ServiceContext& context, Request request);
@@ -82,7 +88,8 @@ class ApiCall {
   Step step_ = Step::fresh;
   IHttpClient::RequestId running_ = 0;
   std::uint64_t deadline_us_ = 0;
-  std::uint64_t attest_deadline_us_ = 0;
+  std::optional<std::uint64_t> attest_deadline_us_;  // of this address; see startAttest()
+  bool unattested_ = false;  // the request went out without a token, as attesting got no answer
   std::vector<NetAddress> attest_over_;  // the first is in use, the others are left to try
   // Where to send the request, in order of preference; nullopt lets the system choose. The next one
   // is tried only if the request did not get there.
