@@ -207,6 +207,18 @@ bool isLocalAddress(const NetAddress& a) {
          (b[0] == 169 && b[1] == 254);
 }
 
+bool isHostAddress(const NetAddress& a) {
+  const auto& b = a.ip;
+  const auto zero = [&](std::size_t n) { return std::all_of(b.begin(), b.begin() + n, [](std::uint8_t x) { return x == 0; }); };
+  if (a.family == NetAddress::Family::ipv4) {
+    return b[0] != 0 && b[0] != 127 && b[0] < 224 && !(b[0] == 169 && b[1] == 254);
+  }
+  if (a.family != NetAddress::Family::ipv6) return false;
+  const bool mapped = zero(10) && b[10] == 0xFF && b[11] == 0xFF;
+  const bool link_local = b[0] == 0xFE && (b[1] & 0xC0) == 0x80;
+  return !mapped && !link_local && b[0] != 0xFF && !(zero(15) && b[15] <= 1);
+}
+
 std::string formatAddress(const NetAddress& a) {
   std::string out;
   if (a.family == NetAddress::Family::ipv4) {

@@ -43,6 +43,7 @@ add_library(mpt_net_transport
   src/rate_limit.cpp
   src/stun_client.cpp
   src/candidates.cpp
+  src/lan_addresses.cpp
   src/text.cpp
   src/resolver.cpp
   src/upnp.cpp
@@ -55,7 +56,7 @@ target_link_libraries(mpt_net_transport PUBLIC mpt::net_wire mpt::net_crypto mpt
 find_package(miniupnpc CONFIG REQUIRED)  # UPnP-IGD (ADR 0012), used by upnp_miniupnpc.cpp only
 target_link_libraries(mpt_net_transport PRIVATE miniupnpc::miniupnpc)
 if(WIN32)
-  target_link_libraries(mpt_net_transport PRIVATE ws2_32)
+  target_link_libraries(mpt_net_transport PRIVATE ws2_32 iphlpapi)
 endif()
 mpt_set_warnings(mpt_net_transport)
 
@@ -146,6 +147,7 @@ if(MPT_BUILD_TESTS)
     tests/test_rate_limit.cpp
     tests/test_stun_client.cpp
     tests/test_candidates.cpp
+    tests/test_lan_addresses.cpp
     tests/test_resolver.cpp
     tests/test_upnp.cpp
   )

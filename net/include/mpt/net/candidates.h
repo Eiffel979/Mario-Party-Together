@@ -45,6 +45,11 @@ std::optional<NetAddress> parseCandidateIp(std::string_view text);
 // Private, link-local or loopback: the only addresses a LAN candidate may name.
 bool isLocalAddress(const NetAddress& a);
 
+// An address that another PC may reach this one at, for the LAN candidates and the direct invite: IPv4
+// or IPv6, not unspecified, loopback, link-local, multicast, reserved or IPv4 written as IPv6. Ports
+// and scopes are not looked at.
+bool isHostAddress(const NetAddress& a);
+
 // What the user typed for a manual candidate or a direct join: "203.0.113.5:40000",
 // "[2001:db8::1]:40000" or "host.example:40000". The port is required (1-65535).
 struct HostPort {

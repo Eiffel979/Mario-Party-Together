@@ -49,6 +49,21 @@ TEST_CASE("candidates: addresses no peer can have are refused, and local ones ar
   }
 }
 
+TEST_CASE("isHostAddress: what another PC may reach") {
+  for (const char* good : {"1.0.0.1", "10.0.0.1", "100.64.0.1", "126.1.1.1", "128.0.0.1", "169.253.0.1", "169.255.0.1",
+                           "192.168.1.1", "203.0.113.5", "223.255.255.1", "::2", "1::1", "2001:db8::1", "fd00::1",
+                           "fe00::1", "fec0::1", "::fffe:c000:201"}) {
+    CAPTURE(good);
+    CHECK(isHostAddress(*parseIpLiteral(good)));
+  }
+  for (const char* bad : {"0.0.0.0", "0.1.2.3", "127.0.0.1", "127.9.9.9", "169.254.0.1", "224.0.0.1", "240.0.0.1",
+                          "255.255.255.255", "::", "::1", "fe80::1", "febf::1", "ff02::1", "::ffff:192.0.2.1"}) {
+    CAPTURE(bad);
+    CHECK_FALSE(isHostAddress(*parseIpLiteral(bad)));
+  }
+  CHECK_FALSE(isHostAddress(NetAddress::sim(0x01020304)));
+}
+
 TEST_CASE("IPv6 literals parse with :: and a dotted tail, and format in RFC 5952 short form") {
   CHECK(fmt("2001:db8::1") == "[2001:db8::1]:1");
   CHECK(fmt("2001:0db8:0000:0000:0000:0000:0000:0001") == "[2001:db8::1]:1");
