@@ -316,6 +316,7 @@ TEST_CASE("the old build comes back when the new one cannot be moved into place"
   CHECK_FALSE(f.build().has_value());
   CHECK(f.error.code == BuildErrorCode::failed);
   CHECK(f.error.message.find("into place") != std::string::npos);
+  CHECK(f.module_in(first) == "first");  // back at once, not only at the next build call
   f.check_first_build_kept(first);
 
   // What the held file kept of the failed build is never built on.

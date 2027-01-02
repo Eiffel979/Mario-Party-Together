@@ -655,7 +655,10 @@ TEST_CASE("fetching from a local git repository works end to end" * doctest::des
     CHECK(fs::exists(marker) == !replaced);
   };
   refreshed(false);
-  const auto time = fs::last_write_time(game);
+  // Older than the index, or git would read the file again in any case.
+  const auto time = fs::last_write_time(game) - std::chrono::hours(1);
+  fs::last_write_time(game, time);
+  git(fetched->dir, {"update-index", "--refresh"});
   std::string changed = read_text(game);
   changed[changed.find('0')] = '1';
   write_text(game, changed);
