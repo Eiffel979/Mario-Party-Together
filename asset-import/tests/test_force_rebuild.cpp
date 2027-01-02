@@ -371,6 +371,7 @@ TEST_CASE("a leftover that cannot be deleted whole loses its manifest first") {
 TEST_CASE("a good build whose manifest cannot be read now is not taken apart") {
   Fixture f("manifest_held");
   const BuildOutcome first = f.first_build();
+  write_text(first.build_dir / "disc" / "data.bin", "disc");  // deleted before the manifest, by name
   const fs::path aside = f.recipe_dir() / (".old-" + first.build_dir.filename().string());
   fs::copy(first.build_dir, aside, fs::copy_options::recursive);
   write_text(aside / "module" / "stub_game.dll", "older");
@@ -382,6 +383,7 @@ TEST_CASE("a good build whose manifest cannot be read now is not taken apart") {
   CHECK(f.error.message.find("put the previous build back") != std::string::npos);
   CHECK(f.error.message.find("Close programs that use") != std::string::npos);
   CHECK(f.module_in(first) == "first");
+  CHECK(read_text(first.build_dir / "disc" / "data.bin") == "disc");
   holder.stop();
   f.check_first_build_kept(first);
 }
@@ -389,6 +391,7 @@ TEST_CASE("a good build whose manifest cannot be read now is not taken apart") {
 TEST_CASE("a leftover whose manifest cannot be deleted stays whole") {
   Fixture f("leftover_manifest_held");
   const BuildOutcome first = f.first_build();
+  write_text(first.build_dir / "disc" / "data.bin", "disc");  // deleted before the manifest, by name
   const fs::path aside = f.recipe_dir() / (".old-" + first.build_dir.filename().string());
   fs::copy(first.build_dir, aside, fs::copy_options::recursive);
   Holder holder(aside / "manifest.json", f.root);
@@ -397,6 +400,7 @@ TEST_CASE("a leftover whose manifest cannot be deleted stays whole") {
   CHECK_FALSE(f.build().has_value());
   CHECK(fs::exists(aside / "manifest.json"));
   CHECK(read_text(aside / "module" / "stub_game.dll") == "first");
+  CHECK(read_text(aside / "disc" / "data.bin") == "disc");
   holder.stop();
   CHECK_FALSE(f.build().has_value());  // the next build's cleaning takes it
   CHECK(f.leftovers() == 0);
