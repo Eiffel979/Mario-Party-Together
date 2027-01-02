@@ -69,7 +69,7 @@ std::optional<lockstep::SeatTable> toSeatTable(std::span<const SeatEntry> seats)
 
 HostLobby::HostLobby(Endpoint& endpoint, Config config) : endpoint_(endpoint), config_(std::move(config)) {
   seats_.resize(kMaxPlayers);
-  const std::uint8_t mine = std::clamp<std::uint8_t>(config_.host_seats, 1, kMaxPlayers);
+  const std::uint8_t mine = std::clamp<std::uint8_t>(config_.host_seats, 1, kMaxPlayers - 1);
   for (std::uint8_t i = 0; i < mine; ++i) seats_[i] = SeatEntry{SeatWire::human, 0, i};
   if (config_.input_delay < 2 || config_.input_delay > 15) config_.input_delay = 2;
   offer_ = config_.ruleset;
@@ -118,6 +118,35 @@ std::optional<PendingStart> HostLobby::pendingStart() const {
 bool HostLobby::isReady(PeerId peer) const {
   const auto it = members_.find(peer);
   return it != members_.end() && it->second.ready;
+}
+
+std::uint8_t HostLobby::blockedStarts(PeerId peer) const {
+  const auto m = members_.find(peer);
+  if (m == members_.end()) return 0;
+  const auto tag = tags_.find(m->second.conn);
+  if (tag == tags_.end()) return 0;
+  const auto n = blocked_.find(tag->second);
+  return n == blocked_.end() ? std::uint8_t{0} : n->second;
+}
+
+void HostLobby::noteBlocked(PeerId peer) {
+  const auto m = members_.find(peer);
+  if (m == members_.end()) return;
+  if (const auto tag = tags_.find(m->second.conn); tag != tags_.end()) {
+    std::uint8_t& n = blocked_[tag->second];
+    if (n < 0xFF) ++n;
+  }
+}
+
+std::vector<std::vector<std::uint64_t>> HostLobby::rttSamples() const {
+  std::vector<std::vector<std::uint64_t>> out;
+  for (const auto& [id, m] : members_) {
+    const Connection* c = endpoint_.connection(m.conn);
+    if (c == nullptr) continue;
+    const auto& s = c->link().rttSamples();
+    out.emplace_back(s.begin(), s.end());
+  }
+  return out;
 }
 
 bool HostLobby::send(ConnectionId conn, MsgType t, const std::vector<std::byte>& body) {
@@ -245,6 +274,7 @@ void HostLobby::fault(ConnectionId conn, CloseReason why) {
 void HostLobby::dropMember(PeerId peer) {
   const auto it = members_.find(peer);
   if (it == members_.end()) return;
+  if (phase_ == LobbyPhase::starting) noteBlocked(peer);  // kick() has ended the start before this
   by_conn_.erase(it->second.conn);
   tags_.erase(it->second.conn);
   members_.erase(it);
@@ -310,6 +340,14 @@ void HostLobby::pumpMedia() {
 
 bool HostLobby::cancelStart() {
   if (phase_ != LobbyPhase::starting) return false;
+  for (const auto& [peer, m] : members_) {
+    if (heldUpBy(m)) noteBlocked(peer);
+  }
+  return endAttempt();
+}
+
+bool HostLobby::endAttempt() {
+  if (phase_ != LobbyPhase::starting) return false;
   abortStart();
   if (!members_.empty()) broadcastState();
   return true;
@@ -332,8 +370,9 @@ void HostLobby::checkBootLimit() {
     if (now_us_ - m.boot_since_us >= kBootLimitUs) slow.peers.push_back(peer);
   }
   if (slow.peers.empty()) return;
+  for (PeerId p : slow.peers) noteBlocked(p);  // not the host, which is no member
   start_problem_ = std::move(slow);
-  (void)cancelStart();
+  (void)endAttempt();
 }
 
 void HostLobby::tick(std::uint64_t now_us) {
@@ -478,8 +517,10 @@ void HostLobby::onMemberMessage(PeerId peer, const DeliveredMessage& m) {
       if (f->start_id <= members_.at(peer).answered) return protocolFault();
       members_.at(peer).answered = f->start_id;
       if (phase_ != LobbyPhase::starting || f->start_id != start_->start_id) return;  // it crossed a cancel
+      // Also while its image is still on the way: no further chunk is queued (item 4, P2-60).
+      noteBlocked(peer);
       start_problem_ = StartProblem{f->start_id, StartProblem::Kind::boot_failed, {peer}};
-      (void)cancelStart();
+      (void)endAttempt();
       return;
     }
     case MsgType::host_refused: {
@@ -498,24 +539,42 @@ void HostLobby::onMemberMessage(PeerId peer, const DeliveredMessage& m) {
 }
 
 void HostLobby::onClaimSeats(PeerId peer, std::uint8_t count) {
-  const std::uint8_t have = seatCount(peer);
-  if (count == have) return broadcastState();
+  if (changeSeats(peer, count)) clearReady({peer});
+  broadcastState();
+}
+
+bool HostLobby::changeSeats(PeerId holder, std::uint8_t count) {
+  const std::uint8_t have = seatCount(holder);
+  if (count == have) return false;
   if (count > have) {
     const auto empty = static_cast<std::size_t>(
         std::count_if(seats_.begin(), seats_.end(), [](const SeatEntry& s) { return s.kind == SeatWire::empty; }));
-    if (empty < static_cast<std::size_t>(count - have)) return broadcastState();  // not in full: nothing changes
+    if (empty < static_cast<std::size_t>(count - have)) return false;  // not in full: nothing changes
     std::uint8_t pad = have;
     for (SeatEntry& s : seats_) {
       if (pad == count) break;
-      if (s.kind == SeatWire::empty) s = SeatEntry{SeatWire::human, peer, pad++};
+      if (s.kind == SeatWire::empty) s = SeatEntry{SeatWire::human, holder, pad++};
     }
   } else {
     for (SeatEntry& s : seats_) {
-      if (s.kind == SeatWire::human && s.peer == peer && s.local_pad >= count) s = SeatEntry{};
+      if (s.kind == SeatWire::human && s.peer == holder && s.local_pad >= count) s = SeatEntry{};
     }
   }
-  clearReady({peer});
+  return true;
+}
+
+bool HostLobby::setHostSeats(std::uint8_t count) {
+  if (phase_ != LobbyPhase::lobby || count < 1) return false;
+  const std::uint8_t have = seatCount(lockstep::kHostPeer);
+  if (count == have) return true;
+  // One seat stays for somebody else: open, or a peer's already.
+  const auto others = std::count_if(seats_.begin(), seats_.end(), [](const SeatEntry& s) {
+    return s.kind == SeatWire::empty || (s.kind == SeatWire::human && s.peer != lockstep::kHostPeer);
+  });
+  if (count > have && others - (count - have) < 1) return false;
+  if (!changeSeats(lockstep::kHostPeer, count)) return false;
   broadcastState();
+  return true;
 }
 
 void HostLobby::onReady(PeerId peer, const Ready& r) {
@@ -603,6 +662,10 @@ bool HostLobby::kick(PeerId peer, bool ban) {
   const auto it = members_.find(peer);
   if (it == members_.end() || phase_ == LobbyPhase::started) return false;
   const ConnectionId conn = it->second.conn;
+  if (phase_ == LobbyPhase::starting) {
+    if (heldUpBy(it->second)) noteBlocked(peer);
+    abortStart();  // here, so that dropMember does not count it as leaving the start
+  }
   if (ban) {
     // An address ban also keeps out everyone else behind that address (amendment item 7).
     Ban b;
@@ -965,12 +1028,20 @@ bool PeerLobby::booted(StartId id) {
 }
 
 bool PeerLobby::bootFailed(StartId id) {
-  if (!canAnswer(id)) return false;
+  if (attempt() != id || ready_sent_ || boot_failed_) return false;
   boot_failed_ = send(MsgType::start_failed, encodeStartFailed(StartFailed{id, StartFailReason::boot_failed}));
+  if (boot_failed_) media_in_.reset();
   return boot_failed_;
 }
 
 void PeerLobby::onTransfer(const DeliveredMessage& m) {
+  if (phase_ == LobbyPhase::starting && media_wanted_ && !media_ && boot_failed_) {
+    // Given up while the image was on its way. What the host had queued still arrives, in order and
+    // ahead of its StartCancelled: read past it.
+    const bool begin = m.type == type(lockstep::RecoveryMsg::transfer_begin);
+    if (begin ? !lockstep::decodeTransferBegin(m.body) : !lockstep::decodeTransferChunk(m.body)) return malformed();
+    return;
+  }
   if (m.type == type(lockstep::RecoveryMsg::transfer_begin)) {
     const auto h = lockstep::decodeTransferBegin(m.body);
     // One image, only while this attempt waits for it, and only the one StartSession announced.

@@ -18,6 +18,7 @@
 #include "mpt/core/sha256.h"
 #include "mpt/core/title_runtime.h"
 #include "mpt/net/endpoint.h"
+#include "mpt/net/lobby/auto_delay.h"
 #include "mpt/net/lobby/lobby.h"
 #include "mpt/net/lockstep/zstd_compressor.h"
 #include "mpt/net/sim/network_sim.h"
@@ -2047,7 +2048,6 @@ TEST_CASE("boot: a peer has a pending start only once its media is here, with th
       waited = true;
       CHECK(room.a->lobby->attempt() == StartId{1});
       CHECK_FALSE(room.a->lobby->booted(1));
-      CHECK_FALSE(room.a->lobby->bootFailed(1));
     }
     room.run(kTickUs);
   }
@@ -2450,4 +2450,289 @@ TEST_CASE("both lobbies pass STUN answers on, in every phase and bounded (P2-37)
   REQUIRE(server2.socket.send(h.joiner->node.socket.address(), answer));
   joinerOnly();
   CHECK(h.joiner->lobby->takeStun().size() == 1);
+}
+
+// --- the room owner's part 1 (amendment for P2-60) ---
+
+TEST_CASE("P2-60: the host's own seats change in the lobby, and nobody's ready is cleared") {
+  BootRoom room;
+  const PeerId ida = room.idOf(room.a);
+  const PeerId idb = room.idOf(room.b);
+  // Who holds each seat, and the host's pads in seat order.
+  auto holders = [&] {
+    std::vector<int> out;
+    for (const SeatEntry& s : room.host->seats()) out.push_back(s.kind == SeatWire::human ? static_cast<int>(s.peer) : -1);
+    return out;
+  };
+  const int pa = ida;
+  const int pb = idb;
+  REQUIRE(holders() == std::vector<int>{0, pa, pb, -1});
+  CHECK_FALSE(room.host->setHostSeats(0));  // at least one
+  CHECK_FALSE(room.host->setHostSeats(3));  // in full or not at all
+  CHECK(holders() == std::vector<int>{0, pa, pb, -1});
+  CHECK(room.host->setHostSeats(1));  // as it is
+  REQUIRE(room.host->setHostSeats(2));
+  CHECK(holders() == std::vector<int>{0, pa, pb, 0});  // the first open one
+  CHECK(room.host->seats()[3].local_pad == 1);
+  CHECK(room.host->isReady(ida));
+  CHECK(room.host->isReady(idb));
+  room.run(300 * kMillisecond);
+  REQUIRE(room.a->lobby->lobbyState());
+  CHECK(room.a->lobby->lobbyState()->seats[3].kind == SeatWire::human);
+  CHECK(room.a->lobby->lobbyState()->seats[3].peer == 0);
+  CHECK(room.host->isReady(ida));  // also once the peers have seen it
+  CHECK(room.host->isReady(idb));
+  REQUIRE(room.host->setHostSeats(1));
+  CHECK(holders() == std::vector<int>{0, pa, pb, -1});  // the one claimed last goes
+  CHECK(room.host->isReady(ida));
+  REQUIRE(room.host->setHostSeats(2));
+  room.run(1 * kSecond);
+  // Not once the start has begun; and the game gets the seats as they are.
+  const StartId id = room.begin();
+  CHECK_FALSE(room.host->setHostSeats(1));
+  CHECK(room.host->booted(id));
+  CHECK(room.a->lobby->booted(id));
+  CHECK(room.b->lobby->booted(id));
+  room.run(1 * kSecond);
+  REQUIRE(room.a->lobby->started());
+  CHECK(room.a->lobby->started()->seats[3].peer == 0);
+}
+
+TEST_CASE("P2-60: one seat stays open for somebody else") {
+  HostLobby::Config all;
+  all.host_seats = 4;
+  Room room(all);
+  auto mine = [&] {
+    return std::count_if(room.host->seats().begin(), room.host->seats().end(),
+                         [](const SeatEntry& s) { return s.kind == SeatWire::human && s.peer == 0; });
+  };
+  CHECK(mine() == 3);  // the configuration cannot take them all either
+  CHECK_FALSE(room.host->setHostSeats(4));
+  CHECK(mine() == 3);
+  REQUIRE(room.host->setHostSeats(2));
+  REQUIRE(room.host->setSeat(3, SeatWire::cpu));
+  CHECK_FALSE(room.host->setHostSeats(3));  // a CPU's seat is nobody's
+  CHECK(mine() == 2);
+  REQUIRE(room.host->setSeat(3, SeatWire::empty));
+  Joiner& a = room.join(1);
+  room.run(2 * kSecond);
+  REQUIRE(a.lobby->phase() == LobbyPhase::lobby);
+  CHECK(room.host->setHostSeats(3));  // the last open seat: a has one
+  CHECK(mine() == 3);
+}
+
+TEST_CASE("P2-60: StartFailed while the save data is still arriving") {
+  const auto image = noise(2 << 20, 21);
+  BootRoom room(image);
+  room.a->frozen = true;  // the pacing holds most of the image back
+  REQUIRE(room.host->start());
+  room.run(300 * kMillisecond);
+  REQUIRE(room.host->receivingMedia().size() >= 1);
+  room.a->frozen = false;
+  for (int t = 0; t < 600 && !room.a->lobby->waitingForMedia(); ++t) room.run(kTickUs);
+  for (int t = 0; t < 4; ++t) room.run(kTickUs);  // in the middle of it
+  REQUIRE(room.a->lobby->waitingForMedia());
+  const PeerId ida = room.idOf(room.a);
+  CHECK_FALSE(room.a->lobby->booted(1));
+  REQUIRE(room.a->lobby->bootFailed(1));
+  CHECK_FALSE(room.a->lobby->waitingForMedia());
+  CHECK_FALSE(room.a->lobby->bootFailed(1));  // one answer an attempt
+  for (int t = 0; t < 600 && room.host->phase() == LobbyPhase::starting; ++t) room.run(kTickUs);
+  CHECK(room.host->phase() == LobbyPhase::lobby);
+  CHECK(room.host->receivingMedia().empty());
+  room.run(2 * kSecond);
+  CHECK(room.host->peers().size() == 2);
+  CHECK(room.a->lobby->phase() == LobbyPhase::lobby);
+  CHECK_FALSE(room.a->lobby->closeReason());
+  CHECK_FALSE(room.host->isReady(ida));
+  REQUIRE(room.host->startProblem());
+  CHECK(room.host->startProblem()->kind == HostLobby::StartProblem::Kind::boot_failed);
+  CHECK(room.host->startProblem()->peers == std::vector<PeerId>{ida});
+  // The next start sends it again, whole.
+  room.readyUp();
+  REQUIRE(room.host->start());
+  CHECK(room.host->booted(2));
+  for (int t = 0; t < 3000 && room.host->phase() != LobbyPhase::started; ++t) {
+    for (Joiner* j : {room.a, room.b}) {
+      if (j->lobby->pendingStart()) REQUIRE(j->lobby->booted(2));
+    }
+    room.run(kTickUs);
+  }
+  room.run(1 * kSecond);
+  REQUIRE(room.a->lobby->started());
+  CHECK(room.a->lobby->started()->save_media == image);
+}
+
+TEST_CASE("P2-60: save data that was on its way is read past, and the next attempt takes its own") {
+  ScriptedHost h;
+  const auto old_image = noise(100'000, 31);
+  const auto next_image = noise(60'000, 32);
+  const auto old_media = mediaTransfer(old_image, 1);
+  h.joiner->auto_boot = false;
+  auto& lobby = *h.joiner->lobby;
+  const auto chunk_type = static_cast<std::uint16_t>(ls::RecoveryMsg::transfer_chunk);
+  auto chunk = [&](std::size_t i) {
+    const std::size_t off = i * ls::kChunkSize;
+    return ls::encodeTransferChunk(1, off, std::span(*old_media.data).subspan(off, std::min(ls::kChunkSize, old_media.data->size() - off)));
+  };
+  const std::size_t chunks = (old_media.data->size() + ls::kChunkSize - 1) / ls::kChunkSize;
+  h.start(std::pair{std::uint64_t{old_image.size()}, mpt::Sha256::of(old_image)}, 1);
+  bool begun = false;
+  SUBCASE("before its header") {}
+  SUBCASE("in the middle") {
+    begun = true;
+    h.send(static_cast<std::uint16_t>(ls::RecoveryMsg::transfer_begin), ls::encodeTransferBegin(old_media.header));
+    h.send(chunk_type, chunk(0));
+  }
+  h.run(1 * kSecond);
+  REQUIRE(lobby.waitingForMedia());
+  REQUIRE(lobby.bootFailed(1));
+  // All of the rest arrives before the cancel, the last chunk too.
+  if (!begun) h.send(static_cast<std::uint16_t>(ls::RecoveryMsg::transfer_begin), ls::encodeTransferBegin(old_media.header));
+  for (std::size_t i = begun ? 1 : 0; i < chunks; ++i) h.send(chunk_type, chunk(i));
+  h.run(1 * kSecond);
+  CHECK(h.of(MsgType::start_failed).size() == 1);
+  CHECK(h.of(MsgType::ready).empty());
+  REQUIRE_FALSE(lobby.closeReason());
+  CHECK_FALSE(lobby.pendingStart());
+  CHECK_FALSE(lobby.booted(1));
+  SUBCASE("the next start") {
+    h.send(static_cast<std::uint16_t>(MsgType::start_cancelled), encodeStartCancelled(1));
+    // At once: in the same flight as the cancel.
+    h.start(std::pair{std::uint64_t{next_image.size()}, mpt::Sha256::of(next_image)}, 2);
+    h.sendObject(mediaTransfer(next_image, 2));
+    h.run(1 * kSecond);
+    REQUIRE_FALSE(lobby.closeReason());
+    const auto p = lobby.pendingStart();
+    REQUIRE(p);
+    CHECK(p->start_id == 2);
+    CHECK(p->save_media == next_image);
+    CHECK(lobby.booted(2));
+  }
+  SUBCASE("after the cancel it is a fault again") {
+    h.send(static_cast<std::uint16_t>(MsgType::start_cancelled), encodeStartCancelled(1));
+    h.send(chunk_type, chunk(0));
+    h.run(1 * kSecond);
+    CHECK(h.malformed());
+  }
+  SUBCASE("bytes that are no chunk are a fault all the same") {
+    h.send(chunk_type, std::vector<std::byte>(3));
+    h.run(1 * kSecond);
+    CHECK(h.malformed());
+  }
+}
+
+TEST_CASE("P2-60: starts a player blocked are counted for the player, not the host or the others") {
+  BootRoom room;
+  const PeerId ida = room.idOf(room.a);
+  const PeerId idb = room.idOf(room.b);
+  CHECK(room.host->blockedStarts(ida) == 0);
+  CHECK(room.host->blockedStarts(99) == 0);
+  const StartId id = room.begin();
+  int want_a = 0;
+  SUBCASE("it failed") {
+    REQUIRE(room.a->lobby->bootFailed(id));
+    want_a = 1;
+  }
+  SUBCASE("it was too slow, the others were not") {
+    REQUIRE(room.host->booted(id));
+    REQUIRE(room.b->lobby->booted(id));
+    room.run(HostLobby::kBootLimitUs);
+    want_a = 1;
+  }
+  SUBCASE("only the host was too slow") {
+    REQUIRE(room.a->lobby->booted(id));
+    REQUIRE(room.b->lobby->booted(id));
+    room.run(HostLobby::kBootLimitUs);
+  }
+  SUBCASE("the host called it off while it waited for a") {
+    REQUIRE(room.host->booted(id));
+    REQUIRE(room.b->lobby->booted(id));
+    room.run(1 * kSecond);
+    REQUIRE(room.host->cancelStart());
+    want_a = 1;
+  }
+  SUBCASE("the host called it off before it had booted itself") {
+    REQUIRE(room.b->lobby->booted(id));
+    room.run(1 * kSecond);
+    REQUIRE(room.host->cancelStart());
+  }
+  SUBCASE("the host kicked b: that is not a's doing") {
+    REQUIRE(room.host->booted(id));
+    REQUIRE(room.a->lobby->booted(id));
+    room.run(1 * kSecond);
+    REQUIRE(room.host->kick(idb, false));
+  }
+  room.run(1 * kSecond);
+  CHECK(room.host->phase() == LobbyPhase::lobby);
+  CHECK(static_cast<int>(room.host->blockedStarts(ida)) == want_a);
+  CHECK(static_cast<int>(room.host->blockedStarts(idb)) == 0);
+}
+
+TEST_CASE("P2-60: leaving and coming back does not reset the count of blocked starts") {
+  Room room({});
+  room.auto_boot = false;
+  auto enter = [&](std::uint8_t tag) -> Joiner& {
+    Joiner& j = room.join(tag);
+    j.auto_boot = false;
+    room.run(2 * kSecond);
+    REQUIRE(j.lobby->self());
+    return j;
+  };
+  auto begin = [&](Joiner& j) {
+    REQUIRE(j.lobby->setReady(true));
+    room.run(1 * kSecond);
+    REQUIRE(room.host->start());
+    room.run(1 * kSecond);
+  };
+  Joiner& first = enter(1);
+  const PeerId old_id = *first.lobby->self();
+  begin(first);
+  REQUIRE(first.lobby->bootFailed(1));
+  room.run(1 * kSecond);
+  CHECK(room.host->blockedStarts(old_id) == 1);
+  first.lobby->leave();  // from the lobby: no start ends by this
+  room.run(1 * kSecond);
+  CHECK(room.host->blockedStarts(old_id) == 0);  // nobody has that id now
+
+  Joiner& second = enter(1);
+  CHECK(*second.lobby->self() != old_id);
+  CHECK(room.host->blockedStarts(*second.lobby->self()) == 1);
+  begin(second);
+  second.lobby->leave();  // out of a start
+  room.run(1 * kSecond);
+  CHECK(room.host->phase() == LobbyPhase::lobby);
+
+  Joiner& third = enter(1);
+  const PeerId id3 = *third.lobby->self();
+  CHECK(room.host->blockedStarts(id3) == 2);
+  begin(third);
+  REQUIRE(room.host->booted(3));
+  REQUIRE(room.host->kick(id3, false));  // it had not booted: counted once, not twice
+  room.run(1 * kSecond);
+  Joiner& fourth = enter(1);
+  CHECK(room.host->blockedStarts(*fourth.lobby->self()) == 3);
+  Joiner& other = enter(2);
+  CHECK(room.host->blockedStarts(*other.lobby->self()) == 0);
+}
+
+TEST_CASE("P2-60: the host's round-trip samples give the automatic button delay") {
+  Room room({});  // o2: 100 ms and up to 80 ms of spread
+  CHECK(room.host->rttSamples().empty());
+  (void)room.join(1);
+  (void)room.join(2);
+  room.run(60 * kSecond);
+  const auto samples = room.host->rttSamples();
+  REQUIRE(samples.size() == 2);
+  for (const auto& s : samples) {
+    CHECK(s.size() == 50);
+    for (const std::uint64_t us : s) {
+      CHECK(us >= 50 * kMillisecond);
+      CHECK(us <= 250 * kMillisecond);
+    }
+  }
+  const std::uint8_t d = mpt::net::lobby::autoInputDelay(samples, 16'667);
+  CHECK(d >= 7);  // never below the round trip itself
+  CHECK(d <= 15);
+  CHECK(room.host->setInputDelay(d));
 }

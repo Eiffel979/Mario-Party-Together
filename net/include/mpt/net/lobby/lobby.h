@@ -113,7 +113,7 @@ class HostLobby {
     HostIdentity identity;
     std::optional<std::string> password;  // 1-64 bytes, NFC
     bool ever_listed = false;             // the room was listed publicly: blank media only (R15-21)
-    std::uint8_t host_seats = 1;          // seats 0..n-1 are the host's
+    std::uint8_t host_seats = 1;          // 1-3: seats 0..n-1 are the host's, one stays for somebody else
     std::uint8_t input_delay = 2;
     std::uint64_t seed = 0;
     std::vector<std::byte> ruleset;  // the first offer: encode_canonical_ruleset's bytes
@@ -134,6 +134,11 @@ class HostLobby {
   // host_image if !ever_listed and a compressor is set.
   bool setSaveMedia(std::optional<std::vector<std::byte>> image);
   bool setSeat(std::size_t index, SeatWire kind);  // empty or cpu, for a seat no peer holds
+  // The host's own seats in all (P2-60 amendment, items 5 and 6), as ClaimSeats does it for a peer:
+  // it gets the first open seats, or gives back the ones it claimed last. At least 1, and one seat
+  // stays for somebody else: open, or a peer's. In full or not at all; clears nobody's ready.
+  // True if the host has `count` seats now.
+  bool setHostSeats(std::uint8_t count);
   bool setInputDelay(std::uint8_t delay);           // 2-15
   bool kick(PeerId peer, bool ban);
   // Every peer lobby-ready: sends StartSession with the next start id. False if it did not, or if
@@ -153,6 +158,14 @@ class HostLobby {
   const std::vector<SeatEntry>& seats() const { return seats_; }
   std::vector<PeerId> peers() const;
   bool isReady(PeerId peer) const;
+  // Starts of this room that `peer` stopped (P2-60 amendment, item 10), also under earlier peer ids:
+  // counted by peer_tag as long as the room lives. One for each start that it could not boot for,
+  // was too slow for or dropped out of, and for each that the host called off (or kicked it from)
+  // when this PC had booted and that peer had not. 255 means 255 or more.
+  std::uint8_t blockedStarts(PeerId peer) const;
+  // Each peer's last round trips in microseconds, oldest first, for autoInputDelay(). Empty until
+  // the first one is measured.
+  std::vector<std::vector<std::uint64_t>> rttSamples() const;
   // The attempt that is starting, if one is.
   std::optional<StartId> attempt() const;
   // The attempt this PC has to boot for: nullopt once booted() took it. Copies the image.
@@ -230,6 +243,10 @@ class HostLobby {
   void onHello(ConnectionId conn, std::span<const std::byte> body);
   void onMemberMessage(PeerId peer, const DeliveredMessage& m);
   void onClaimSeats(PeerId peer, std::uint8_t count);
+  bool changeSeats(PeerId holder, std::uint8_t count);  // in full or not at all
+  void noteBlocked(PeerId peer);  // this start ends because of `peer`
+  bool heldUpBy(const Member& m) const { return host_booted_ && !m.loaded; }
+  bool endAttempt();  // StartCancelled, back to the lobby
   void onReady(PeerId peer, const Ready& r);
   void tryGo();
   void checkBootLimit();
@@ -260,6 +277,7 @@ class HostLobby {
   std::map<PeerId, Member> members_;
   std::map<ConnectionId, PeerId> by_conn_;
   std::map<ConnectionId, PeerTag> tags_;
+  std::map<PeerTag, std::uint8_t> blocked_;  // at most 3 new ones a start
   std::map<lockstep::PeerId, RejoinKey> keys_;  // drawn at Go, moved out by handOff()
   std::uint32_t next_peer_id_ = 1;
   std::vector<std::byte> offer_;
@@ -304,7 +322,8 @@ class PeerLobby {
   // media is not here yet, or it was answered already.
   bool booted(StartId id);
   // It did not boot, or its player gave the start up: sends StartFailed. The host cancels the attempt,
-  // and this peer stays in the room, not ready. False as for booted().
+  // and this peer stays in the room, not ready. Also while the save data is still arriving: what is
+  // left of it on the way is dropped. False if that attempt is over or was answered already.
   bool bootFailed(StartId id);
   void leave();
 
@@ -323,7 +342,10 @@ class PeerLobby {
   // attempt is answered.
   std::optional<StartId> attempt() const;
   std::optional<PendingStart> pendingStart() const;
-  bool waitingForMedia() const { return phase_ == LobbyPhase::starting && media_wanted_ && !media_; }
+  // False once this attempt is given up.
+  bool waitingForMedia() const {
+    return phase_ == LobbyPhase::starting && media_wanted_ && !media_ && !boot_failed_;
+  }
   const std::optional<StartedSession>& started() const { return started_; }
   // Events polled after Go: hand each to PeerDriver::deliver, then tick the driver, not the lobby.
   std::vector<EndpointEvent> takeLeftover() { return std::exchange(leftover_, {}); }
