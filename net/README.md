@@ -109,7 +109,8 @@ ticked by their owner and hand the endpoint to the lockstep driver after Go.
   peer that was not done when the host called the start off (or kicked that peer), if the host itself had
   booted.
 - **Automatic button delay** (§3.4): `autoInputDelay(host.rttSamples(), frame_period_us, chosen)` in
-  `auto_delay.h`. The spread is the largest sample minus the smallest. The host's own choice of 2 to 15 wins.
+  `auto_delay.h`. The jitter is the 90th percentile of the samples (nearest rank) minus their
+  median, so one or two late packets change nothing. The host's own choice of 2 to 15 wins.
 - **`peer_tag`** (§3.1): `makePeerTag(secret, host_key)` in `local_secret.h`. `loadLocalSecret(folder)`
   makes the secret once per installation, in `online_secret.bin`. A damaged file means a new secret, and so a
   new tag. The secret is never logged or sent.

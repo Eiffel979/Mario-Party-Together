@@ -348,3 +348,32 @@ TEST_CASE("pacing table speed" * doctest::skip()) {
 TEST_CASE("pacing table lan" * doctest::skip()) { printTable(kNets[0]); }
 TEST_CASE("pacing table o2" * doctest::skip()) { printTable(kNets[1]); }
 TEST_CASE("pacing table o6" * doctest::skip()) { printTable(kNets[2]); }
+
+// What an input delay costs on each profile: ticks that stepped nothing, in % of the worst PC.
+TEST_CASE("pacing table delay" * doctest::skip()) {
+  constexpr struct {
+    const char* profile;
+    std::uint8_t from, to;
+  } kRows[] = {{"lan", 2, 3}, {"o2", 7, 12}, {"o6", 10, 15}, {"bad", 13, 15}};
+  constexpr std::uint64_t kSeeds = 12;
+  for (const auto& row : kRows) {
+    for (std::uint8_t delay = row.from; delay <= row.to; ++delay) {
+      for (const std::size_t pcs : {std::size_t{2}, std::size_t{4}}) {
+        std::vector<double> worst;
+        double slowest = 1;
+        for (std::uint64_t seed = 1; seed <= kSeeds; ++seed) {
+          Lan room(seed, row.profile, delay, std::vector<Clock>(pcs));
+          room.runTo(65);
+          room.checkSameGame();
+          worst.push_back(100 * room.worstWaits(5, 65));
+          slowest = std::min(slowest, room.speed(0, 5, 65));
+        }
+        std::sort(worst.begin(), worst.end());
+        const auto missed = std::count_if(worst.begin(), worst.end(), [](double w) { return w >= 1; });
+        std::printf("| %s | %u | %zu PCs | median %.2f | worst %.2f | %d of %d at 1 %% or more | speed %.1f %% |\n", row.profile, delay,
+                    pcs, worst[worst.size() / 2], worst.back(), static_cast<int>(missed), static_cast<int>(kSeeds), 100 * slowest);
+        std::fflush(stdout);
+      }
+    }
+  }
+}
