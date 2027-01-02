@@ -43,6 +43,21 @@ std::string read_text(const fs::path& path) {
   return std::string(std::istreambuf_iterator<char>(in), {});
 }
 
+// A junction on Windows (needs no rights), a symbolic link elsewhere.
+bool make_folder_link(const fs::path& link, const fs::path& target) {
+#ifdef _WIN32
+  SystemProcessRunner runner;
+  ProcessRequest request;
+  request.argv = {"cmd", "/c", "mklink", "/J", fs::path(link).make_preferred().string(),
+                  fs::path(target).make_preferred().string()};
+  return runner.run(request).ok();
+#else
+  std::error_code ec;
+  fs::create_directory_symlink(target, link, ec);
+  return !ec;
+#endif
+}
+
 class NoProcesses final : public ProcessRunner {
  public:
   ProcessResult run(const ProcessRequest&) override { return {}; }
@@ -250,7 +265,109 @@ TEST_CASE("a build set aside by a process that died is put back") {
   f.check_first_build_kept(first);
 }
 
+TEST_CASE("a build set aside is put back whatever is built next") {
+  Fixture f("set_aside_other");
+  const BuildOutcome first = f.first_build();
+  const std::string name = first.build_dir.filename().string();
+  fs::rename(first.build_dir, f.recipe_dir() / (".old-" + name));
+
+  SUBCASE("a build with another key") {
+    f.request.force_rebuild = false;
+    f.request.dump.sha256 = std::string(64, 'b');
+    REQUIRE_MESSAGE(f.build().has_value(), f.error.message);
+    CHECK(f.module_in(first) == "first");
+    f.request.dump.sha256 = std::string(64, 'a');
+  }
+  SUBCASE("a folder without a manifest is in its place") {
+    write_text(first.build_dir / "module" / "stub_game.dll", "incomplete");
+  }
+  CHECK_MESSAGE(f.build().has_value(), f.error.message);  // what was put back also survives the cleaning
+  f.request.force_rebuild = false;
+  CHECK(f.build()->reused);
+  CHECK(f.leftovers() == 0);
+}
+
+TEST_CASE("a build set aside is used instead of an incomplete one in its place") {
+  Fixture f("set_aside_incomplete");
+  const BuildOutcome first = f.first_build();
+  fs::rename(first.build_dir, f.recipe_dir() / (".old-" + first.build_dir.filename().string()));
+  write_text(first.build_dir / "module" / "stub_game.dll", "incomplete");
+  f.check_first_build_kept(first);
+}
+
+TEST_CASE("leftovers that are of no use are deleted") {
+  Fixture f("leftovers");
+  const BuildOutcome first = f.first_build();
+  write_text(f.recipe_dir() / ".old-0123456789abcdef0123456789abcdef" / "half.o", "no manifest");
+  write_text(f.recipe_dir() / ".old-" / "manifest.json", "{}");
+  write_text(f.recipe_dir() / ".tmp-0123456789abcdef0123456789abcdef" / "half.o", "x");
+  fs::copy(first.build_dir, f.recipe_dir() / (".old-" + first.build_dir.filename().string()),
+           fs::copy_options::recursive);  // a second copy of a build that is in its place
+  // Fails, so that only the cleaning can have removed them.
+  f.recipe.hook = [](BuildContext&) { return Result::failure("synthetic compiler error"); };
+  CHECK_FALSE(f.build().has_value());
+  CHECK(f.leftovers() == 0);
+  f.check_first_build_kept(first);
+}
+
+TEST_CASE("nothing behind a link or junction in the cache is deleted") {
+  Fixture f("links");
+  const BuildOutcome first = f.first_build();
+  const std::string name = first.build_dir.filename().string();
+  const fs::path outside = f.root / "outside";
+
+  SUBCASE("a leftover .tmp- folder") {
+    write_text(outside / "manifest.json", "someone's file");
+    write_text(outside / "module" / "other.txt", "someone's file");
+    REQUIRE(make_folder_link(f.recipe_dir() / (".tmp-" + name), outside));
+  }
+  SUBCASE("a leftover .old- folder") {
+    write_text(outside / "manifest.json", "someone's file");
+    write_text(outside / "module" / "other.txt", "someone's file");
+    REQUIRE(make_folder_link(f.recipe_dir() / (".old-" + name), outside));
+  }
+  SUBCASE("the build folder itself") {
+    fs::rename(first.build_dir, outside);
+    write_text(outside / "module" / "other.txt", "someone's file");
+    REQUIRE(make_folder_link(first.build_dir, outside));
+  }
+  const std::string manifest = read_text(outside / "manifest.json");
+  const auto second = f.build();
+  REQUIRE_MESSAGE(second.has_value(), f.error.message);
+  CHECK(f.module_in(*second) == "second");
+  CHECK(fs::symlink_status(second->build_dir).type() == fs::file_type::directory);
+  CHECK(f.leftovers() == 0);
+  CHECK_FALSE(manifest.empty());
+  CHECK(read_text(outside / "manifest.json") == manifest);
+  CHECK(read_text(outside / "module" / "other.txt") == "someone's file");
+  if (fs::exists(outside / "module" / "stub_game.dll")) CHECK(read_text(outside / "module" / "stub_game.dll") == "first");
+}
+
+TEST_CASE("a lock file that cannot be opened is not reported as another build") {
+  Fixture f("lock");
+  fs::create_directories(f.recipe_dir() / ".lock");  // a folder where the lock file belongs
+  CHECK_FALSE(f.build().has_value());
+  CHECK(f.error.code == BuildErrorCode::failed);
+  CHECK(f.error.message.starts_with("Could not lock "));
+  CHECK_FALSE(f.error.message.ends_with(": "));  // the system's reason follows
+}
+
 #ifdef _WIN32
+TEST_CASE("a leftover that cannot be deleted whole loses its manifest first") {
+  Fixture f("manifest_first");
+  const BuildOutcome first = f.first_build();
+  const fs::path aside = f.recipe_dir() / (".old-" + first.build_dir.filename().string());
+  fs::copy(first.build_dir, aside, fs::copy_options::recursive);
+  write_text(aside / "a_held.txt", "listed before the manifest");
+  const std::ifstream hold(aside / "a_held.txt");  // the C runtime does not share deletion
+  REQUIRE(hold.is_open());
+  f.recipe.hook = [](BuildContext&) { return Result::failure("synthetic compiler error"); };
+  CHECK_FALSE(f.build().has_value());
+  CHECK(fs::exists(aside / "a_held.txt"));
+  CHECK_FALSE(fs::exists(aside / "manifest.json"));
+  f.check_first_build_kept(first);
+}
+
 TEST_CASE("a build that another process has in use is refused before anything is built") {
   Fixture f("in_use");
   const BuildOutcome first = f.first_build();

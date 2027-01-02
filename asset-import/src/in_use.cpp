@@ -42,6 +42,7 @@ std::optional<fs::path> find_file_in_use(const fs::path& dir) {
   std::error_code ec;
   for (fs::recursive_directory_iterator it(extended_length_path(dir), ec), end; !ec && it != end; it.increment(ec)) {
     std::error_code type_ec;
+    if (it->symlink_status(type_ec).type() != fs::file_type::directory) it.disable_recursion_pending();  // a link
     if (it->is_regular_file(type_ec) && is_held(it->path())) held.push_back(it->path());
   }
   // 20, 40, 80, 160, 320 and 320 ms: just under a second for a scanner to let go.

@@ -61,9 +61,12 @@ std::vector<std::string> pinned_settings() {
 // A checkout's own attributes, which beat every other attributes file: filters such as Git LFS run only
 // where the user has set them up, so they run nowhere. (None of our sources uses one.)
 bool write_checkout_attributes(const fs::path& dir) {
+  const fs::path info = dir / ".git" / "info";
   std::error_code ec;
-  fs::create_directories(dir / ".git" / "info", ec);
-  std::ofstream file(dir / ".git" / "info" / "attributes", std::ios::binary | std::ios::trunc);
+  if (!is_real_directory(info)) fs::remove(info, ec);  // a link: never write through it
+  fs::create_directories(info, ec);
+  fs::remove(info / "attributes", ec);
+  std::ofstream file(info / "attributes", std::ios::binary | std::ios::trunc);
   file << "* -filter\n";
   file.close();
   return static_cast<bool>(file);
@@ -95,7 +98,9 @@ bool list_files(const fs::path& dir, std::set<fs::path>& out) {
     }
     const fs::file_status status = it->symlink_status(ec);
     if (ec) return false;
-    if (!fs::is_directory(status)) out.insert(it->path().lexically_relative(dir));
+    if (fs::is_directory(status)) continue;
+    it.disable_recursion_pending();  // a junction is not a folder of this checkout
+    out.insert(it->path().lexically_relative(dir));
   }
   return !ec;
 }
@@ -134,12 +139,19 @@ ProcessResult SourceResolver::git(const fs::path& cwd, std::vector<std::string> 
   // Never wait on a credential prompt: the pins are public repositories.
   env["GIT_TERMINAL_PROMPT"] = "0";
   env["GCM_INTERACTIVE"] = "never";
+  // "git replace" can put other content behind a commit's hash.
+  env["GIT_NO_REPLACE_OBJECTS"] = "1";
+  // Traces can go to stderr, which we read with the output. 0 also beats trace2 settings in the
+  // user's configuration, which "-c" does not.
+  env["GIT_TRACE2"] = "0";
+  env["GIT_TRACE2_EVENT"] = "0";
+  env["GIT_TRACE2_PERF"] = "0";
   request.env = std::move(env);
   // Set when we were started from a git hook or alias, for example: they point git at another
   // repository, or at other attributes.
   request.unset_env = {"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
                        "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_PREFIX", "GIT_GRAFT_FILE",
-                       "GIT_REPLACE_REF_BASE", "GIT_ATTR_SOURCE"};
+                       "GIT_REPLACE_REF_BASE", "GIT_ATTR_SOURCE", "GIT_TRACE*", "GIT_CURL_VERBOSE"};
   return runner_.run(request);
 }
 
@@ -287,9 +299,23 @@ std::optional<ResolvedSource> SourceResolver::fetch(const SourcePin& pin, std::s
   std::error_code ec;
   ResolvedSource out{pin.name, target, SourceOrigin::fetched, true, pin.commit, pin.commit};
 
-  if (fs::exists(target / ".git", ec)) {
+  // What an interrupted download() left: a half-made clone, and the checkout it was about to replace.
+  const fs::path tmp = target.parent_path() / (".tmp-" + pin.commit);
+  const fs::path old = target.parent_path() / (".old-" + pin.commit);
+  auto is_checkout = [&](const fs::path& dir) {
     std::string ignored;
-    if (check_checkout(pin, target, ignored)) return out;
+    return fs::exists(dir / ".git", ec) && check_checkout(pin, dir, ignored);
+  };
+  bool found = is_checkout(target);
+  if (!found && is_checkout(old)) {
+    remove_all_long_paths(target, ec);
+    rename_with_retry(old, target, ec);
+    found = !ec;
+  }
+  if (found) {
+    remove_all_long_paths(tmp, ec);
+    remove_all_long_paths(old, ec);
+    return out;
   }
   // Anything else under the target is a leftover from an interrupted fetch.
   if (!download(pin, target, error)) return std::nullopt;
@@ -307,6 +333,8 @@ bool SourceResolver::refresh(const SourceLock& lock, std::string_view name, std:
 }
 
 bool SourceResolver::is_unmodified(const SourcePin& pin, const fs::path& dir) {
+  // We write below .git, so a checkout that is a link to another folder is replaced instead.
+  if (!is_real_directory(dir) || !is_real_directory(dir / ".git")) return false;
   std::string ignored;
   if (!check_checkout(pin, dir, ignored)) return false;
   // Git writes the locked commit's files a second time, from its own objects and with the same settings
@@ -375,7 +403,7 @@ bool SourceResolver::download(const SourcePin& pin, const fs::path& target, std:
     cleanup();
     return false;
   }
-  const bool replacing = fs::exists(target, ec);
+  const bool replacing = fs::exists(fs::symlink_status(target, ec));
   if (replacing) {
     remove_all_long_paths(old, ec);
     rename_with_retry(target, old, ec);
@@ -393,7 +421,7 @@ bool SourceResolver::download(const SourcePin& pin, const fs::path& target, std:
     cleanup();
     return false;
   }
-  if (replacing) remove_all_long_paths(old, ec);
+  remove_all_long_paths(old, ec);
   return true;
 }
 

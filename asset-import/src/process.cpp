@@ -26,6 +26,15 @@ namespace {
 
 namespace fs = std::filesystem;
 
+// Whether `name` is in ProcessRequest::unset_env. Names and entries in the same case.
+template <typename String>
+bool is_unset(const String& name, const std::vector<String>& unset) {
+  return std::any_of(unset.begin(), unset.end(), [&name](const String& entry) {
+    const bool prefix = !entry.empty() && entry.back() == '*';
+    return prefix ? name.compare(0, entry.size() - 1, entry, 0, entry.size() - 1) == 0 : name == entry;
+  });
+}
+
 std::string getenv_string(const char* name) {
 #ifdef _WIN32
   // The wide API keeps non-ASCII PATH entries intact; convert back to UTF-8.
@@ -152,7 +161,9 @@ std::wstring environment_block(const std::map<std::string, std::string>& overrid
     }
     FreeEnvironmentStringsW(block);
   }
-  for (const std::string& name : unset) vars.erase(upper(widen(name)));
+  std::vector<std::wstring> names;
+  for (const std::string& name : unset) names.push_back(upper(widen(name)));
+  std::erase_if(vars, [&names](const auto& entry) { return is_unset(entry.first, names); });
   for (const auto& [name, value] : overrides) vars[upper(widen(name))] = widen(name) + L"=" + widen(value);
   std::wstring out;
   for (const auto& [key, entry] : vars) {
@@ -250,7 +261,7 @@ ProcessResult SystemProcessRunner::run(const ProcessRequest& request) {
     const std::size_t eq = entry.find('=');
     if (eq != std::string::npos) vars[entry.substr(0, eq)] = entry;
   }
-  for (const std::string& name : request.unset_env) vars.erase(name);
+  std::erase_if(vars, [&request](const auto& entry) { return is_unset(entry.first, request.unset_env); });
   for (const auto& [name, value] : request.env) vars[name] = name + "=" + value;
   std::vector<std::string> env_storage;
   for (const auto& [name, entry] : vars) env_storage.push_back(entry);

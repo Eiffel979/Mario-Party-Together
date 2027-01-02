@@ -49,6 +49,10 @@ std::filesystem::path extended_length_path(const std::filesystem::path& path);
 // success, or set to the last error.
 void remove_all_long_paths(const std::filesystem::path& path, std::error_code& ec);
 
+// True if `path` is a folder itself, not a link or a Windows junction to one. Deleting or writing
+// something *below* a link changes files outside the cache; remove_all and rename act on the link only.
+bool is_real_directory(const std::filesystem::path& path);
+
 // The retry loop itself, on every platform, with the rename and the sleep injectable so
 // tests can simulate a scanner holding a file without depending on its timing.
 using RenameFunction =

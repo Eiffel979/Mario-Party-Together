@@ -20,6 +20,7 @@
 #endif
 #include <windows.h>
 #else
+#include <cerrno>
 #include <fcntl.h>
 #include <sys/file.h>
 #include <unistd.h>
@@ -43,27 +44,43 @@ class FileLock {
   FileLock& operator=(const FileLock&) = delete;
   ~FileLock() { release(); }
 
-  bool try_lock(const fs::path& path) {
+  enum class Attempt {
+    locked,
+    busy,    // another process holds the lock
+    failed,  // the file cannot be opened or locked; `reason` says why
+  };
+
+  Attempt try_lock(const fs::path& path, std::string& reason) {
 #ifdef _WIN32
+    auto failed = [&reason](DWORD code) {
+      reason = std::system_category().message(static_cast<int>(code));
+      return Attempt::failed;
+    };
     handle_ = CreateFileW(path.wstring().c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
                           nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (handle_ == INVALID_HANDLE_VALUE) return false;
+    if (handle_ == INVALID_HANDLE_VALUE) return failed(GetLastError());
     OVERLAPPED overlapped{};
     if (!LockFileEx(handle_, LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &overlapped)) {
+      const DWORD code = GetLastError();
       CloseHandle(handle_);
       handle_ = INVALID_HANDLE_VALUE;
-      return false;
+      return code == ERROR_LOCK_VIOLATION || code == ERROR_IO_PENDING ? Attempt::busy : failed(code);
     }
-    return true;
+    return Attempt::locked;
 #else
     fd_ = ::open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0644);
-    if (fd_ < 0) return false;
+    auto failed = [&reason](int code) {
+      reason = std::generic_category().message(code);
+      return Attempt::failed;
+    };
+    if (fd_ < 0) return failed(errno);
     if (::flock(fd_, LOCK_EX | LOCK_NB) != 0) {
+      const int code = errno;
       ::close(fd_);
       fd_ = -1;
-      return false;
+      return code == EWOULDBLOCK ? Attempt::busy : failed(code);
     }
-    return true;
+    return Attempt::locked;
 #endif
   }
 
@@ -118,11 +135,31 @@ std::optional<BuildManifest> read_manifest(const fs::path& dir) {
 }
 
 // Deletes a build folder, its manifest first: if the rest cannot go now, what is left is never taken
-// for a complete build.
+// for a complete build. Of a link or junction only the link goes: the folder it names is not ours.
 void discard_build(const fs::path& dir) {
   std::error_code ignored;
-  fs::remove(dir / kManifestName, ignored);
+  if (is_real_directory(dir)) fs::remove(dir / kManifestName, ignored);
   remove_all_long_paths(dir, ignored);  // a build may leave paths past MAX_PATH
+}
+
+// Whether `dir` holds the complete build that belongs in the key folder `name`.
+bool holds_build(const fs::path& dir, std::string_view name) {
+  const auto manifest = read_manifest(dir);
+  return manifest && is_sha256_hex(manifest->key) && std::string_view(manifest->key).substr(0, kKeyDirLength) == name;
+}
+
+constexpr std::string_view kOldPrefix = ".old-";
+
+// The builds set aside as .old-<key folder>.
+std::vector<std::string> list_old_builds(const fs::path& recipe_dir) {
+  std::vector<std::string> names;
+  std::error_code ec;
+  for (fs::directory_iterator it(recipe_dir, ec), end; !ec && it != end; it.increment(ec)) {
+    const std::u8string file = it->path().filename().u8string();
+    const std::string name(file.begin(), file.end());
+    if (name.starts_with(kOldPrefix)) names.push_back(name.substr(kOldPrefix.size()));
+  }
+  return names;
 }
 
 bool write_file(const fs::path& path, std::string_view text) {
@@ -313,9 +350,14 @@ std::optional<BuildOutcome> BuildCache::build(const BuildRecipe& recipe, const B
   fs::create_directories(recipe_dir, ec);
   if (ec) return fail("Could not create the cache folder " + path_for_message(recipe_dir) + ": " + ec.message());
   FileLock lock;
-  if (!lock.try_lock(recipe_dir / ".lock")) {
-    return fail("Another build of " + id + " is already running. Wait for it to finish and try again.",
-                BuildErrorCode::already_running);
+  std::string lock_reason;
+  switch (lock.try_lock(recipe_dir / ".lock", lock_reason)) {
+    case FileLock::Attempt::locked: break;
+    case FileLock::Attempt::busy:
+      return fail("Another build of " + id + " is already running. Wait for it to finish and try again.",
+                  BuildErrorCode::already_running);
+    case FileLock::Attempt::failed:
+      return fail("Could not lock " + path_for_message(recipe_dir / ".lock") + ": " + lock_reason);
   }
 
   const std::size_t extract_stages = recipe.extracts_disc() ? 1 : 0;
@@ -362,12 +404,15 @@ std::optional<BuildOutcome> BuildCache::build(const BuildRecipe& recipe, const B
   const std::string key = build_key(recipe, request.dump.sha256, manifest_sources, toolchain);
   const fs::path final_dir = recipe_dir / key.substr(0, kKeyDirLength);
   const fs::path old_dir = recipe_dir / (".old-" + key.substr(0, kKeyDirLength));
-  if (!fs::exists(final_dir, ec)) {
-    // A process that died between the two renames of a replacement left the previous build here.
-    if (const auto previous = read_manifest(old_dir); previous && previous->key == key) {
-      rename_with_retry(old_dir, final_dir, ec);
-      if (ec) return fail("Could not put the previous build back into place: " + ec.message());
-    }
+  // A process that died between the two renames of a replacement left the previous build set aside. Put
+  // it back, for any key, also over a folder that holds no complete build.
+  for (const std::string& name : list_old_builds(recipe_dir)) {
+    const fs::path aside = recipe_dir / (std::string(kOldPrefix) + name);
+    const fs::path place = recipe_dir / name;
+    if (!holds_build(aside, name) || holds_build(place, name)) continue;
+    discard_build(place);
+    rename_with_retry(aside, place, ec);
+    if (ec && aside == old_dir) return fail("Could not put the previous build back into place: " + ec.message());
   }
   if (!request.force_rebuild) {
     if (const auto existing = read_manifest(final_dir); existing && existing->key == key) {
@@ -405,14 +450,18 @@ std::optional<BuildOutcome> BuildCache::build(const BuildRecipe& recipe, const B
   }
 
   // Leftovers of interrupted builds. We hold the recipe lock, so none is in use.
+  // What cannot go now goes on the next build.
   for (const auto& entry : fs::directory_iterator(recipe_dir, ec)) {
-    const std::u8string name = entry.path().filename().u8string();
-    // What cannot go now goes on the next build.
-    if (name.starts_with(u8".tmp-") || name.starts_with(u8".old-")) discard_build(entry.path());
+    if (entry.path().filename().u8string().starts_with(u8".tmp-")) discard_build(entry.path());
+  }
+  for (const std::string& name : list_old_builds(recipe_dir)) {
+    const fs::path aside = recipe_dir / (std::string(kOldPrefix) + name);
+    // A complete build that could not be put back above is kept for the next try.
+    if (holds_build(recipe_dir / name, name) || !holds_build(aside, name)) discard_build(aside);
   }
   ec.clear();
   const fs::path tmp_dir = recipe_dir / (".tmp-" + key.substr(0, kKeyDirLength));
-  if (fs::exists(tmp_dir, ec)) {  // never build on top of old objects
+  if (fs::exists(fs::symlink_status(tmp_dir, ec))) {  // never build on top of old objects
     return fail("Could not delete what an interrupted build left in " + path_for_message(tmp_dir) +
                 ". Close programs that use it and try again.");
   }
@@ -472,7 +521,7 @@ std::optional<BuildOutcome> BuildCache::build(const BuildRecipe& recipe, const B
   if (!write_file(tmp_dir / kManifestName, manifest.to_json())) {
     return abandon("Could not write the build manifest.");
   }
-  const bool replacing = fs::exists(final_dir, ec);
+  const bool replacing = fs::exists(fs::symlink_status(final_dir, ec));
   if (replacing) {
     // An incomplete or forced-out build with the same key: move it aside, and keep it until the new one
     // is in place.
