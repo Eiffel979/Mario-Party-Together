@@ -24,6 +24,7 @@ class FakeOnlineRoom final : public IOnlineRoom {
   RoomSettings settings{};           // the last host(), with the ruleset of the last set_ruleset()
 
   void tick() {
+    judge();
     const bool connected = next_.phase == OnlinePhase::in_game || in_room();
     next_.connection.manual_port_changeable = !connected || next_.lobby.players.size() < 2;
     shown_ = next_;
@@ -131,9 +132,8 @@ class FakeOnlineRoom final : public IOnlineRoom {
   }
   void set_ready(bool ready) override {
     calls.push_back(ready ? "ready" : "not ready");
-    if (next_.phase != OnlinePhase::lobby || next_.lobby.host || (ready && own_seat_empty())) return;
-    asked_ready_ = ready;
-    next_.lobby.answer_due = true;
+    if (next_.phase != OnlinePhase::lobby || next_.lobby.host) return;
+    wants_ready_ = ready;
   }
   void rename_room(const std::string& name) override {
     calls.push_back("rename_room");
@@ -168,7 +168,7 @@ class FakeOnlineRoom final : public IOnlineRoom {
   }
   void start() override {
     calls.push_back("start");
-    if (hosting() && next_.lobby.start_block == StartBlock::none) begin_start();
+    wants_start_ = hosting();
   }
   void kick(PlayerId player, bool ban) override {
     calls.push_back(ban ? "ban" : "kick");
@@ -344,6 +344,22 @@ class FakeOnlineRoom final : public IOnlineRoom {
     clear_ready();
     settle();
   }
+  // What depends on the controllers, after all commands of the tick.
+  void judge() {
+    const std::optional<bool> ready = std::exchange(wants_ready_, std::nullopt);
+    const bool start = std::exchange(wants_start_, false);
+    if (next_.phase != OnlinePhase::lobby) return;
+    if (next_.lobby.host) {
+      if (start && next_.lobby.start_block == StartBlock::none) begin_start();
+      return;
+    }
+    const bool empty = own_seat_empty();
+    if (ready && !(*ready && empty)) {
+      asked_ready_ = *ready;
+      next_.lobby.answer_due = true;
+    }
+    if (empty) find(me())->ready = asked_ready_ = false;
+  }
   // What follows from the seats and the players.
   void settle() {
     LobbyView& l = next_.lobby;
@@ -359,10 +375,7 @@ class FakeOnlineRoom final : public IOnlineRoom {
     // A host alone keeps one seat open for somebody else.
     l.can_claim = !l.seats_locked && open > (l.host && l.players.size() == 1 ? 1u : 0u);
     l.can_release = !l.seats_locked && own > 1;
-    if (!l.host) {
-      if (!l.seats_locked && no_device > 0) find(me())->ready = asked_ready_ = false;
-      return;
-    }
+    if (!l.host) return;
     const bool all_ready = std::all_of(l.players.begin(), l.players.end(), [](const PlayerView& p) { return p.ready; });
     l.start_block = l.players.size() < 2 ? StartBlock::nobody_else
                     : !all_ready         ? StartBlock::not_ready
@@ -373,6 +386,8 @@ class FakeOnlineRoom final : public IOnlineRoom {
   OnlineSnapshot shown_{};
   OnlineSnapshot next_{};
   bool asked_ready_ = false;
+  std::optional<bool> wants_ready_{};  // the commands of this tick
+  bool wants_start_ = false;
   std::optional<std::size_t> gone_{};  // the seat of the device that was unplugged last
 };
 
