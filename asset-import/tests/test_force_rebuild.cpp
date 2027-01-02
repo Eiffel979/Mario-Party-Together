@@ -164,11 +164,11 @@ struct Fixture {
 // Another process that holds `file` open like the module loader.
 class Holder {
  public:
-  Holder(const fs::path& file, const fs::path& work) : ready_(work / "ready"), stop_(work / "stop") {
+  Holder(const fs::path& file, const fs::path& work, bool exclusive = false) : ready_(work / "ready"), stop_(work / "stop") {
     fs::remove(ready_);
     fs::remove(stop_);
     std::wstring command = L"\"" + fs::path(MPT_HOLD_FILE_EXE).wstring() + L"\" \"" + file.wstring() + L"\" \"" +
-                           ready_.wstring() + L"\" \"" + stop_.wstring() + L"\"";
+                           ready_.wstring() + L"\" \"" + stop_.wstring() + L"\"" + (exclusive ? L" exclusive" : L"");
     STARTUPINFOW startup{};
     startup.cb = sizeof startup;
     started_ = CreateProcessW(nullptr, command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr,
@@ -365,6 +365,57 @@ TEST_CASE("a leftover that cannot be deleted whole loses its manifest first") {
   CHECK_FALSE(f.build().has_value());
   CHECK(fs::exists(aside / "a_held.txt"));
   CHECK_FALSE(fs::exists(aside / "manifest.json"));
+  f.check_first_build_kept(first);
+}
+
+TEST_CASE("a good build whose manifest cannot be read now is not taken apart") {
+  Fixture f("manifest_held");
+  const BuildOutcome first = f.first_build();
+  const fs::path aside = f.recipe_dir() / (".old-" + first.build_dir.filename().string());
+  fs::copy(first.build_dir, aside, fs::copy_options::recursive);
+  write_text(aside / "module" / "stub_game.dll", "older");
+  Holder holder(first.build_dir / "manifest.json", f.root, /*exclusive=*/true);
+  REQUIRE(holder.holds());
+
+  f.request.force_rebuild = false;
+  CHECK_FALSE(f.build().has_value());
+  CHECK(f.error.message.find("put the previous build back") != std::string::npos);
+  CHECK(f.error.message.find("Close programs that use") != std::string::npos);
+  CHECK(f.module_in(first) == "first");
+  holder.stop();
+  f.check_first_build_kept(first);
+}
+
+TEST_CASE("a leftover whose manifest cannot be deleted stays whole") {
+  Fixture f("leftover_manifest_held");
+  const BuildOutcome first = f.first_build();
+  const fs::path aside = f.recipe_dir() / (".old-" + first.build_dir.filename().string());
+  fs::copy(first.build_dir, aside, fs::copy_options::recursive);
+  Holder holder(aside / "manifest.json", f.root);
+  REQUIRE(holder.holds());
+  f.recipe.hook = [](BuildContext&) { return Result::failure("synthetic compiler error"); };
+  CHECK_FALSE(f.build().has_value());
+  CHECK(fs::exists(aside / "manifest.json"));
+  CHECK(read_text(aside / "module" / "stub_game.dll") == "first");
+  holder.stop();
+  CHECK_FALSE(f.build().has_value());  // the next build's cleaning takes it
+  CHECK(f.leftovers() == 0);
+  f.check_first_build_kept(first);
+}
+
+TEST_CASE("a build set aside that cannot be put back now is kept for later") {
+  Fixture f("set_aside_held");
+  const BuildOutcome first = f.first_build();
+  const fs::path aside = f.recipe_dir() / (".old-" + first.build_dir.filename().string());
+  fs::rename(first.build_dir, aside);
+  Holder holder(aside / "module" / "stub_game.dll", f.root);
+  REQUIRE(holder.holds());
+  f.request.dump.sha256 = std::string(64, 'b');  // another key, so the build itself goes ahead
+  CHECK_MESSAGE(f.build().has_value(), f.error.message);
+  CHECK(fs::exists(aside / "manifest.json"));
+  CHECK(read_text(aside / "module" / "stub_game.dll") == "first");
+  holder.stop();
+  f.request.dump.sha256 = std::string(64, 'a');
   f.check_first_build_kept(first);
 }
 

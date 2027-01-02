@@ -1359,6 +1359,24 @@ TEST_CASE("an interrupted or failed replacement of a source checkout loses nothi
     CHECK(read_text(outside / "src" / "game.c") == original);
     CHECK(read_text(outside / ".git" / "info" / "attributes") == "*.c text\n");
   }
+  SUBCASE("only .git is a link") {
+    const fs::path outside = tmp.path() / "outside";
+    write_text(source->dir / ".git" / "info" / "attributes", "*.c text\n");
+    fs::rename(source->dir / ".git", outside);
+    REQUIRE(make_folder_link(source->dir / ".git", outside));
+    CHECK_MESSAGE(resolver.refresh(lock, "gamesrc", error), error);
+    CHECK(git.count("clone") == 2);
+    CHECK(read_text(outside / "info" / "attributes") == "*.c text\n");
+  }
+  SUBCASE("a link inside the checkout counts as an extra file") {
+    const fs::path outside = tmp.path() / "outside";
+    fs::create_directories(outside);  // empty: an empty folder would not count
+    REQUIRE(make_folder_link(source->dir / "src" / "linked", outside));
+    CHECK_MESSAGE(resolver.refresh(lock, "gamesrc", error), error);
+    CHECK(git.count("clone") == 2);
+    CHECK_FALSE(fs::exists(source->dir / "src" / "linked"));
+    CHECK(fs::exists(outside));
+  }
   SUBCASE("only .git/info is a link") {
     const fs::path outside = tmp.path() / "outside";
     write_text(outside / "attributes", "*.c text\n");

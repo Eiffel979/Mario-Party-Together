@@ -135,10 +135,11 @@ std::optional<BuildManifest> read_manifest(const fs::path& dir) {
 }
 
 // Deletes a build folder, its manifest first: if the rest cannot go now, what is left is never taken
-// for a complete build. Of a link or junction only the link goes: the folder it names is not ours.
+// for a complete build. If the manifest itself cannot go, the folder stays whole. Of a link or junction only the link goes: the folder it names is not ours.
 void discard_build(const fs::path& dir) {
   std::error_code ignored;
   if (is_real_directory(dir)) fs::remove(dir / kManifestName, ignored);
+  if (ignored) return;
   remove_all_long_paths(dir, ignored);  // a build may leave paths past MAX_PATH
 }
 
@@ -412,7 +413,10 @@ std::optional<BuildOutcome> BuildCache::build(const BuildRecipe& recipe, const B
     if (!holds_build(aside, name) || holds_build(place, name)) continue;
     discard_build(place);
     rename_with_retry(aside, place, ec);
-    if (ec && aside == old_dir) return fail("Could not put the previous build back into place: " + ec.message());
+    if (ec && aside == old_dir) {
+      return fail("Could not put the previous build back into place: " + ec.message() +
+                  " Close programs that use " + path_for_message(place) + " and try again.");
+    }
   }
   if (!request.force_rebuild) {
     if (const auto existing = read_manifest(final_dir); existing && existing->key == key) {
