@@ -141,8 +141,14 @@ class OnlinePages {
   void edit_port();
   void edit_address();
   void set_port(std::uint16_t port, std::string address);
+  void send_port();
+  void follow_port();
+  std::string port_locked() const;
   void next_controller(std::size_t seat);
   void ask_ban(PlayerId player);
+  bool connected(input::DeviceId device) const;
+  bool without_controller(const SeatView& seat) const;
+  bool seat_without_controller() const;  // one of this PC's
   void add_seats(View& v) const;
   void add_invite(View& v) const;
   std::string device_names(const SeatView& seat) const;
@@ -179,6 +185,8 @@ class OnlinePages {
   std::string password_;            // for the room to be made; wiped when it is
   bool password_open_ = false;      // the password prompt is up
   std::optional<std::uint64_t> password_sent_us_;
+  bool port_sent_ = false;          // the saved port, since it could last change
+  bool port_lost_ = false;          // sent, and not known to be taken: somebody may have joined just then
   bool address_shown_ = false;
   bool direct_shown_ = false;
   std::string sent_ruleset_;        // the content of the ruleset the room has; empty: the game's own

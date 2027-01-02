@@ -113,18 +113,26 @@ void OnlineScreens::note_focus(Rml::Element* focus, Screen screen) {
   if (const int card = focus->GetAttribute<int>("card", -1); card >= 0) item = static_cast<int>(first_card_) + card;
   const std::vector<OnlinePages::Item>& items = pages_.view().items;
   if (item < 0 || static_cast<std::size_t>(item) >= items.size()) return;
-  focused_ = memory_[screen] = items[static_cast<std::size_t>(item)].key;
+  focused_ = items[static_cast<std::size_t>(item)].key;
+  if (moved_) memory_[screen] = focused_;
 }
 
 void OnlineScreens::new_page(Screen screen, bool returning) {
   focused_.clear();
-  if (const auto at = memory_.find(screen); returning && at != memory_.end()) focused_ = at->second;
+  if (!returning) memory_.erase(screen);
+  const auto at = memory_.find(screen);
+  moved_ = at != memory_.end();
+  if (moved_) focused_ = at->second;
 }
 
 void OnlineScreens::follow_focus(Rml::ElementDocument* doc) {
-  const std::string key = std::exchange(focused_, {});
+  std::string key = std::exchange(focused_, {});
   if (key.empty() || !doc || !pages_.takes_focus()) return;
   const std::vector<OnlinePages::Item>& items = pages_.view().items;
+  if (!moved_ && !items.empty() && items.front().key != key) {
+    pages_.guard();
+    key = items.front().key;
+  }
   const auto at = std::find_if(items.begin(), items.end(), [&](const OnlinePages::Item& i) { return i.key == key; });
   if (at == items.end()) {
     pages_.guard();  // whatever gets the focus now is not what the player was about to press

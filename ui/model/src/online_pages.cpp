@@ -97,6 +97,7 @@ void OnlinePages::open(const VerifiedDump& dump) {
   dump_ = dump;
   opened_ = true;
   phase_ = OnlinePhase::off;
+  port_sent_ = port_lost_ = false;
   message_.clear();
   room_->open(dump);
   flow_.go(Screen::online_menu);
@@ -131,6 +132,7 @@ void OnlinePages::update(std::uint64_t now_us, bool running) {
   if (s.phase != phase_) on_phase(std::exchange(phase_, s.phase));
 
   if (s.phase == OnlinePhase::joining) ask_password();
+  follow_port();
 
   if (s.phase == OnlinePhase::lobby) {
     const LobbyView& l = s.lobby;
@@ -191,10 +193,7 @@ void OnlinePages::on_phase(OnlinePhase from) {
   switch (phase_) {
     case OnlinePhase::off: return;
     case OnlinePhase::menu:
-      if (from == OnlinePhase::off) {
-        if (settings_.manual_port != 0) room_->set_manual_port(settings_.manual_port, settings_.manual_address);
-        return;
-      }
+      if (from == OnlinePhase::off) return;
       base(from_list_);
       from_list_ = false;
       break;
@@ -228,6 +227,7 @@ void OnlinePages::on_phase(OnlinePhase from) {
         go(Screen::online_lobby);
       }
       go(Screen::online_starting);
+      guard_until_us_ = 0;  // nor one left over from the lobby
       return;  // no guard: nothing has the focus, and a cancel may come from before the boot ended
     case OnlinePhase::in_game: return;
     case OnlinePhase::ended:
@@ -319,9 +319,10 @@ bool OnlinePages::on_device(input::DeviceId device) {
   for (std::size_t i = 0; i < l.seats.size(); ++i) {
     if (!l.seats[i].here) continue;
     if (std::find(l.seats[i].devices.begin(), l.seats[i].devices.end(), device) != l.seats[i].devices.end()) return false;
-    if (l.seats[i].devices.empty() && !free) free = i;
+    if (without_controller(l.seats[i]) && !free) free = i;
   }
   if (!free) return false;
+  for (const input::DeviceId gone : l.seats[*free].devices) room_->clear_controller(gone);
   room_->set_controller(*free, device);
   message_ = seat_name(*free) + " has this controller now.";
   message_bad_ = false;
@@ -453,8 +454,31 @@ void OnlinePages::edit_room_name(bool in_room) {
 void OnlinePages::set_port(std::uint16_t port, std::string address) {
   settings_.manual_port = port;
   settings_.manual_address = std::move(address);
-  room_->set_manual_port(settings_.manual_port, settings_.manual_address);
+  send_port();
   keep_settings();
+}
+
+void OnlinePages::send_port() {
+  port_sent_ = port_lost_ = true;
+  room_->set_manual_port(settings_.manual_port, settings_.manual_address);
+}
+
+// The saved port is sent again when it is not the one in use: once each time it can change, so that
+// a port that is not to be had is not asked for over and over.
+void OnlinePages::follow_port() {
+  const OwnConnection& c = now().connection;
+  const bool can = c.manual_port_changeable && (now().phase == OnlinePhase::menu || (now().phase == OnlinePhase::lobby && now().lobby.host));
+  if (!can) {
+    port_sent_ = false;
+  } else if (!port_sent_ && (port_lost_ || c.manual_port != settings_.manual_port)) {
+    send_port();
+  } else {
+    port_lost_ = false;
+  }
+}
+
+std::string OnlinePages::port_locked() const {
+  return now().connection.manual_port_changeable ? std::string() : std::string("Somebody is in the room now, so this can't change. Nothing was saved.");
 }
 
 void OnlinePages::edit_port() {
@@ -469,7 +493,8 @@ void OnlinePages::edit_port() {
   };
   p.done = [this](const std::string& text) -> std::string {
     const int port = text.empty() ? 0 : std::stoi(text);
-    if (port != 0 && (port < 1024 || port > 65535)) return "Enter a number from 1024 to 65535.";
+    if (port != 0 && (port < kMinManualPort || port > 65535)) return "Enter a number from 1024 to 65535.";
+    if (std::string locked = port_locked(); !locked.empty()) return locked;
     flow_.back();
     set_port(static_cast<std::uint16_t>(port), port == 0 ? std::string() : settings_.manual_address);
     return {};
@@ -485,6 +510,7 @@ void OnlinePages::edit_address() {
   p.max_chars = 255;
   p.paste = true;
   p.done = [this](const std::string& text) -> std::string {
+    if (std::string locked = port_locked(); !locked.empty()) return locked;
     flow_.back();
     set_port(settings_.manual_port, trimmed(text));
     return {};
@@ -576,14 +602,20 @@ void OnlinePages::build_menu(View& v) {
              back};
   v.side = {{"Your connection", Tone::heading},
             {reach_text(now().connection.reach), now().connection.reach == Reach::strict ? Tone::notice : Tone::normal},
+            {manual_port_problem_text(now().connection.manual_port_problem), Tone::error},
             // ADR 0015, amendment for P2-60, item 14.
             {"To check the connection, this PC asks public address-check servers, which see your public address.", Tone::muted},
             {"When you join a room or somebody joins yours, the two PCs see each other's address too.", Tone::muted}};
+  std::erase_if(v.side, [](const Line& l) { return l.text.empty(); });
 }
 
 void OnlinePages::build_rooms(View& v) {
   const BrowseView& b = now().browse;
   v.title = "Find a room";
+  // The focus and the join go by id, so a second row with the same one is left out.
+  std::vector<const RoomRow*> rooms;
+  for (const RoomRow& r : b.rooms)
+    if (std::none_of(rooms.begin(), rooms.end(), [&](const RoomRow* other) { return other->id == r.id; })) rooms.push_back(&r);
   switch (b.state) {
     case BrowseState::idle:
     case BrowseState::loading: v.lines.push_back({"Looking for rooms...", Tone::normal}); break;
@@ -594,7 +626,7 @@ void OnlinePages::build_rooms(View& v) {
       if (b.rooms.empty()) {
         v.lines.push_back({"No rooms are open now. Host one yourself, or look again later.", Tone::normal});
       } else {
-        v.lines.push_back({std::to_string(b.rooms.size()) + (b.rooms.size() == 1 ? " room" : " rooms") + (b.more ? ", the newest ones. Choose a region to see others." : "."), Tone::muted});
+        v.lines.push_back({std::to_string(rooms.size()) + (rooms.size() == 1 ? " room" : " rooms") + (b.more ? ", the newest ones. Choose a region to see others." : "."), Tone::muted});
       }
       break;
   }
@@ -613,7 +645,8 @@ void OnlinePages::build_rooms(View& v) {
               }},
              {.key = "invite", .label = "Join with an invite", .run = [this] { join_by_invite(); }},
              {.key = "back", .label = "Back", .run = [this] { on_back(); }}};
-  for (const RoomRow& r : b.rooms) {
+  for (const RoomRow* row : rooms) {
+    const RoomRow& r = *row;
     Item item;
     item.key = "room:" + r.id;
     item.label = one_line(r.name, kMaxRoomName);
@@ -689,9 +722,19 @@ void OnlinePages::build_connection(View& v) {
   v.lines.push_back({reach_text(c.reach), c.reach == Reach::strict ? Tone::notice : Tone::normal});
   if (c.router_refused && c.manual_port == 0) v.lines.push_back({"Your router did not open a port by itself.", Tone::muted});
 
-  const auto change = [this, free = c.manual_port_changeable](auto edit) {
-    return [this, free, edit] {
-      if (free) {
+  if (const std::string problem = manual_port_problem_text(c.manual_port_problem); !problem.empty()) v.lines.push_back({problem, Tone::error});
+
+  // The port in use is shown; the saved one only when it is another.
+  std::string about = "Only if you forward a port in your router";
+  if (c.manual_port != settings_.manual_port) {
+    about = settings_.manual_port ? "Port " + std::to_string(settings_.manual_port) + " is saved" : std::string("No port is saved");
+    about += !c.manual_port_changeable                               ? ". It counts once nobody else is in the room."
+             : c.manual_port_problem != ManualPortProblem::none ? ", but could not be used."
+                                                                     : ". Changing to it...";
+  }
+  const auto change = [this](auto edit) {
+    return [this, edit] {
+      if (now().connection.manual_port_changeable) {
         edit();
         return;
       }
@@ -699,8 +742,8 @@ void OnlinePages::build_connection(View& v) {
       message_bad_ = true;
     };
   };
-  v.items.push_back({.key = "port", .label = "Port: " + (settings_.manual_port ? std::to_string(settings_.manual_port) : std::string("none")),
-                     .detail = "Only if you forward a port in your router", .run = change([this] { edit_port(); })});
+  v.items.push_back({.key = "port", .label = "Port: " + (c.manual_port ? std::to_string(c.manual_port) : std::string("none")),
+                     .detail = about, .run = change([this] { edit_port(); })});
   if (settings_.manual_port)
     v.items.push_back({.key = "typed", .label = settings_.manual_address.empty() ? "Address: found by itself" : "Address: typed by you",
                        .run = change([this] { edit_address(); })});
@@ -739,6 +782,22 @@ void OnlinePages::build_joining(View& v) {
   v.title = "Joining the room";
   v.lines.push_back({join_step_text(now().join.step), Tone::normal});
   v.items = {{.key = "cancel", .label = "Cancel", .run = [this] { room_->leave(); }}};
+}
+
+// There is always a keyboard.
+bool OnlinePages::connected(input::DeviceId device) const {
+  const auto& all = ports_.devices();
+  return device.kind == input::DeviceKind::keyboard || std::any_of(all.begin(), all.end(), [&](const input::DeviceInfo& d) { return d.id == device; });
+}
+
+// The owner takes unplugged devices out. Until it has, they do not count here either.
+bool OnlinePages::without_controller(const SeatView& seat) const {
+  return std::none_of(seat.devices.begin(), seat.devices.end(), [this](input::DeviceId d) { return connected(d); });
+}
+
+bool OnlinePages::seat_without_controller() const {
+  const auto& seats = now().lobby.seats;
+  return std::any_of(seats.begin(), seats.end(), [this](const SeatView& s) { return s.here && without_controller(s); });
 }
 
 std::string OnlinePages::device_names(const SeatView& seat) const {
@@ -806,14 +865,15 @@ void OnlinePages::build_lobby(View& v) {
   } else {
     const bool ready = me && me->ready;
     if (rules_changed_ && !ready) v.lines.push_back({"The host changed the rules. Read them, then say that you are ready.", Tone::notice});
+    if (seat_without_controller()) v.lines.push_back({start_block_text(StartBlock::seat_without_controller), Tone::notice});
     if (!l.rules) {
       v.lines.push_back({"Getting the rules from the host...", Tone::normal});
     } else {
       v.lines.push_back({l.answer_due ? "Telling the host..." : ready ? "You are ready. Waiting for the host to start." : "Say that you are ready when you are.", Tone::normal});
-      v.items.push_back({.key = "ready", .label = ready ? "I'm not ready any more" : "I'm ready", .run = [this, ready] {
-                           const LobbyView& lobby = now().lobby;
-                           const bool no_controller = std::any_of(lobby.seats.begin(), lobby.seats.end(), [](const SeatView& s) { return s.here && s.devices.empty(); });
-                           if (!ready && no_controller) {
+      // Another key for other rules: a press meant for the old ones, or for the other button, is lost.
+      v.items.push_back({.key = ready ? std::string("not_ready") : "ready:" + std::to_string(l.rules_number),
+                         .label = ready ? "I'm not ready any more" : "I'm ready", .run = [this, ready] {
+                           if (!ready && seat_without_controller()) {
                              message_ = start_block_text(StartBlock::seat_without_controller);
                              message_bad_ = true;
                              return;

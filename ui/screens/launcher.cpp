@@ -323,7 +323,10 @@ class Launcher final : public shell::IOverlay {
         break;
       case SDL_EVENT_MOUSE_BUTTON_DOWN:
       case SDL_EVENT_MOUSE_BUTTON_UP: {
-        if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN) last_pad_.reset();
+        if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
+          last_pad_.reset();
+          rooms_.player_moved();
+        }
         const int button = e.button.button == SDL_BUTTON_LEFT ? 0 : (e.button.button == SDL_BUTTON_RIGHT ? 1 : 2);
         if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
           context_->ProcessMouseButtonDown(button, rml_modifiers(SDL_GetModState()));
@@ -423,6 +426,7 @@ class Launcher final : public shell::IOverlay {
       pages_.drop_focus();  // no arrow leads to Cancel
       return;
     }
+    rooms_.player_moved();
     if (read_on(dir)) return;
     if ((dir == NavDir::left || dir == NavDir::right) &&
         rulesets_.adjust(context_->GetFocusElement(), (dir == NavDir::left ? -1 : 1) * (coarse_ ? 10 : 1))) {
@@ -475,6 +479,7 @@ class Launcher final : public shell::IOverlay {
     const std::optional<Rml::Input::KeyIdentifier> k = rml_key(key.key);
     if (!k) return;
     snap_ = true;
+    if (key.key == SDLK_TAB) rooms_.player_moved();
     const int mods = rml_modifiers(key.mod);
     if (down) {
       context_->ProcessKeyDown(*k, mods);

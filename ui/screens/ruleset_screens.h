@@ -58,6 +58,7 @@ class RulesetScreens final : public Prompts {
   void on_text(std::string_view typed);
   void on_erase();
   void on_paste(std::string_view text);
+  const std::string& typed() const { return entry_.text(); }  // for tests
   // A file dropped on the picker. False when the screen does not take files.
   bool on_file(const std::filesystem::path& file);
   void on_window_focus();  // files may have been added or changed meanwhile

@@ -120,7 +120,11 @@ the next choice, and Start or Ctrl+S saves.
 - **Kept between runs** in `<user data>/online.json`: the last room's name, kind, region and seats, the
   manual port and address, and the games to rebuild. Never a password.
 - **The focus follows its button**, by key, when others come and go. When the button itself is gone,
-  presses do nothing for 0.7 seconds, as on a page that came up by itself.
+  presses do nothing for 0.7 seconds, as on a page that came up by itself. Until the player moves the
+  focus, it is on the page's first button, also when that one comes up later. "I'm ready" has another
+  key for other rules, so a press never agrees to rules that were not shown.
+- **The manual port**: the page shows the one in use. A saved one that is not in use is sent again once
+  each time the port can change.
 - **Rebuild from scratch** ends at `AssetImportBackend::rebuild()`, which says that it is not
   possible yet (P2-23). The wish stays until a rebuild worked.
 

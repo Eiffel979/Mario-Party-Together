@@ -33,6 +33,9 @@ class OnlineScreens {
   void follow_focus(Rml::ElementDocument* doc);
   // Another page is up. `returning`: it goes back to the button it was left on.
   void new_page(Screen screen, bool returning);
+  // The player chose where the focus is. Until then it stays on the page's first button, also when
+  // that one only comes up later.
+  void player_moved() { moved_ = true; }
 
  private:
   struct Line {
@@ -70,7 +73,8 @@ class OnlineScreens {
   View view_;
   std::size_t first_card_ = 0;  // the items before it are the page's own buttons
   std::string focused_;         // the key of the button with the focus; empty: another element
-  std::map<Screen, std::string> memory_;
+  bool moved_ = false;
+  std::map<Screen, std::string> memory_;  // of the pages on which the player moved
 };
 
 }  // namespace mpt::ui

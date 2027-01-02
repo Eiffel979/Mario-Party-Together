@@ -29,6 +29,7 @@
 #include "net_words.h"
 #include "online_room_check.h"
 #include "overlay.h"
+#include "ruleset_screens.h"
 #include "temp_root.h"
 #include "ui_host.h"
 
@@ -117,6 +118,7 @@ struct App {
   std::uint64_t tick = 0;
   bool encryption = true;
   bool with_room = true;
+  bool broken_owner = false;  // for what the screens do with a snapshot that no owner may give
 
   explicit App(bool encryption_works = true, bool has_room = true, bool real = false) : encryption(encryption_works), with_room(has_room) {
     SDL_SetHint(SDL_HINT_VIDEO_DRIVER, real ? nullptr : "dummy");
@@ -172,7 +174,8 @@ struct App {
   // As the shell does it: the room owner first, then the screens.
   void frame() {
     room.tick();
-    REQUIRE_MESSAGE(test::contract_violation(room.snapshot()).empty(), test::contract_violation(room.snapshot()));
+    const std::string broken = test::contract_violation(room.snapshot(), session.running);
+    if (!broken_owner) REQUIRE_MESSAGE(broken.empty(), broken);
     overlay->update(tick++ * kTickNs);
   }
   void frames(int n = 2) {
@@ -351,6 +354,17 @@ struct App {
     frames();
     room.published("ABCD-EFGH");
     frames();
+  }
+  OnlineSettings saved() const {
+    std::ifstream in(user_dir / "online.json", std::ios::binary);
+    return OnlineSettings::parse(std::string(std::istreambuf_iterator<char>(in), {}));
+  }
+  void plug_in(std::uint32_t id) const {
+    input::DeviceInfo d;
+    d.id = {input::DeviceKind::gamepad, id};
+    d.name = "Blue pad";
+    d.persistent_key = "Blue pad";
+    input->ports().device_added(d);
   }
   void with_guest() {
     open_room();
@@ -803,6 +817,7 @@ TEST_CASE("online screens: a guest hears of new rules and is not ready any more"
   app.room.rules_arrive();
   app.frames();
   CHECK(app.shows("The host changed the rules."));
+  app.wait();
   app.back();
   CHECK(app.heading() == "Leave the room?");
   app.back();
@@ -829,8 +844,9 @@ TEST_CASE("online screens: the direct invite shows only when asked, and says whe
   app.back();
   app.choose("My connection");
   CHECK_FALSE(app.shows(direct));  // hidden again
-  app.room.set_manual_port(40000, "");
-  app.frames();
+  app.choose("Port: none");
+  app.type("40000");
+  app.confirm();
   CHECK_FALSE(app.shows("works only for PCs in your own home network"));
   app.back();
   app.back();
@@ -928,4 +944,221 @@ TEST_CASE("online screens: the settings of the last room are there again, withou
   app.choose("Host a room");
   CHECK(app.shows("Players on this PC: 2"));
   CHECK(app.shows("Password: none"));
+}
+
+TEST_CASE("online screens: a guest who joins while the host types a port") {
+  App app;
+  app.open_room();
+  app.choose("My connection");
+  app.choose("Port: none");
+  app.type("40000");
+  SUBCASE("before Done: nothing is taken, and the player is told") {
+    app.room.player_joins(1);
+    app.frames();
+    app.confirm();
+    CHECK(app.shows("Somebody is in the room now, so this can't change."));
+    CHECK(app.count("set_manual_port") == 0);
+    CHECK(app.saved().manual_port == 0);
+    app.back();
+    CHECK(app.shows("Port: none"));
+  }
+  SUBCASE("in the same moment: the page shows the port in use, and sends the saved one later") {
+    app.room.player_joins(1);  // not in the snapshot yet
+    app.confirm();
+    CHECK(app.count("set_manual_port") == 1);
+    CHECK(app.shows("Port: none"));
+    CHECK(app.shows("Port 40000 is saved. It counts once nobody else is in the room."));
+    app.wait();
+    CHECK(app.count("set_manual_port") == 1);
+    app.room.player_leaves(1);
+    app.wait();
+    CHECK(app.count("set_manual_port") == 2);
+    CHECK(app.shows("Port: 40000"));
+    CHECK_FALSE(app.shows("is saved"));
+  }
+}
+
+TEST_CASE("online screens: the same for the typed address") {
+  App app;
+  app.open_room();
+  app.choose("My connection");
+  app.choose("Port: none");
+  app.type("40000");
+  app.confirm();
+  app.choose("Address: found by itself");
+  app.type("203.0.113.5");
+  SUBCASE("before Done") {
+    app.room.player_joins(1);
+    app.frames();
+    app.confirm();
+    CHECK(app.shows("Somebody is in the room now"));
+    CHECK(app.saved().manual_address.empty());
+    CHECK(app.count("set_manual_port") == 1);
+  }
+  SUBCASE("in the same moment: sent again later, although the port is the same") {
+    app.room.player_joins(1);
+    app.confirm();
+    app.wait();
+    CHECK(app.count("set_manual_port") == 2);
+    app.room.player_leaves(1);
+    app.wait();
+    CHECK(app.count("set_manual_port") == 3);
+  }
+  SUBCASE("taken: a guest who comes and goes later does not send it again") {
+    app.confirm();
+    app.wait();
+    app.room.player_joins(1);
+    app.wait();
+    app.room.player_leaves(1);
+    app.wait();
+    CHECK(app.count("set_manual_port") == 2);
+  }
+}
+
+TEST_CASE("online screens: a port that is not to be had is explained, and not asked for over and over") {
+  App app;
+  app.open_menu();
+  app.room.port_problem = ManualPortProblem::port_in_use;
+  app.choose("My connection");
+  app.choose("Port: none");
+  app.type("40000");
+  app.confirm();
+  app.wait();
+  CHECK(app.count("set_manual_port") == 1);
+  CHECK(app.heading() == "My connection");
+  CHECK(app.shows("Another program uses the port you chose."));
+  CHECK(app.shows("Port: none"));
+  CHECK(app.shows("Port 40000 is saved, but could not be used."));
+  app.back();
+  CHECK(app.shows("Another program uses the port you chose."));
+}
+
+TEST_CASE("online screens: a press for \"ready\" counts only for the button and the rules that were shown") {
+  App app;
+  app.be_guest();
+  app.go("I'm ready");
+  app.room.rules_arrive();
+  app.frames();
+  REQUIRE(app.on("I'm ready"));
+  app.confirm();  // meant for the rules before
+  CHECK(app.count("ready") == 0);
+  app.wait();
+  app.confirm();
+  CHECK(app.count("ready") == 1);
+  app.room.host_confirms();
+  app.wait();
+  REQUIRE(app.on("I'm not ready any more"));
+  app.room.rules_arrive();
+  app.frames();
+  app.confirm();  // meant for "not ready"
+  CHECK(app.count("ready") == 1);
+  CHECK(app.count("not ready") == 0);
+}
+
+TEST_CASE("online screens: a guest whose controller is unplugged is told, and gets the seat back") {
+  App app;
+  app.be_guest();
+  app.choose("I'm ready");
+  app.room.host_confirms();
+  app.wait();
+  CHECK(app.shows("You: Blue pad"));
+  const input::DeviceId pad{input::DeviceKind::gamepad, kPad};
+  const std::string told = "One of your seats has no controller.";
+  CHECK_FALSE(app.shows(told));
+  app.input->ports().device_removed(pad);
+  SUBCASE("by the owner") {
+    app.room.unplugged(pad);
+    app.wait();
+    CHECK(app.shows(told));
+    CHECK(app.shows("You: No controller"));
+    app.by_keyboard = true;
+    app.room.set_controller(1, pad);  // only so that the keyboard does not take the seat
+    app.room.unplugged(pad);
+    app.plug_in(79);
+    app.room.plugged_in_again({input::DeviceKind::gamepad, 79});
+    app.wait();
+    CHECK(app.shows("You: Blue pad"));
+    CHECK_FALSE(app.shows(told));
+    CHECK(app.button("I'm ready"));
+  }
+  SUBCASE("with a press, when the owner still lists the one that is gone") {
+    app.frames();
+    CHECK(app.shows(told));
+    app.plug_in(79);
+    app.pad(kSouth, 79);
+    CHECK(app.shows("You: Blue pad"));
+    CHECK_FALSE(app.shows(told));
+    CHECK(app.count("not ready") == 0);  // the press did nothing else
+  }
+}
+
+TEST_CASE("online screens: the focus goes to the main button when it comes up later, unless the player moved") {
+  App app;
+  app.open_menu();
+  CHECK(app.on("Find a room"));
+  app.choose("Join with an invite");
+  app.type("ABCD-EFGH");
+  app.confirm();
+  app.room.let_in(4, false);
+  app.wait();
+  CHECK_FALSE(app.button("I'm ready"));
+  SUBCASE("not moved") {
+    app.room.rules_arrive();
+    app.frames();
+    CHECK(app.on("I'm ready"));
+    app.confirm();  // it has only just come up
+    CHECK(app.count("ready") == 0);
+  }
+  SUBCASE("moved") {
+    app.go("Leave the room");
+    app.room.rules_arrive();
+    app.wait();
+    CHECK(app.on("Leave the room"));
+  }
+}
+
+TEST_CASE("online screens: a second room with the same id is left out") {
+  App app;
+  app.open_menu();
+  app.choose("Find a room");
+  app.broken_owner = true;
+  app.room.list_arrives({row("a", "First"), row("a", "Twin"), row("b", "Second")});
+  app.frames();
+  CHECK(app.shows("2 rooms."));
+  CHECK_FALSE(app.shows("Twin"));
+  app.choose("Second");
+  CHECK(app.count("join_listed b") == 1);
+}
+
+TEST_CASE("online screens: a typed password is gone once its screen is closed") {
+  App app;  // for RmlUi
+  Rml::Context* context = Rml::CreateContext("prompts", Rml::Vector2i(1280, 720));
+  REQUIRE(context);
+  {
+    Rml::DataModelConstructor c = context->CreateDataModel("ui");
+    REQUIRE(static_cast<bool>(c));
+    LauncherFlow flow;
+    RulesetScreens screens(flow, app.user_dir, [](const std::string&) { return false; });
+    screens.bind(c);
+    Rml::DataModelHandle model = c.GetModelHandle();
+    const auto ask = [&] {
+      TextPrompt p;
+      p.max_chars = 32;
+      p.secret = true;
+      p.done = [](const std::string&) { return std::string(); };
+      screens.prompt(std::move(p));
+      screens.on_text("hunter2");
+      screens.refresh(model, {});
+      REQUIRE(screens.typed() == "hunter2");
+    };
+    ask();
+    flow.back();  // after Done, or when the page under it went away
+    screens.refresh(model, {});
+    CHECK(screens.typed().empty());
+    ask();
+    screens.on_back();
+    screens.refresh(model, {});
+    CHECK(screens.typed().empty());
+    Rml::RemoveContext("prompts");
+  }
 }
