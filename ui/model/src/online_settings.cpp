@@ -37,7 +37,7 @@ OnlineSettings OnlineSettings::parse(std::string_view file) {
   if (const auto it = doc.find("listed"); it != doc.end() && it->is_boolean()) out.listed = it->get<bool>();
   out.region = static_cast<Region>(number(doc, "region", 0, static_cast<int>(Region::africa), 0));
   out.seats_here = static_cast<std::uint8_t>(number(doc, "seats_here", 1, 3, 1));
-  out.manual_port = static_cast<std::uint16_t>(number(doc, "manual_port", 0, 65535, 0));
+  out.manual_port = static_cast<std::uint16_t>(number(doc, "manual_port", kMinManualPort, 65535, 0));
   if (std::string address = text(doc, "manual_address"); address.size() <= kMaxAddress) out.manual_address = std::move(address);
   if (const auto it = doc.find("rebuild"); it != doc.end() && it->is_array()) {
     for (const json& entry : *it) {

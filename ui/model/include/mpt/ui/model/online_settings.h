@@ -14,13 +14,14 @@
 namespace mpt::ui {
 
 inline constexpr std::size_t kMaxRoomName = 32;  // characters (ADR 0015 §5.4)
+inline constexpr std::uint16_t kMinManualPort = 1024;
 
 struct OnlineSettings {
   std::string name = "My room";
   bool listed = false;
   Region region = Region::europe;
   std::uint8_t seats_here = 1;
-  std::uint16_t manual_port = 0;
+  std::uint16_t manual_port = 0;  // 0, or from kMinManualPort on
   std::string manual_address{};
   std::vector<TitleId> rebuild{};  // before the next online play
 
