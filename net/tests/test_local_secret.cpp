@@ -7,6 +7,7 @@
 #include <fstream>
 #include <iterator>
 #include <set>
+#include <span>
 #include <string>
 #include <system_error>
 
@@ -104,8 +105,30 @@ TEST_CASE("local secret: a damaged file means a new secret, stored in its place"
     CHECK(loadLocalSecret(t.path).secret.bytes() == fresh.secret.bytes());
     CHECK(t.files() == 1);
   }
+  // Another kind of file, whole in itself: its checksum fits.
+  std::string other = good.substr(0, 40);
+  other[7] = '2';
+  const auto sum = crypto::sha256(std::as_bytes(std::span(other)));
+  for (std::size_t i = 0; i < 4; ++i) other += static_cast<char>(sum[i]);
+  write(t.file(), other);
+  CHECK(seen.insert(loadLocalSecret(t.path).secret.bytes()).second);
   write(t.file(), good);  // and the undamaged file still works
   CHECK(loadLocalSecret(t.path).secret.bytes() == first.secret.bytes());
+}
+
+TEST_CASE("local secret: a damaged file that cannot be replaced leaves no temporary file behind") {
+  TempFolder t;
+  fs::create_directories(t.path);
+  write(t.file(), "damaged");
+  std::ifstream held(t.file(), std::ios::binary);  // on Windows nobody can replace it now
+  REQUIRE(held);
+  const auto s = loadLocalSecret(t.path);
+#ifdef _WIN32
+  CHECK_FALSE(s.stored);
+#else
+  CHECK(s.stored);
+#endif
+  CHECK(t.files() == 1);
 }
 
 TEST_CASE("local secret: a folder that takes no file gives a secret for this run only") {
