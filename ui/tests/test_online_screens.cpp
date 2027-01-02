@@ -1004,6 +1004,27 @@ TEST_CASE("online screens: the same for the typed address") {
     app.wait();
     CHECK(app.count("set_manual_port") == 3);
   }
+  SUBCASE("in the same moment, and then a game: sent again when online play is opened again") {
+    app.room.player_joins(1);
+    app.confirm();
+    app.room.player_ready(1);
+    app.wait();
+    app.back();
+    app.choose("Start the game");
+    app.room.boot_ends(true);
+    app.frames();
+    app.room.everybody_loaded();
+    app.session.running = true;
+    app.frames();
+    app.session.running = false;
+    app.room.game_ends();
+    app.wait();
+    REQUIRE(app.count("close") == 1);
+    REQUIRE(app.count("set_manual_port") == 2);
+    app.choose("Back to library");
+    app.open_menu();
+    CHECK(app.count("set_manual_port") == 3);
+  }
   SUBCASE("taken: a guest who comes and goes later does not send it again") {
     app.confirm();
     app.wait();
@@ -1161,4 +1182,46 @@ TEST_CASE("online screens: a typed password is gone once its screen is closed") 
     CHECK(screens.typed().empty());
     Rml::RemoveContext("prompts");
   }
+}
+
+TEST_CASE("online screens: a guest who changes the controller stays ready") {
+  App app;
+  app.be_guest();
+  app.choose("I'm ready");
+  app.room.host_confirms();
+  app.wait();
+  const input::DeviceId blue{input::DeviceKind::gamepad, kPad};
+  const input::DeviceId red{input::DeviceKind::gamepad, kPad2};
+  const std::vector<input::DeviceId>& devices = app.room.snapshot().lobby.seats[1].devices;
+  REQUIRE(devices == std::vector<input::DeviceId>{blue});
+  SUBCASE("the new one is set before the old one is cleared") {
+    app.go("Player 2: Blue pad");
+    app.room.calls.clear();
+    app.confirm();
+    CHECK(app.room.calls == std::vector<std::string>{"set_controller", "clear_controller"});
+    CHECK(devices == std::vector<input::DeviceId>{red});
+  }
+  SUBCASE("of two on the seat, the one that is next stays") {
+    app.room.clear_controller(blue);
+    app.room.set_controller(1, red);
+    app.room.set_controller(1, blue);
+    app.frames();
+    REQUIRE(devices.size() == 2);
+    app.choose("Player 2: ");
+    CHECK(devices == std::vector<input::DeviceId>{red});
+  }
+  CHECK(app.shows("You are ready."));
+}
+
+TEST_CASE("online screens: a click right after new rules does not agree to them") {
+  App app;
+  app.be_guest();
+  app.go("Leave the room");  // the focus is on another button
+  app.room.rules_arrive();
+  app.frames();
+  app.click("I'm ready");
+  CHECK(app.count("ready") == 0);
+  app.wait();
+  app.click("I'm ready");
+  CHECK(app.count("ready") == 1);
 }

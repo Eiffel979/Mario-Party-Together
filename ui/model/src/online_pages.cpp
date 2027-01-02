@@ -97,7 +97,7 @@ void OnlinePages::open(const VerifiedDump& dump) {
   dump_ = dump;
   opened_ = true;
   phase_ = OnlinePhase::off;
-  port_sent_ = port_lost_ = false;
+  port_sent_ = false;  // port_lost_ stays: what was lost before a game is still to be sent
   message_.clear();
   room_->open(dump);
   flow_.go(Screen::online_menu);
@@ -138,6 +138,7 @@ void OnlinePages::update(std::uint64_t now_us, bool running) {
     const LobbyView& l = s.lobby;
     if (l.rules_number != rules_seen_) {
       if (rules_seen_ != 0 && !l.host) rules_changed_ = true;
+      if (!l.host) guard();  // also for a click: it was not meant for these rules
       rules_seen_ = l.rules_number;
     }
     if (const PlayerView* me = self(l); me && me->ready) rules_changed_ = false;
@@ -535,10 +536,13 @@ void OnlinePages::next_controller(std::size_t seat) {
     next = std::find(free.begin(), free.end(), current.back());
     if (next != free.end()) ++next;
   }
-  for (const input::DeviceId d : current) room_->clear_controller(d);
-  if (next != free.end()) {
-    room_->set_controller(seat, *next);
-  } else if (current.empty()) {
+  // The new one first, so that the seat is never without a controller in between.
+  const input::DeviceId* taken = next != free.end() ? &*next : nullptr;
+  if (taken) room_->set_controller(seat, *taken);
+  for (const input::DeviceId d : current)
+    if (!taken || !(d == *taken)) room_->clear_controller(d);
+  if (taken) return;
+  if (current.empty()) {
     message_ = "Every controller already plays a seat. Connect another one.";
     message_bad_ = true;
   }

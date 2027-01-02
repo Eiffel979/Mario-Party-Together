@@ -433,6 +433,10 @@ class IOnlineRoom {
   // This device plays this seat of this PC, and no other. Several devices can play one seat.
   virtual void set_controller(std::size_t seat, input::DeviceId device) = 0;
   virtual void clear_controller(input::DeviceId device) = 0;
+  // Whether a seat has a controller is judged once per tick, after all commands of that tick, never
+  // in the middle of a change: a seat that is cleared and set again in one tick always had one. That
+  // goes for `ready`, for set_ready() and start(), and for StartBlock::seat_without_controller.
+
   // Guest. "Ready" is ignored while a seat of this PC has no controller.
   virtual void set_ready(bool ready) = 0;
 

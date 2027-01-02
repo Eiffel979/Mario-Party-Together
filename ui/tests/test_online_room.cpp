@@ -388,3 +388,39 @@ TEST_CASE("online room: `starting` shows before the boot blocks") {
   after_tick(room);
   CHECK_NOTHROW(room.boot_ends(true));
 }
+
+TEST_CASE("online room: controllers are judged once per tick, after its commands") {
+  constexpr input::DeviceId kOther{input::DeviceKind::gamepad, 9};
+  FakeOnlineRoom room;
+  const OnlineSnapshot& s = room.snapshot();
+  SUBCASE("a guest who changes the controller stays ready") {
+    enter_as_guest(room, false);
+    room.clear_controller(kPad);
+    room.set_controller(1, kOther);
+    CHECK(player(after_tick(room), 4).ready);
+    CHECK(s.lobby.seats[1].devices == std::vector<input::DeviceId>{kOther});
+  }
+  SUBCASE("ready in the middle of a change counts") {
+    enter_as_guest(room, false);
+    room.set_ready(false);
+    after_tick(room);
+    room.host_confirms();
+    REQUIRE_FALSE(player(after_tick(room), 4).ready);
+    room.clear_controller(kPad);
+    room.set_ready(true);
+    room.set_controller(1, kOther);
+    CHECK(after_tick(room).lobby.answer_due);
+    room.host_confirms();
+    CHECK(player(after_tick(room), 4).ready);
+  }
+  SUBCASE("so does a start, and one without a controller at the end does not") {
+    host_with_guest(room);
+    room.start();
+    room.clear_controller(input::kKeyboardDevice);
+    CHECK(after_tick(room).phase == OnlinePhase::lobby);
+    CHECK(s.lobby.start_block == StartBlock::seat_without_controller);
+    room.start();
+    room.set_controller(0, kOther);
+    CHECK(after_tick(room).phase == OnlinePhase::starting);
+  }
+}
