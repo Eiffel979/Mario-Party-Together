@@ -27,6 +27,8 @@
 #include <vector>
 
 #include "mpt/core/ruleset.h"
+#include "mpt/net/candidates.h"
+#include "mpt/net/direct_invite.h"
 #include "mpt/net/endpoint.h"
 #include "mpt/net/handshake.h"
 #include "mpt/net/lobby/lobby.h"
@@ -637,6 +639,40 @@ void fuzzRuleset(std::span<const std::byte> in) {
   require(r2 != nullptr && *r2 == *r);
 }
 
+// A pasted direct invite (amendment for P2-60, item 2): the input as the text, and as the bytes behind
+// a text whose checksum fits. What is accepted has one or two addresses that a PC can have, all with
+// one port, and is the only text for them.
+void fuzzInvite(std::span<const std::byte> in) {
+  auto check = [](std::string_view text, bool as_written) {
+    const auto got = mpt::net::decodeDirectInvite(text);
+    if (!got) return;
+    require(got->addresses.size() == 1 || got->addresses.size() == 2);
+    for (const auto& a : got->addresses) {
+      require(mpt::net::isHostAddress(a) && a.port != 0 && a.port == got->addresses[0].port && a.scope_id == 0);
+    }
+    const std::string again = mpt::net::encodeDirectInvite(*got);
+    require(!again.empty() && again.size() <= mpt::net::kMaxDirectInviteText);
+    require(!as_written || again == text);
+    require(mpt::net::decodeDirectInvite(again) == got);
+  };
+  check(std::string_view(reinterpret_cast<const char*>(in.data()), in.size()), false);
+
+  std::vector<std::byte> bytes(in.begin(), in.begin() + static_cast<std::ptrdiff_t>(std::min<std::size_t>(in.size(), 128)));
+  const auto sum = mpt::net::crypto::sha256(bytes);
+  for (std::size_t i = 0; i < 4; ++i) bytes.push_back(std::byte{sum[i]});
+  constexpr std::string_view kAlphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+  std::string text = "MPT";
+  for (std::size_t bit = 0; bit < bytes.size() * 8; bit += 5) {
+    unsigned v = 0;
+    for (std::size_t k = bit; k < bit + 5; ++k) {
+      const unsigned b = k / 8 < bytes.size() ? std::to_integer<unsigned>(bytes[k / 8]) >> (7 - k % 8) & 1u : 0u;
+      v = v << 1 | b;
+    }
+    text += kAlphabet[v];
+  }
+  check(text, true);
+}
+
 extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size) {
   g_input = std::span(data, size);
   const std::span<const std::byte> in(reinterpret_cast<const std::byte*>(data), size);
@@ -655,6 +691,7 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
   fuzzLobby(in);
   fuzzRuleset(in);
   fuzzTransfer(in);
+  fuzzInvite(in);
   // A STUN Binding response (P2-37): a mapped address is IPv4 or IPv6, an error code 300-699.
   if (const auto r = stun::parseBindingResponse(in)) {
     if (r->mapped) {

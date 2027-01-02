@@ -22,6 +22,8 @@
 
 #include "mpt/core/content_id.h"
 #include "mpt/core/ruleset.h"
+#include "mpt/net/candidates.h"
+#include "mpt/net/direct_invite.h"
 #include "mpt/net/lobby/messages.h"
 #include "mpt/net/lockstep/messages.h"
 #include "mpt/net/lockstep/transfer.h"
@@ -197,6 +199,24 @@ std::vector<Bytes> seeds() {
     out.push_back(stun);
   }
   out.push_back({});
+
+  // Direct invites, as text and as the bytes behind it (fuzzInvite adds the checksum to those).
+  for (const bool v6 : {false, true}) {
+    mpt::net::DirectInvite invite;
+    for (const char* ip : {v6 ? "2001:db8::5" : "203.0.113.5", "192.168.1.20"}) {
+      invite.addresses.push_back(*mpt::net::parseIpLiteral(ip));
+      invite.addresses.back().port = 40000;
+    }
+    invite.host_key.fill(0x42);
+    const std::string text = mpt::net::encodeDirectInvite(invite);
+    out.emplace_back(text.begin(), text.end());
+    Bytes raw = {1, static_cast<std::uint8_t>(v6 ? 3 : 2), 0x40, 0x9C};
+    for (const auto& a : invite.addresses) {
+      raw.insert(raw.end(), a.ip.begin(), a.ip.begin() + (a.family == mpt::net::NetAddress::Family::ipv6 ? 16 : 4));
+    }
+    raw.insert(raw.end(), 32, 0x42);
+    out.push_back(raw);
+  }
 
   // Canonical rulesets for the ruleset decoder: one with every field, and the smallest.
   {

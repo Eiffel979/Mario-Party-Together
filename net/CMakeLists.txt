@@ -43,6 +43,7 @@ add_library(mpt_net_transport
   src/rate_limit.cpp
   src/stun_client.cpp
   src/candidates.cpp
+  src/direct_invite.cpp
   src/lan_addresses.cpp
   src/text.cpp
   src/resolver.cpp
@@ -147,6 +148,7 @@ if(MPT_BUILD_TESTS)
     tests/test_rate_limit.cpp
     tests/test_stun_client.cpp
     tests/test_candidates.cpp
+    tests/test_direct_invite.cpp
     tests/test_lan_addresses.cpp
     tests/test_resolver.cpp
     tests/test_upnp.cpp
