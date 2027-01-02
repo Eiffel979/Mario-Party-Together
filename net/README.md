@@ -8,7 +8,8 @@ lockstep over `Session`. The design is ADR 0015 (`docs/adr/0015-netplay-protocol
 | `mpt::net_sim` | Deterministic network simulator (ADR 0015 §8, P2-32) | none |
 | `mpt::net_wire` | Datagram framing, message stream, reassembly, replay window (§2) | none |
 | `mpt::net_crypto` | Noise NK handshake and AEAD on libsodium (§1.2) | libsodium (ISC, ADR 0012) |
-| `mpt::net_transport` | Handshake on the wire, secure channel, reliable layer, sockets, endpoint (§1, §3.6, §4.4) | the three above; ws2_32 on Windows |
+| `mpt::net_transport` | Handshake on the wire, secure channel, reliable layer, sockets, endpoint (§1, §3.6, §4.4); this PC's addresses and the direct invite | the three above; ws2_32 and iphlpapi on Windows |
+| `mpt::net_lobby` | Lobby of host and peer, start, `peer_tag`, automatic button delay (§3.1-3.4) | `mpt::net_transport`, `mpt::net_lockstep`, `mpt::core` |
 | `mpt::net_rooms` | Client of the room-listing service (§5) | `mpt::net_transport`; nlohmann-json, libsodium; WinHTTP on Windows |
 
 ## Network simulator (`mpt/net/sim/network_sim.h`)
@@ -76,9 +77,44 @@ An empty payload (the ack prefix alone) is an ack or a keep-alive.
 Tests: `net_wire`, `net_crypto`, `net_transport` (over the simulator and real loopback UDP).
 
 Fuzzing: `fuzz/fuzz_wire.cpp` feeds datagram parsing, the message stream, reassembly, the
-replay window and the reliable layer. `net_fuzz_wire_replay` runs it over 200,000 seeded
+replay window, the reliable layer and the direct invite. `net_fuzz_wire_replay` runs it over 200,000 seeded
 mutations (plus any corpus paths given) on every compiler. Configure with
 `-DMPT_NET_LIBFUZZER=ON` and clang for the libFuzzer build (CI: qa, P2-73).
+
+## Addresses and the direct invite (P2-60)
+- **`listLanAddresses()`** (`mpt/net/lan_addresses.h`): this PC's addresses that another PC can use. Only
+  interfaces that are up, no loopback, no link-local. A real network card that leads to a router comes
+  first, and VPNs and virtual adapters after it. `orderLanAddresses()` is that rule without the system
+  call. On Linux "leads to a router" looks at the IPv4 routes only.
+- **Direct invite** (`mpt/net/direct_invite.h`): one text of at most 119 characters with a version, the
+  port, one or two addresses, the host's 32-byte key and a checksum. Decoding takes any text, skips what
+  pasting leaves behind and accepts only what the encoder writes. Both addresses have the same port, so an
+  invite cannot name a router's port that differs from the socket's next to the LAN address:
+  `encodeDirectInvite` gives an empty text for that.
+- Both are personal data: show them on request, and never log them.
+
+Tests: `net_transport`; the decoder is in the fuzz target too.
+
+## Lobby (`mpt/net/lobby/`, P2-34)
+`HostLobby` and `PeerLobby` take a room from the first Hello to Go, over one `Endpoint` each. Both are
+ticked by their owner and hand the endpoint to the lockstep driver after Go.
+
+- **The host's seats**: `setHostSeats(1-3)`, in the lobby only. One seat stays open or is somebody
+  else's, and nobody's ready is cleared.
+- **Giving a start up**: `PeerLobby::bootFailed()` also works while the save data is still arriving. The
+  host stops sending it. What was already on its way is read past until `StartCancelled`, and the next
+  start gets a transfer of its own.
+- **Blocked starts**: `HostLobby::blockedStarts(peer)`, counted by `peer_tag` as long as the room lives. A
+  start counts for a peer that could not boot, was over the boot limit or dropped out of it, and for each
+  peer that was not done when the host called the start off (or kicked that peer), if the host itself had
+  booted.
+- **Automatic button delay** (§3.4): `autoInputDelay(host.rttSamples(), frame_period_us, chosen)` in
+  `auto_delay.h`. The spread is the largest sample minus the smallest. The host's own choice of 2 to 15 wins.
+- **`peer_tag`** (§3.1): `makePeerTag(secret, host_key)` in `local_secret.h`. `loadLocalSecret(folder)`
+  makes the secret once per installation, in `online_secret.bin`. A damaged file means a new secret, and so a
+  new tag. The secret is never logged or sent.
+
+Tests: `net_lobby`, `net_sim_fake_lobby*`.
 
 ## Room-listing client (`mpt/net/rooms/`, P2-36)
 The service itself is in `server/`.
