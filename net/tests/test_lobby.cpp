@@ -56,6 +56,7 @@ HostIdentity identity() {
   h.title = mpt::TitleId::mp4;
   h.dump_sha256.fill(0x11);
   h.build_id.fill(0x22);
+  h.module_sha256.fill(0x5A);
   return h;
 }
 
@@ -159,6 +160,7 @@ Hello helloFor(const HostIdentity& h, std::uint8_t tag) {
   x.title = h.title;
   x.dump_sha256 = h.dump_sha256;
   x.build_id = h.build_id;
+  x.module_sha256 = h.module_sha256;
   x.peer_tag.fill(tag);
   return x;
 }
@@ -269,6 +271,7 @@ TEST_CASE("a joiner the host refuses learns the reason and the host's value (O4)
       {"title", [](Hello& h) { h.title = mpt::TitleId::mp6; }, RefuseReason::title},
       {"dump", [](Hello& h) { h.dump_sha256.fill(0xEE); }, RefuseReason::dump},
       {"build_id", [](Hello& h) { h.build_id.fill(0xEE); }, RefuseReason::build_id},
+      {"module", [](Hello& h) { h.module_sha256[0] ^= 1; }, RefuseReason::module},
       {"unpinned", [](Hello& h) { h.unpinned = true; }, RefuseReason::unpinned},
       {"role", [](Hello& h) { h.role = Role::spectator; }, RefuseReason::role},
   };
@@ -668,6 +671,26 @@ Raw& rawJoin(Room& room, std::vector<std::unique_ptr<Raw>>& keep, Hello hello) {
 }
 
 }  // namespace
+
+TEST_CASE("other module bytes under an equal build_id are refused before any lobby message (#189)") {
+  for (const bool zero : {false, true}) {
+    CAPTURE(zero);
+    Room room({});
+    std::vector<std::unique_ptr<Raw>> keep;
+    Hello h = helloFor(identity(), 1);
+    if (zero) h.module_sha256 = {};
+    else h.module_sha256[31] ^= 1;
+    Raw& p = rawJoin(room, keep, h);
+    step(room, {&p}, 1 * kSecond);
+    REQUIRE(p.got.size() == 1);  // the Refuse and nothing else: no Welcome, offer or LobbyState
+    REQUIRE(p.got[0].type == static_cast<std::uint16_t>(MsgType::refuse));
+    const auto r = decodeRefuse(p.got[0].body);
+    REQUIRE(r);
+    CHECK(r->reason == (zero ? RefuseReason::malformed : RefuseReason::module));
+    CHECK(r->host_value == (zero ? std::string{} : toHex(identity().module_sha256)));
+    CHECK(room.host->peers().empty());
+  }
+}
 
 TEST_CASE("a stale Ready from a cancelled start never counts for the next one (14a)") {
   Room room({});
@@ -1100,6 +1123,7 @@ TEST_CASE("a save-media header must be the image StartSession announced (item 7)
   CHECK(bad([](ls::TransferBegin& h) { h.purpose = ls::TransferPurpose::rejoin; }));
   CHECK(bad([](ls::TransferBegin& h) { h.frame = 1; }));
   CHECK(bad([](ls::TransferBegin& h) { h.build_id[0] = 1; }));
+  CHECK(bad([](ls::TransferBegin& h) { h.module_sha256[0] = 1; }));
   CHECK(bad([](ls::TransferBegin& h) { h.platform = 1; }));
   CHECK(bad([](ls::TransferBegin& h) { h.raw_size += 1; }));
   CHECK(bad([](ls::TransferBegin& h) { h.sha256[31] ^= 1; }));
@@ -1126,6 +1150,11 @@ TEST_CASE("a save-media header must be the image StartSession announced (item 7)
   REQUIRE(back);
   CHECK(back->kind == ls::TransferKind::save_media);
   CHECK(back->purpose == ls::TransferPurpose::lobby_start);
+  CHECK(back->module_sha256 == ls::Sha256{});
+  CHECK(saveMediaHeaderOk(*back, s, limits));
+  ls::TransferBegin named = good;
+  named.module_sha256[31] = 1;
+  CHECK_FALSE(ls::decodeTransferBegin(ls::encodeTransferBegin(named)));
 }
 
 TEST_CASE("a peer takes the announced image from a transfer and answers Ready with its hash") {

@@ -165,6 +165,7 @@ struct World {
     host_driver = std::make_unique<HostDriver>(host->endpoint, seats, host_conns, delay, host->stepper,
                                                [](std::uint64_t t) { return padsFor(t, 0, 0); });
     identity.build_id.fill(9);
+    identity.module_sha256.fill(10);
     identity.platform = 1;
     identity.title = TitleId::mp4;
     identity.state_format_version = host->stepper.runtime.saveState().format_version;

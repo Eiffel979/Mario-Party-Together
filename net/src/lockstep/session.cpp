@@ -105,7 +105,7 @@ void HostDriver::sendTransfer(PeerId peer, OutgoingTransfer t) { syncing_[peer].
 
 void HostDriver::startRecovery() {
   const auto state = stepper_.saveState();
-  if (!state) {
+  if (!state || state->data.empty()) {  // an empty one means no state was saved (#212)
     endSession();
     return;
   }
@@ -138,7 +138,7 @@ bool HostDriver::rejoin(PeerId peer, ConnectionId connection, JoinKind kind) {
   std::vector<OutgoingTransfer> objects;
   if (kind == JoinKind::private_room) {
     const auto state = stepper_.saveState();
-    if (!state) return false;
+    if (!state || state->data.empty()) return false;  // an empty one means no state was saved (#212)
     objects.push_back(makeTransfer(next_transfer_id_++, TransferKind::state, TransferPurpose::rejoin, state->frame,
                                    recovery_->identity, state->data, *recovery_->compressor,
                                    static_cast<std::uint8_t>(state->title), state->format_version));

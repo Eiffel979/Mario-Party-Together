@@ -17,6 +17,7 @@ namespace {
 StateIdentity identity() {
   StateIdentity id;
   id.build_id.fill(0xB1);
+  id.module_sha256.fill(0xB2);
   id.platform = 1;
   id.title = TitleId::mp4;
   id.state_format_version = 3;
@@ -81,6 +82,48 @@ TEST_CASE("TransferBegin round-trips and its decoder is canonical") {
   REQUIRE(decodeTransferBegin(log));
   log[6] = std::byte{3};
   CHECK_FALSE(decodeTransferBegin(log));
+}
+
+TEST_CASE("TransferBegin names the module for a state and for nothing else (#189)") {
+  REQUIRE(crypto::initialize());
+  constexpr std::size_t kModuleAt = 4 + 1 + 1 + 1 + 4 + 8 + 32;  // right after build_id
+  const auto state = encodeTransferBegin(header());
+  REQUIRE(state.size() == 132);
+  for (std::size_t i = 0; i < 32; ++i) {
+    CHECK(state[kModuleAt - 32 + i] == std::byte{0xB1});
+    CHECK(state[kModuleAt + i] == std::byte{0xB2});
+  }
+  const auto back = decodeTransferBegin(state);
+  REQUIRE(back);
+  CHECK(back->module_sha256 == identity().module_sha256);
+  for (std::size_t n = 0; n < state.size(); ++n) {  // 100 bytes, the old size, among them
+    CAPTURE(n);
+    CHECK_FALSE(decodeTransferBegin(std::span(state).first(n)));
+  }
+  auto longer = state;
+  longer.push_back(std::byte{0});
+  CHECK_FALSE(decodeTransferBegin(longer));
+
+  TransferBegin none = header();
+  none.module_sha256 = {};
+  CHECK_FALSE(decodeTransferBegin(encodeTransferBegin(none)));
+  none.module_sha256[31] = 1;  // one byte set is enough
+  CHECK(decodeTransferBegin(encodeTransferBegin(none)));
+
+  StateIdentity other = identity();
+  other.module_sha256[31] ^= 1;
+  for (const TransferKind kind : {TransferKind::input_log, TransferKind::trail}) {
+    CAPTURE(static_cast<int>(kind));
+    TransferBegin h = header(kind);  // from an identity that has a module
+    if (kind == TransferKind::trail) h.frame = 181;
+    CHECK(h.module_sha256 == Sha256{});
+    const auto got = decodeTransferBegin(encodeTransferBegin(h));
+    REQUIRE(got);
+    CHECK(checkTransfer(*got, identity(), JoinKind::public_room, 0, 1000) == TransferCheck::ok);
+    CHECK(checkTransfer(*got, other, JoinKind::public_room, 0, 1000) == TransferCheck::ok);  // not compared
+    h.module_sha256[31] = 1;
+    CHECK_FALSE(decodeTransferBegin(encodeTransferBegin(h)));
+  }
 }
 
 TEST_CASE("chunks, Resume and their bounds") {
@@ -151,6 +194,9 @@ TEST_CASE("a peer refuses a transfer header before its body (ADR 0014 rule 10)")
   CHECK(checkTransfer(state, id, JoinKind::public_room, 0, 1000) == TransferCheck::wrong_kind);
   auto other = id;
   other.build_id[0] ^= 1;
+  CHECK(checkTransfer(state, other, JoinKind::private_room, 0, 1000) == TransferCheck::wrong_build);
+  other = id;
+  other.module_sha256[31] ^= 1;  // other bytes under the same build ID (#189)
   CHECK(checkTransfer(state, other, JoinKind::private_room, 0, 1000) == TransferCheck::wrong_build);
   other = id;
   other.platform = 2;

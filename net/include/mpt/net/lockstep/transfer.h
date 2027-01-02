@@ -3,7 +3,7 @@
 // Desync recovery and rejoin transfers (ADR 0014 rules 6-10; ADR 0015 amendment for P2-35),
 // message range 0x0300-0x03FF. All are reliable and critical.
 //
-//   0x0301 TransferBegin  host -> peer  the header of one bulk object (below), 100 bytes
+//   0x0301 TransferBegin  host -> peer  the header of one bulk object (below), 132 bytes
 //   0x0302 TransferChunk  host -> peer  {transfer_id u32, offset u64, bytes 1..kChunkSize}
 //   0x0303 Synced         peer -> host  {frame u64, hash u64}: loaded or re-simulated to `frame`
 //   0x0304 Resume         host -> peer  {frame u64}: running again from `frame`
@@ -18,8 +18,10 @@
 // declared raw size (rule 10).
 //
 // TransferBegin: transfer_id u32 (not 0), kind u8, purpose u8, title u8, format_version u32,
-// frame u64, build_id 32 bytes, platform u8, raw_size u64, compressed_size u64, sha256 32 bytes
-// (of the raw bytes). `title` and `format_version` are 0 unless kind is state.
+// frame u64, build_id 32 bytes, module_sha256 32 bytes, platform u8, raw_size u64,
+// compressed_size u64, sha256 32 bytes (of the raw bytes). `title` and `format_version` are 0
+// unless kind is state. `module_sha256` (#189) is the sender's game module for a state, never all
+// zero, and all zero for every other kind.
 
 #include <array>
 #include <cstddef>
@@ -61,14 +63,15 @@ using Sha256 = std::array<std::uint8_t, 32>;
 // What both sides must agree on before a state crosses (rule 10). The shell fills it from the
 // runtime build and the session; tests make one up.
 struct StateIdentity {
-  BuildId build_id{};
+  BuildId build_id{};      // SHA-256 of the printed build ID's ASCII bytes (#189 item 5)
+  Sha256 module_sha256{};  // the game module file this process loaded (#189); compared for states only
   std::uint8_t platform = 0;
   TitleId title = TitleId::mp4;
   std::uint32_t state_format_version = 0;
   std::uint64_t state_raw_cap = 32ull << 20;  // the build's documented raw size (P2-11 measures it)
 };
 
-inline constexpr std::size_t kTransferBeginSize = 100;
+inline constexpr std::size_t kTransferBeginSize = 132;
 inline constexpr std::size_t kChunkSize = 16 * 1024;
 inline constexpr std::uint64_t kStateCompressedCap = 32ull << 20;  // rule 10, until P2-11
 inline constexpr std::uint64_t kInputLogRawCap = 128ull << 20;     // rule 9
@@ -92,6 +95,7 @@ struct TransferBegin {
   std::uint32_t format_version = 0;
   std::uint64_t frame = 0;
   BuildId build_id{};
+  Sha256 module_sha256{};  // all zero unless kind is state
   std::uint8_t platform = 0;
   std::uint64_t raw_size = 0;
   std::uint64_t compressed_size = 0;
@@ -99,7 +103,8 @@ struct TransferBegin {
 };
 std::vector<std::byte> encodeTransferBegin(const TransferBegin& v);
 // nullopt unless exactly kTransferBeginSize bytes with a known kind and purpose, a transfer id
-// that is not 0, and title/format_version 0 for kinds other than state.
+// that is not 0, title/format_version 0 for kinds other than state, and a module_sha256 that is
+// set for a state and all zero for every other kind.
 std::optional<TransferBegin> decodeTransferBegin(std::span<const std::byte> body);
 
 struct TransferChunk {
