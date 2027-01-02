@@ -26,6 +26,15 @@ namespace {
 
 namespace fs = std::filesystem;
 
+// Whether `name` is in ProcessRequest::unset_env. Names and entries in the same case.
+template <typename String>
+bool is_unset(const String& name, const std::vector<String>& unset) {
+  return std::any_of(unset.begin(), unset.end(), [&name](const String& entry) {
+    const bool prefix = !entry.empty() && entry.back() == '*';
+    return prefix ? name.compare(0, entry.size() - 1, entry, 0, entry.size() - 1) == 0 : name == entry;
+  });
+}
+
 std::string getenv_string(const char* name) {
 #ifdef _WIN32
   // The wide API keeps non-ASCII PATH entries intact; convert back to UTF-8.
@@ -138,8 +147,10 @@ std::wstring upper(std::wstring text) {
   return text;
 }
 
-// The inherited environment with `overrides` applied, as a CREATE_UNICODE_ENVIRONMENT block.
-std::wstring environment_block(const std::map<std::string, std::string>& overrides) {
+// The inherited environment without `unset` and with `overrides` applied, as a
+// CREATE_UNICODE_ENVIRONMENT block.
+std::wstring environment_block(const std::map<std::string, std::string>& overrides,
+                               const std::vector<std::string>& unset) {
   std::map<std::wstring, std::wstring> vars;  // upper-cased name → "Name=value"
   if (wchar_t* block = GetEnvironmentStringsW()) {
     for (const wchar_t* p = block; *p; p += wcslen(p) + 1) {
@@ -150,6 +161,9 @@ std::wstring environment_block(const std::map<std::string, std::string>& overrid
     }
     FreeEnvironmentStringsW(block);
   }
+  std::vector<std::wstring> names;
+  for (const std::string& name : unset) names.push_back(upper(widen(name)));
+  std::erase_if(vars, [&names](const auto& entry) { return is_unset(entry.first, names); });
   for (const auto& [name, value] : overrides) vars[upper(widen(name))] = widen(name) + L"=" + widen(value);
   std::wstring out;
   for (const auto& [key, entry] : vars) {
@@ -195,7 +209,7 @@ ProcessResult SystemProcessRunner::run(const ProcessRequest& request) {
   PROCESS_INFORMATION info{};
 
   std::wstring env;
-  if (!request.env.empty()) env = environment_block(request.env);
+  if (!request.env.empty() || !request.unset_env.empty()) env = environment_block(request.env, request.unset_env);
   const std::wstring cwd = request.cwd.empty() ? std::wstring{} : request.cwd.wstring();
   const BOOL created = CreateProcessW(program->wstring().c_str(), command_line.data(), nullptr, nullptr, TRUE,
                                       CREATE_NO_WINDOW | (env.empty() ? 0 : CREATE_UNICODE_ENVIRONMENT),
@@ -247,6 +261,7 @@ ProcessResult SystemProcessRunner::run(const ProcessRequest& request) {
     const std::size_t eq = entry.find('=');
     if (eq != std::string::npos) vars[entry.substr(0, eq)] = entry;
   }
+  std::erase_if(vars, [&request](const auto& entry) { return is_unset(entry.first, request.unset_env); });
   for (const auto& [name, value] : request.env) vars[name] = name + "=" + value;
   std::vector<std::string> env_storage;
   for (const auto& [name, entry] : vars) env_storage.push_back(entry);

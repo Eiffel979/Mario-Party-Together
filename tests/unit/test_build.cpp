@@ -6,6 +6,7 @@
 #include <iterator>
 #include <stdexcept>
 #include <cstdint>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -119,11 +120,40 @@ void set_fake_checkout(const fs::path& dir, const std::string& head, const std::
   }
 }
 
+// A junction on Windows (needs no rights), a symbolic link elsewhere.
+bool make_folder_link(const fs::path& link, const fs::path& target) {
+#ifdef _WIN32
+  SystemProcessRunner runner;
+  ProcessRequest request;
+  request.argv = {"cmd", "/c", "mklink", "/J", fs::path(link).make_preferred().string(),
+                  fs::path(target).make_preferred().string()};
+  return runner.run(request).ok();
+#else
+  std::error_code ec;
+  fs::create_directory_symlink(target, link, ec);
+  return !ec;
+#endif
+}
+
+// Runs the real programs and keeps what was asked for.
+class RecordingRunner final : public ProcessRunner {
+ public:
+  std::vector<ProcessRequest> requests;
+  ProcessResult run(const ProcessRequest& request) override {
+    requests.push_back(request);
+    return runner_.run(request);
+  }
+
+ private:
+  SystemProcessRunner runner_;
+};
+
 class FakeGit final : public ProcessRunner {
  public:
   bool installed = true;
   std::map<std::string, FakeRepo> repos;  // by URL
   std::vector<std::vector<std::string>> calls;
+  std::function<void(const ProcessRequest&)> after_checkout;
 
   ProcessResult run(const ProcessRequest& request) override {
     calls.push_back(request.argv);
@@ -151,6 +181,7 @@ class FakeGit final : public ProcessRunner {
       options.modes = kSourceModes;
       options.gitlinks = repo->second.gitlinks;
       set_fake_checkout(request.cwd, sha, tree_of(request.cwd, options), false, repo->first);
+      if (after_checkout) after_checkout(request);
       return r;
     }
     if (has("rev-parse")) {
@@ -164,6 +195,12 @@ class FakeGit final : public ProcessRunner {
           r.output = "160000 commit " + it->second + "\t" + path + "\n";
         }
       }
+      return r;
+    }
+    if (has("read-tree")) return r;
+    if (has("checkout-index")) {
+      if (repo == repos.end()) return fail(r, "fatal: missing objects");
+      write_tree(request.cwd / a.back().substr(std::string_view("--prefix=").size()), repo->second.files);
       return r;
     }
     if (has("status")) {
@@ -589,6 +626,224 @@ TEST_CASE("overrides are used as they are and marked unpinned unless they match"
   CHECK_FALSE(resolver.resolve(lock, "gamesrc", {SourceOrigin::override_dir, tmp.path() / "missing"}, error).has_value());
 }
 
+namespace {
+
+// What a file that leaves its line endings to the platform (text=auto) holds in a fetched source.
+std::string platform_text(const std::string& lf) {
+#ifdef _WIN32
+  std::string out;
+  for (const char c : lf) {
+    if (c == '\n') out += '\r';
+    out += c;
+  }
+  return out;
+#else
+  return lf;
+#endif
+}
+
+// Sets an environment variable of this process, and so of the git it starts, until the end of the scope.
+class ScopedEnv {
+ public:
+  ScopedEnv(std::string name, const std::string& value) : name_(std::move(name)) {
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable : 4996)  // getenv: one thread, and the value is copied at once
+#endif
+    if (const char* old = std::getenv(name_.c_str())) old_ = old;
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
+    set(value);
+  }
+  ScopedEnv(const ScopedEnv&) = delete;
+  ScopedEnv& operator=(const ScopedEnv&) = delete;
+  ~ScopedEnv() { set(old_); }
+
+ private:
+  void set(const std::string& value) const {  // empty: remove
+#ifdef _WIN32
+    _putenv_s(name_.c_str(), value.c_str());
+#else
+    if (value.empty()) {
+      unsetenv(name_.c_str());
+    } else {
+      setenv(name_.c_str(), value.c_str(), 1);
+    }
+#endif
+  }
+  std::string name_;
+  std::string old_;
+};
+
+// Every file of a checkout outside .git, with its bytes.
+std::map<std::string, std::string> files_of(const fs::path& dir) {
+  std::map<std::string, std::string> out;
+  for (fs::recursive_directory_iterator it(dir), end; it != end; ++it) {
+    if (it.depth() == 0 && it->path().filename() == ".git") {
+      it.disable_recursion_pending();
+    } else if (it->is_regular_file()) {
+      out[it->path().lexically_relative(dir).generic_string()] = read_text(it->path());
+    }
+  }
+  return out;
+}
+
+}  // namespace
+
+TEST_CASE("a player's own git settings do not change the fetched files (P2-23)" *
+          doctest::description("skips if git is absent")) {
+  if (!find_program("git")) {
+    MESSAGE("git not found; skipping the git settings test");
+    return;
+  }
+  const TempDir tmp;
+  SystemProcessRunner runner;
+  RecordingRunner recorded;  // what the resolver runs
+  auto git = [&](const fs::path& cwd, std::vector<std::string> args) {
+    ProcessRequest request;
+    request.argv = {"git"};
+    request.argv.insert(request.argv.end(), args.begin(), args.end());
+    request.cwd = cwd;
+    const ProcessResult r = runner.run(request);
+    REQUIRE_MESSAGE(r.ok(), r.output);
+    return r.output.substr(0, r.output.find_last_not_of("\r\n") + 1);
+  };
+  const fs::path upstream = tmp.path() / "upstream";
+  const std::map<std::string, std::string> stored = {
+      {".gitattributes", "* text=auto\n*.sh text eol=lf\n*.dat filter=synthetic\n"},
+      {"src/game.c", "int a;\nint b;\n"},
+      {"src/game.h", "#define A\n"},
+      {"run.sh", "echo synthetic\n"},
+      {"table.dat", "data\n"},
+  };
+  write_tree(upstream, stored);
+  git(upstream, {"init", "-q"});
+  git(upstream, {"-c", "core.autocrlf=false", "add", "-A"});
+  git(upstream, {"-c", "user.name=Synthetic Test", "-c", "user.email=synthetic@example.invalid", "-c",
+                 "commit.gpgsign=false", "commit", "-q", "-m", "synthetic"});
+  const std::string commit = git(upstream, {"rev-parse", "HEAD"});
+  const std::string upstream_path = upstream.generic_string();
+  const std::string url = std::string("file://") + (upstream_path.starts_with("/") ? "" : "/") + upstream_path;
+  LockParseOptions local;
+  local.allow_file_urls = true;
+  const SourceLock lock = parse_lock(R"({"lock_version":1,"sources":[{"name":"gamesrc","repo":")" + url +
+                                         R"(","commit":")" + commit + R"(","license":"CC0-1.0"}]})",
+                                     local);
+  std::map<std::string, std::string> expected = stored;
+  for (auto& [name, text] : expected) {
+    if (name != "run.sh") text = platform_text(text);
+  }
+
+  // A player's configuration, in files of this test that only these variables name. The real global and
+  // system configuration are not touched.
+  const fs::path settings = tmp.path() / "settings";
+#ifdef _WIN32
+  const std::string other_eol = "lf";
+#else
+  const std::string other_eol = "crlf";
+#endif
+  write_text(settings / "attributes", "*.h -text\n*.sh text eol=crlf\n*.c text eol=" + other_eol + "\n");
+  write_text(settings / "hooks" / "post-checkout", "#!/bin/sh\necho hook > hook.txt\n");
+  fs::permissions(settings / "hooks" / "post-checkout", fs::perms::owner_all);
+  write_text(settings / "template" / "info" / "attributes", "* -text\n");
+  const std::string at = settings.generic_string();
+  write_text(settings / "gitconfig", "[core]\n\teol = " + other_eol + "\n\tautocrlf = input\n\tattributesFile = \"" + at +
+                                         "/attributes\"\n\thooksPath = \"" + at + "/hooks\"\n" +
+                                         "[init]\n\ttemplateDir = \"" + at + "/template\"\n" +
+                                         "[filter \"synthetic\"]\n\tsmudge = echo smudged\n");
+  const fs::path cache = tmp.path() / "sources";
+  const fs::path checkout = cache / "gamesrc" / commit;
+  SourceResolver resolver(cache, recorded);
+  std::string error;
+  // Keeps the checkout if it is as expected, and replaces it otherwise. A new clone has no marker.
+  auto refresh_replaces = [&] {
+    write_text(checkout / ".git" / "marker", "x");
+    CHECK_MESSAGE(resolver.refresh(lock, "gamesrc", error), error);
+    CHECK(files_of(checkout) == expected);
+    return !fs::exists(checkout / ".git" / "marker");
+  };
+
+  SUBCASE("without them") {
+    REQUIRE_MESSAGE(resolver.resolve(lock, "gamesrc", {}, error).has_value(), error);
+    CHECK(files_of(checkout) == expected);
+    CHECK_FALSE(refresh_replaces());
+    // The system's attributes file cannot be tried out without changing the real one, so this looks at
+    // what git is told.
+    REQUIRE(recorded.requests.size() > 4);
+    // The same for sparse checkouts: today's git leaves files out only with a pattern file, which a new
+    // clone without a template does not have.
+    for (const ProcessRequest& request : recorded.requests) {
+      CHECK(request.env.at("GIT_ATTR_NOSYSTEM") == "1");
+      CHECK(std::find(request.argv.begin(), request.argv.end(), "core.sparseCheckout=false") != request.argv.end());
+    }
+  }
+  SUBCASE("with traces on") {
+    const ScopedEnv trace("GIT_TRACE", "1");
+    const ScopedEnv setup("GIT_TRACE_SETUP", "1");
+    const ScopedEnv trace2("GIT_TRACE2", "1");
+    write_text(settings / "trace2", "[trace2]\n\tnormalTarget = 1\n\tperfTarget = 1\n");
+    SUBCASE("by variables") {}
+    SUBCASE("also by the configuration") {
+      const ScopedEnv global("GIT_CONFIG_GLOBAL", (settings / "trace2").string());
+      REQUIRE_MESSAGE(resolver.resolve(lock, "gamesrc", {}, error).has_value(), error);
+      CHECK_FALSE(refresh_replaces());
+    }
+    REQUIRE_MESSAGE(resolver.resolve(lock, "gamesrc", {}, error).has_value(), error);
+    CHECK(files_of(checkout) == expected);
+    CHECK_FALSE(refresh_replaces());
+  }
+  SUBCASE("a file replaced with git replace") {
+    REQUIRE_MESSAGE(resolver.resolve(lock, "gamesrc", {}, error).has_value(), error);
+    git(checkout, {"replace", git(checkout, {"rev-parse", "HEAD:src/game.c"}), git(checkout, {"rev-parse", "HEAD:src/game.h"})});
+    CHECK_FALSE(refresh_replaces());
+  }
+  SUBCASE("an edit that was added to the checkout's index") {
+    REQUIRE_MESSAGE(resolver.resolve(lock, "gamesrc", {}, error).has_value(), error);
+    write_text(checkout / "src" / "game.c", "edited\n");
+    git(checkout, {"add", "src/game.c"});
+    git(checkout, {"checkout-index", "-f", "src/game.c"});  // with the platform's line endings
+    CHECK(refresh_replaces());
+  }
+  SUBCASE("a sparse checkout") {
+    REQUIRE_MESSAGE(resolver.resolve(lock, "gamesrc", {}, error).has_value(), error);
+    git(checkout, {"config", "core.sparseCheckout", "true"});
+    git(checkout, {"config", "core.sparseCheckoutCone", "false"});
+    write_text(checkout / ".git" / "info" / "sparse-checkout", "/*\n!/src/game.h\n");
+    git(checkout, {"read-tree", "-mu", "HEAD"});
+    REQUIRE_FALSE(fs::exists(checkout / "src" / "game.h"));
+    CHECK(refresh_replaces());
+  }
+  SUBCASE("with a global configuration") {
+    const ScopedEnv global("GIT_CONFIG_GLOBAL", (settings / "gitconfig").string());
+    REQUIRE(git(upstream, {"config", "core.eol"}) == other_eol);  // git reads our file
+    REQUIRE_MESSAGE(resolver.resolve(lock, "gamesrc", {}, error).has_value(), error);
+    CHECK(files_of(checkout) == expected);
+    git(checkout, {"config", "--unset", "core.eol"});  // like a checkout of an earlier version
+    write_text(checkout / ".git" / "marker", "x");
+    CHECK_MESSAGE(resolver.refresh(lock, "gamesrc", error), error);
+    CHECK(fs::exists(checkout / ".git" / "marker"));  // and the check agrees: no second download
+  }
+  SUBCASE("with git's own variables set, as inside a git hook") {
+    const ScopedEnv source("GIT_ATTR_SOURCE", std::string(40, '1'));
+    const ScopedEnv dir("GIT_DIR", (tmp.path() / "elsewhere").string());
+    const ScopedEnv index("GIT_INDEX_FILE", (tmp.path() / "elsewhere_index").string());
+    REQUIRE_MESSAGE(resolver.resolve(lock, "gamesrc", {}, error).has_value(), error);
+    CHECK(files_of(checkout) == expected);
+  }
+  SUBCASE("a checkout made under other settings is replaced by a forced rebuild") {
+    git({}, {"-c", "core.autocrlf=false", "-c", "core.eol=" + other_eol, "clone", "-q", "--no-checkout", url,
+             checkout.string()});
+    git(checkout, {"-c", "core.autocrlf=false", "-c", "core.eol=" + other_eol, "checkout", "-q", "--detach", commit});
+    REQUIRE(files_of(checkout) != expected);
+    // An ordinary build looks at the commit only.
+    REQUIRE_MESSAGE(resolver.resolve(lock, "gamesrc", {}, error).has_value(), error);
+    CHECK(files_of(checkout) != expected);
+    CHECK_MESSAGE(resolver.refresh(lock, "gamesrc", error), error);
+    CHECK(files_of(checkout) == expected);
+  }
+}
+
 TEST_CASE("fetching from a local git repository works end to end" * doctest::description("skips if git is absent")) {
   if (!find_program("git")) {
     MESSAGE("git not found; skipping the local fetch test");
@@ -597,6 +852,9 @@ TEST_CASE("fetching from a local git repository works end to end" * doctest::des
   const TempDir tmp;
   const fs::path upstream = tmp.path() / "upstream";
   write_tree(upstream, kSourceFiles);
+  write_text(upstream / ".gitattributes", "* text=auto\n*.bat text eol=crlf\n");  // converts line endings on checkout
+  write_text(upstream / ".gitignore", "*.o\n");
+  write_text(upstream / "build.bat", "echo synthetic\n");
   SystemProcessRunner runner;
   auto git = [&](const fs::path& cwd, std::vector<std::string> args) {
     ProcessRequest request;
@@ -630,7 +888,34 @@ TEST_CASE("fetching from a local git repository works end to end" * doctest::des
   const auto fetched = resolver.resolve(lock, "gamesrc", {}, error);
   REQUIRE_MESSAGE(fetched.has_value(), error);
   CHECK(fetched->pinned);
-  CHECK(read_text(fetched->dir / "src" / "game.c") == kSourceFiles.at("src/game.c"));
+  CHECK(read_text(fetched->dir / "src" / "game.c") == platform_text(kSourceFiles.at("src/game.c")));
+
+  // A rebuild from scratch (P2-23) keeps an untouched checkout and replaces a changed one. A file put
+  // next to git's own shows which happened: a new clone does not have it.
+  const fs::path marker = fetched->dir / ".git" / "marker";
+  const fs::path game = fetched->dir / "src" / "game.c";
+  auto refreshed = [&](bool replaced) {
+    write_text(marker, "x");
+    CHECK_MESSAGE(resolver.refresh(lock, "gamesrc", error), error);
+    CHECK(fs::exists(marker) == !replaced);
+  };
+  refreshed(false);
+  // Older than the index, or git would read the file again in any case.
+  const auto time = fs::last_write_time(game) - std::chrono::hours(1);
+  fs::last_write_time(game, time);
+  git(fetched->dir, {"update-index", "--refresh"});
+  std::string changed = read_text(game);
+  changed[changed.find('0')] = '1';
+  write_text(game, changed);
+  fs::last_write_time(game, time);  // same size and time: git's own index would call it unchanged
+  refreshed(true);
+  CHECK(read_text(game).find("return 0;") != std::string::npos);
+  write_text(fetched->dir / "src" / "stale.o", "an ignored file\n");
+  refreshed(true);
+  CHECK_FALSE(fs::exists(fetched->dir / "src" / "stale.o"));
+  fs::remove(game);
+  refreshed(true);
+  CHECK(fs::exists(game));
 
   // The same commit as a plain folder (as from an archive) verifies by tree hash.
   CHECK_MESSAGE(resolver.resolve(lock, "gamesrc", {SourceOrigin::archive, upstream}, error).has_value(), error);
@@ -961,6 +1246,182 @@ TEST_CASE("a rebuild happens only when the dump, runtime, recipe, toolchain or p
   const BuildOutcome forced = f.build_ok();
   CHECK_FALSE(forced.reused);
   CHECK(forced.manifest.key == pins.manifest.key);
+}
+
+TEST_CASE("a forced rebuild does not trust a cached source checkout (P2-23)") {
+  BuildFixture f;
+  const std::string url = "https://example.invalid/gamesrc";
+  f.request.source_inputs.clear();  // fetched, as the app does it
+  f.git.repos[url] = {kCommitA, kSourceFiles, {}};
+  std::string compiled;  // what the build read
+  f.recipe.first_hook = [&compiled](BuildContext& context) {
+    compiled = read_text(context.sources.at("gamesrc").dir / "src" / "game.c");
+    return Result::success();
+  };
+  const std::string original = kSourceFiles.at("src/game.c");
+  const BuildOutcome first = f.build_ok();
+  REQUIRE(f.git.count("clone") == 1);
+  const fs::path cached = f.tmp.path() / "cache" / "sources" / "gamesrc" / kCommitA;
+  f.request.force_rebuild = true;
+  BuildError error;
+
+  SUBCASE("an untouched checkout is kept, without a download") {
+    CHECK_FALSE(f.build_ok().reused);
+    CHECK(f.git.count("clone") == 1);
+    CHECK(compiled == original);
+  }
+  SUBCASE("an edited file: the source is fetched again") {
+    write_text(cached / "src" / "game.c", "edited\n");
+    CHECK_FALSE(f.build_ok().reused);
+    CHECK(f.git.count("clone") == 2);
+    CHECK(compiled == original);
+    CHECK(read_text(cached / "src" / "game.c") == original);
+  }
+  SUBCASE("an extra file: the source is fetched again") {
+    write_text(cached / "src" / "extra.h", "extra\n");
+    CHECK_FALSE(f.build_ok().reused);
+    CHECK(f.git.count("clone") == 2);
+    CHECK_FALSE(fs::exists(cached / "src" / "extra.h"));
+  }
+  SUBCASE("the download fails: the build and the checkout stay") {
+    write_text(cached / "src" / "game.c", "edited\n");
+    f.git.repos.clear();
+    CHECK_FALSE(f.cache.build(f.recipe, f.request, error).has_value());
+    CHECK(error.code == BuildErrorCode::failed);
+    CHECK(error.message.find("Downloading gamesrc") != std::string::npos);
+    CHECK(read_text(cached / "src" / "game.c") == "edited\n");
+    CHECK(f.log.step_runs == 2);  // the first build's
+    f.request.force_rebuild = false;
+    CHECK(f.build_ok().reused);
+  }
+#ifdef _WIN32
+  SUBCASE("a build in use is refused before anything is downloaded or extracted") {
+    write_text(cached / "src" / "game.c", "edited\n");
+    std::set<std::string> stages;
+    f.request.progress = [&stages](const BuildProgress& p) { stages.insert(p.stage); };
+    const std::ifstream hold(first.build_dir / "step1.txt");  // the C runtime does not share deletion
+    REQUIRE(hold.is_open());
+    CHECK_FALSE(f.cache.build(f.recipe, f.request, error).has_value());
+    CHECK(error.code == BuildErrorCode::in_use);
+    CHECK(f.git.count("clone") == 1);
+    CHECK(f.log.step_runs == 2);
+    CHECK(stages == std::set<std::string>{"Checking sources"});
+  }
+#endif
+}
+
+TEST_CASE("an interrupted or failed replacement of a source checkout loses nothing (P2-23)") {
+  const TempDir tmp;
+  FakeGit git;
+  const fs::path reference = tmp.path() / "reference";
+  write_tree(reference, kSourceFiles);
+  TreeHashOptions options;
+  options.modes = kSourceModes;
+  const std::string url = "https://example.invalid/gamesrc";
+  git.repos[url] = {kCommitA, kSourceFiles, {}};
+  const SourceLock lock = parse_lock(lock_json(kCommitA, tree_of(reference, options)));
+  SourceResolver resolver(tmp.path() / "sources", git);
+  std::string error;
+  const auto source = resolver.resolve(lock, "gamesrc", {}, error);
+  REQUIRE_MESSAGE(source.has_value(), error);
+  const fs::path old = source->dir.parent_path() / (".old-" + kCommitA);
+  const fs::path half = source->dir.parent_path() / (".tmp-" + kCommitA);
+  const std::string original = kSourceFiles.at("src/game.c");
+
+  SUBCASE("it died between the two renames: put back, also offline") {
+    fs::rename(source->dir, old);
+    write_text(half / "half.c", "x");
+    SUBCASE("nothing in its place") {}
+    SUBCASE("something useless in its place") { write_text(source->dir / "junk.c", "x"); }
+    git.repos.clear();
+    REQUIRE_MESSAGE(resolver.resolve(lock, "gamesrc", {}, error).has_value(), error);
+    CHECK(read_text(source->dir / "src" / "game.c") == original);
+    CHECK_FALSE(fs::exists(source->dir / "junk.c"));
+    CHECK_FALSE(fs::exists(old));
+    CHECK_FALSE(fs::exists(half));
+  }
+  SUBCASE("it died after them: the leftovers go") {
+    fs::copy(source->dir, old, fs::copy_options::recursive);
+    write_text(half / "half.c", "x");
+    REQUIRE_MESSAGE(resolver.resolve(lock, "gamesrc", {}, error).has_value(), error);
+    CHECK_FALSE(fs::exists(old));
+    CHECK_FALSE(fs::exists(half));
+    CHECK(git.count("clone") == 1);
+  }
+  SUBCASE("the checkout is a link to another folder: that folder stays as it is") {
+    const fs::path outside = tmp.path() / "outside";
+    fs::rename(source->dir, outside);
+    write_text(outside / ".git" / "info" / "attributes", "*.c text\n");
+    REQUIRE(make_folder_link(source->dir, outside));
+    CHECK_MESSAGE(resolver.refresh(lock, "gamesrc", error), error);
+    CHECK(git.count("clone") == 2);
+    CHECK(fs::symlink_status(source->dir).type() == fs::file_type::directory);
+    CHECK(read_text(outside / "src" / "game.c") == original);
+    CHECK(read_text(outside / ".git" / "info" / "attributes") == "*.c text\n");
+  }
+  SUBCASE("only .git is a link") {
+    const fs::path outside = tmp.path() / "outside";
+    write_text(source->dir / ".git" / "info" / "attributes", "*.c text\n");
+    fs::rename(source->dir / ".git", outside);
+    REQUIRE(make_folder_link(source->dir / ".git", outside));
+    CHECK_MESSAGE(resolver.refresh(lock, "gamesrc", error), error);
+    CHECK(git.count("clone") == 2);
+    CHECK(read_text(outside / "info" / "attributes") == "*.c text\n");
+  }
+  SUBCASE("a link inside the checkout counts as an extra file") {
+    const fs::path outside = tmp.path() / "outside";
+    fs::create_directories(outside);  // empty: an empty folder would not count
+    REQUIRE(make_folder_link(source->dir / "src" / "linked", outside));
+    CHECK_MESSAGE(resolver.refresh(lock, "gamesrc", error), error);
+    CHECK(git.count("clone") == 2);
+    CHECK_FALSE(fs::exists(source->dir / "src" / "linked"));
+    CHECK(fs::exists(outside));
+  }
+  SUBCASE("only .git/info is a link") {
+    const fs::path outside = tmp.path() / "outside";
+    write_text(outside / "attributes", "*.c text\n");
+    fs::remove_all(source->dir / ".git" / "info");
+    REQUIRE(make_folder_link(source->dir / ".git" / "info", outside));
+    CHECK_MESSAGE(resolver.refresh(lock, "gamesrc", error), error);
+    CHECK(read_text(outside / "attributes") == "*.c text\n");
+  }
+#ifdef _WIN32
+  SUBCASE("the new checkout cannot be moved into place: the old one is back at once") {
+    write_text(source->dir / "src" / "game.c", "edited\n");
+    std::ifstream hold;
+    git.after_checkout = [&hold](const ProcessRequest& request) { hold.open(request.cwd / "src" / "game.c"); };
+    CHECK_FALSE(resolver.refresh(lock, "gamesrc", error));
+    REQUIRE(hold.is_open());
+    CHECK(error.find("into place") != std::string::npos);
+    CHECK(read_text(source->dir / "src" / "game.c") == "edited\n");
+    CHECK_FALSE(fs::exists(old));
+  }
+#endif
+}
+
+TEST_CASE("a forced rebuild notices files under a submodule's path (P2-23)") {
+  const TempDir tmp;
+  FakeGit git;
+  const fs::path reference = tmp.path() / "reference";
+  write_tree(reference, kSourceFiles);
+  TreeHashOptions options;
+  options.modes = kSourceModes;
+  options.gitlinks["extern/lib"] = kSubCommit;
+  git.repos["https://example.invalid/gamesrc"] = {kCommitA, kSourceFiles, {{"extern/lib", kSubCommit}}};
+  const SourceLock lock = parse_lock(lock_json(kCommitA, tree_of(reference, options), /*with_submodule=*/true));
+  SourceResolver resolver(tmp.path() / "sources", git);
+  std::string error;
+  const auto source = resolver.resolve(lock, "gamesrc", {}, error);
+  REQUIRE_MESSAGE(source.has_value(), error);
+
+  fs::create_directories(source->dir / "extern" / "lib");  // git leaves an empty folder there
+  CHECK_MESSAGE(resolver.refresh(lock, "gamesrc", error), error);
+  CHECK(git.count("clone") == 1);
+
+  write_text(source->dir / "extern" / "lib" / "foreign.h", "foreign\n");
+  CHECK_MESSAGE(resolver.refresh(lock, "gamesrc", error), error);
+  CHECK(git.count("clone") == 2);
+  CHECK_FALSE(fs::exists(source->dir / "extern" / "lib" / "foreign.h"));
 }
 
 TEST_CASE("a failed, cancelled or interrupted build leaves nothing behind") {

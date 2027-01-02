@@ -50,6 +50,11 @@ fs::path extended_length_path(const fs::path& path) {
 #endif
 }
 
+bool is_real_directory(const fs::path& path) {
+  std::error_code ec;
+  return fs::symlink_status(path, ec).type() == fs::file_type::directory;  // a junction has its own type
+}
+
 void remove_all_long_paths(const fs::path& path, std::error_code& ec) {
   ec.clear();
   fs::remove_all(path, ec);
