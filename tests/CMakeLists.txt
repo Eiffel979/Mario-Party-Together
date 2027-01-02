@@ -7,6 +7,7 @@ add_executable(mpt_unit_tests
   unit/test_build.cpp
   unit/test_canonical_io.cpp
   unit/test_canonical_ruleset.cpp
+  unit/test_compiler.cpp
   unit/test_contract_init.cpp
   unit/test_core.cpp
   unit/test_determinism.cpp
