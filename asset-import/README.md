@@ -20,7 +20,7 @@ Call it in a process that has not loaded the title's module. That process would 
 | `in_use` | A running program has the cached build open. | Close every running Mario Party Together, then try again. |
 | `already_running` | Another build of this title is running. | Wait for it, then try again. |
 | `cancelled` | `BuildRequest::cancelled` returned true. | Nothing. |
-| `failed` | Anything else: a download, the compiler, the disk. | `error.message`. |
+| `failed` | Anything else: a download, the compiler, the disk, a lock file that cannot be opened. | `error.message`. |
 
 After every one of these the previous build is still there, and an ordinary build returns it.
 
@@ -30,7 +30,7 @@ After every one of these the previous build is still there, and an ordinary buil
 
 ### Fetched sources and the player's git settings
 
-Two players must get the same source bytes, whatever their own git settings are, because the build ID does not show a difference. `sources.cpp` (`pinned_settings`) therefore fixes what can change a checkout, for its own git calls only: line endings (CRLF on Windows, LF elsewhere, where the source leaves them to the platform), symbolic links, attributes files, filters such as Git LFS, hooks, templates and sparse checkouts. It also drops variables such as `GIT_DIR`. The player's git configuration is never changed, and the rest of it still applies, such as a proxy. Archives and overrides keep the bytes they have.
+Two players must get the same source bytes, whatever their own git settings are, because the build ID does not show a difference. `sources.cpp` (`pinned_settings`) therefore fixes what can change a checkout, for its own git calls only: line endings (CRLF on Windows, LF elsewhere, where the source leaves them to the platform), symbolic links, attributes files, filters such as Git LFS, hooks, templates and sparse checkouts. It also drops variables such as `GIT_DIR`, ignores `git replace`, and turns git's traces off. The player's git configuration is never changed, and the rest of it still applies, such as a proxy. Archives and overrides keep the bytes they have.
 
 An ordinary build trusts a cached checkout that is at the pinned commit. Only a rebuild from scratch compares its bytes.
 
@@ -40,7 +40,9 @@ On Windows the module loader keeps the module's file open, and then its folder c
 
 **The remaining gap:** another process can load the module after this check, while the rebuild runs. Then the last step cannot move the old build aside. It retries for about 4 s, fails with `in_use`, and deletes the new build. The old one stays, also for the process that loaded it, but the time spent compiling is lost. A process that tries to load the module between the two renames at the very end finds no module and has to try again.
 
-If the rebuilding process dies between those two renames, the old build is left as `.old-<key>`, and the next build call puts it back.
+If the rebuilding process dies between those two renames, the old build is left as `.old-<key>`. The next build call of that title puts it back, whatever it builds itself. A source checkout set aside as `.old-<commit>` is put back the same way, also offline.
+
+If a folder in the cache is a link or a junction, only the link is replaced. Nothing in the folder it names is changed.
 
 Linux has no such file lock, so nothing is refused there. Its rule comes with the Linux track (D-2).
 
